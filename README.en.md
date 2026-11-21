@@ -8,6 +8,10 @@ Handwritten paper on a tablet, wired to a running [Claude Code](https://claude.c
 
 Write in black for your own working, and switch to red when you want Claude's help. Tap **AI** to send the page to the Claude Code session in your project folder. Claude reads the ink directly and answers on the page with correction marks on your strokes, short notes beside your writing, typeset formulas, and small sketches. A longer answer does not take up the paper: a numbered badge appears next to your red question, and tapping it opens the answer on a card floating over the page. On your computer, the conversation only gets a one-line note.
 
+<p align="center"><img src="assets/demo.gif" width="440" alt="One-minute demo: handwriting a question on the tablet and getting the answer in blue on the page"></p>
+
+*A one-minute demo with Chinese captions. Waiting is sped up, and the factor is shown on screen ([video file](assets/demo.mp4)). It was recorded on a development build: it is connected to Gemini in Antigravity, and the interface is a little newer than the one in this repository. The Antigravity side is not in this repository yet; the version published here connects to Claude Code, and writing, asking and reading answers on the page work the same way.*
+
 ![A handwritten page with Claude's notes in the margin](assets/demo-en.png)
 
 *A page from real use. Black is my notes on the project. The red loop, drawn without a word, marks what I am handing to Claude. The blue notes in the margin are Claude's answers, each tied to the line it refers to. The red line at the top and the red marks on the blue notes are my replies, and the first blue note answers that line.*

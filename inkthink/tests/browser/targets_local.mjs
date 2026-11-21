@@ -1,6 +1,6 @@
 // 每本发往哪个对话：每本记住自己的对话，不跟着「最近打字的」跑；抽屉里「这本发往」能换；对话不在了先问；
-// /ink here 把平板开着的那本改发到那个对话。只在本地（2026-11-14 并进「这本发往」）：列表最下面一项「不发给 Claude（只在本地）」，
-// 选了不发、Claude 也取不到；那一行写「这本发往：只在本地（不发给 Claude）」，抽屉里这本名字后面写「只在本地」（原来的小锁图标去掉了）；
+// /ink here 把平板开着的那本改发到那个对话。只在本地（2026-11-14 并进「这本发往」）：列表最下面一项「不发给 AI（只在本地）」，
+// 选了不发、Claude 也取不到；那一行写「这本发往：只在本地（不发给 AI）」，抽屉里这本名字后面写「只在本地」（原来的小锁图标去掉了）；
 // 再选一个对话就取消只在本地、发往那个对话。
 // 跑法：node tests/browser/targets_local.mjs [临时目录]；有一项不对退出码 1。
 import { boot } from '../browser_lib.mjs';
@@ -83,7 +83,7 @@ T.ok('点「这本发往」：三个文件夹各一个小标题，最近打字�
 T.ok('现在发往的 proj-b 那一行打 ✓、是选中的样子；别的没有', sess.filter((r) => r.on).map((r) => r.sid).join() === 'S2'
   && sess.find((r) => r.sid === 'S2').text.endsWith('✓') && !sess.find((r) => r.sid === 'S1').text.includes('✓'), sess);
 const last = items.slice(-2);
-T.ok('列表最下面隔开一项「不发给 Claude（只在本地）」，现在没选它', last[0].cls === 'tp-sep' && last[1].id === 'tpLocal' && last[1].text === '不发给 Claude（只在本地）' && !last[1].on, last);
+T.ok('列表最下面隔开一项「不发给 AI（只在本地）」，现在没选它', last[0].cls === 'tp-sep' && last[1].id === 'tpLocal' && last[1].text === '不发给 AI（只在本地）' && !last[1].on, last);
 await T.tap('#targetPickList button[data-sid=S1]');
 const row3 = (await T.visible('#actTarget')) ? await T.text('#actTarget') : '';
 T.ok('选 proj-a：面板收起，那一行改成 proj-a，电脑上也改了', !(await T.visible('#targetPick')) && row3.includes('这本发往：proj-a') && (await bound()) === 'S1'
@@ -131,7 +131,7 @@ await T.sleep(300);
 setInterval(() => ['S1', 'S2'].forEach((sid) => T.post('/bridge/hello', { sid, label: NAME[sid], cwd: T.SP }).catch(() => {})), 5000);
 await T.post('/bridge/bye', { sid: 'S3' });
 const left = await T.waitFor(`window.__ink.S.sessions.length === 2 && !window.__ink.S.sessions.some((s) => s.sid === 'S3')`);
-T.ok('proj-c 关了：抽屉里写着「proj-c」（不在了）', left && (await targetRow()).includes('这本发往：「proj-c」（不在了）'), await T.text('#actTarget'));
+T.ok('proj-c 关了：抽屉里写着「proj-c」（已断开）', left && (await targetRow()).includes('这本发往：「proj-c」（已断开）'), await T.text('#actTarget'));
 const n6 = subs();
 await write();
 await T.tap('#check');
@@ -139,7 +139,7 @@ const askedUp = await T.waitFor(`!document.querySelector('#targetPick').hidden`)
 const asked = { head: await T.text('#targetPickHead'), list: await T.evalJS(`[...document.querySelectorAll('#targetPickList button[data-sid]')].map((b) => b.dataset.sid)`),
   local: await T.visible('#tpLocal') };
 T.ok('点「AI」先不发，弹出来问：原来的对话不在了，发往哪个（列的是还连着的两个，最下面有只在本地）', askedUp && (await T.visible('#targetPick'))
-  && asked.head.includes('这本原来发往「proj-c」，那个对话现在不在了') && asked.list.slice().sort().join() === 'S1,S2' && asked.local
+  && asked.head.includes('原对话「proj-c」已断开') && asked.list.slice().sort().join() === 'S1,S2' && asked.local
   && subs() === n6 && (await sentToNow()) === '', asked);
 await T.tap('#targetPickList button[data-sid=S1]');
 const r7 = await sentTo();
@@ -153,9 +153,9 @@ await T.tap('#actTarget');
 await T.tap('#tpLocal');
 const locked = await T.waitFor(`window.__ink.S.nb.local === true`), tip7 = await toastText();
 const row7 = (await T.visible('#actTarget')) ? await T.text('#actTarget') : '';
-T.ok('选「不发给 Claude（只在本地）」：这本设成只在本地，提示不会发给 Claude，电脑上记了', locked && tip7.includes('《草稿本》只在本地：不会发给 Claude')
+T.ok('选「不发给 AI（只在本地）」：这本设成只在本地，提示不会发给 AI，电脑上记了', locked && tip7.includes('《草稿本》只在本地：不会发给 AI')
   && setting('scratch').local === true && !(await T.visible('#targetPick')), [tip7, setting('scratch').local]);
-T.ok('那一行写「这本发往：只在本地（不发给 Claude）」', row7 === '这本发往：只在本地（不发给 Claude） ▾', row7);
+T.ok('那一行写「这本发往：只在本地（不发给 AI）」', row7 === '这本发往：只在本地（不发给 AI） ▾', row7);
 const rows7 = await nbRows();
 T.ok('本子列表里草稿本的名字后面用小字写着「只在本地」（不是图标），别的本子没有', rows7.find((r) => r.name === '草稿本').tag === '只在本地'
   && rows7.filter((r) => r.tag).length === 1 && !rows7.some((r) => r.lock), rows7);
@@ -175,7 +175,7 @@ const tip7b = await toastText();
 const btn7 = await T.evalJS(`(() => { const b = document.querySelector('#check'); return { text: b.textContent, locked: b.classList.contains('locked'), lock: Boolean(b.querySelector('.ck-lock svg')) }; })()`);
 T.ok('只在本地时右下角按钮灰着带锁、写「只在本地」', btn7.text === '只在本地' && btn7.locked && btn7.lock, btn7);
 await T.shot('7-local-button.png');
-T.ok('只在本地时点按钮：只提示（说去「这本发往」里选一个对话），不发', tip7b === '《草稿本》设为「只在本地」，不发给 Claude。要发的话，在抽屉里点「这本发往」选一个对话。'
+T.ok('只在本地时点按钮：只提示（说去「这本发往」里选一个对话），不发', tip7b === '《草稿本》当前只在本地；要发给 AI，请在侧边栏点「这本发往」选择对话'
   && subs() === n7 && (await sentToNow()) === '', [tip7b, subs() - n7]);
 const deny = async (path, body) => {
   const r = await T.postRaw(path, Object.assign({ sid: 'S1' }, body)), j = await r.json();
@@ -196,18 +196,18 @@ T.ok('只在本地时 Claude 往这本上写回也被拒（回「只在本地」
 await T.reload();
 await drawer(true);
 const after = { local: await T.evalJS(`window.__ink.S.nb.local`), row: await T.text('#actTarget'), rows: await nbRows() };
-T.ok('刷新后还是只在本地：那一行和名字后面的小字都在', after.local === true && after.row === '这本发往：只在本地（不发给 Claude） ▾'
+T.ok('刷新后还是只在本地：那一行和名字后面的小字都在', after.local === true && after.row === '这本发往：只在本地（不发给 AI） ▾'
   && after.rows.find((r) => r.name === '草稿本').tag === '只在本地', after);
 await T.tap('#actTarget');
 await T.tap('#targetPickList button[data-sid=S2]');
 const unlocked = await T.waitFor(`window.__ink.S.nb.local === false`), tip8 = await toastText();
 const after8 = { row: await T.text('#actTarget'), rows: await nbRows(), bound: await bound() };
-T.ok('只在本地时在列表里选 proj-b：取消只在本地、改发 proj-b，电脑上也改了', unlocked && tip8.includes('《草稿本》可以发给 Claude 了') && setting('scratch').local === false
+T.ok('只在本地时在列表里选 proj-b：取消只在本地、改发 proj-b，电脑上也改了', unlocked && tip8.includes('《草稿本》可以发给 AI 了') && setting('scratch').local === false
   && savedTarget('scratch') === 'S2' && after8.bound === 'S2' && after8.row.includes('这本发往：proj-b') && !after8.rows.some((r) => r.tag), [tip8, after8]);
 await drawer(false);
 const btn8 = await T.evalJS(`(() => { const b = document.querySelector('#check'); return { text: b.textContent, locked: b.classList.contains('locked') }; })()`);
-// 第 6 步交给 proj-a 的那一轮还没走完（测试里没人报下一步）：不再灰着带锁，接着显示那一轮的「已交」
-T.ok('右下角按钮不再灰着带锁，接着显示这本那一轮的进度', btn8.text === '已交' && !btn8.locked, btn8);
+// 第 6 步交给 proj-a 的那一轮还没走完（测试里没人报下一步）：不再灰着带锁，接着显示那一轮的「已发送」
+T.ok('右下角按钮不再灰着带锁，接着显示这本那一轮的进度', btn8.text === '已发送' && !btn8.locked, btn8);
 await write();
 await T.tap('#check');
 const r8 = await sentTo();

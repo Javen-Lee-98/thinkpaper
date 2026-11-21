@@ -22,7 +22,7 @@ type World = {
   unset?: boolean // 平板上开着的那本还没选过对话、连着不止一个对话：状态里带 targetUnset
   edited: number // 「覆盖还是另存」卡片：还要等几次（edit-wait 回 pending）才选；Infinity 是一直不选
   editReply: Record<string, unknown> // edit-wait 选了时回什么
-  editFail: string // /bridge/edit 出错时的话（比如留底没做成）；空的不出错
+  editFail: string // /bridge/edit 出错时的话（比如备份没做成）；空的不出错
   remind: string // /bridge/import 带的提醒
   replyNotes: unknown // /bridge/reply 带的 notes（服务把关时查出来的话）
 }
@@ -149,7 +149,7 @@ test('平板发来的内容进入这个对话，批注能写回去（VS Code 宿
   expect(say.includes('平板在那里标一个圈号，用户点圈号才看到全文，不占纸面')).toBe(true)
   // 长回答摊在纸上（2026-11-17）：旁边有空又不太长时摊开；place 说想放哪、fold 收着，插件原样转给服务；书页上一律是圈号
   expect(say.includes('草稿纸把它摊在纸上所答内容的旁边')).toBe(true)
-  expect(say.includes('书页和推送页上一律是圈号')).toBe(true)
+  expect(say.includes('文档页和推送页上一律是圈号')).toBe(true)
   expect(item.place.anyOf[0].enum).toEqual(['right', 'below', 'left', 'above'])
   expect(item.place.anyOf[1].type).toBe('array')
   expect(item.place.description.includes('草稿纸先试那里')).toBe(true)
@@ -370,9 +370,9 @@ test('改过的文档再导入：原地更新，结果里说明改了什么', as
   expect(imp.result).toBe('已原地更新《汇报》（共 2 页，用户的手写保留）：第 2 页有改动。平板上改过的页会标出改动处，可对比旧版。')
   expect(w.calls.find(c => c.path === '/bridge/import')?.body).toEqual({ sid: 'sess-1', path: 'E:\\proj\\idea\\汇报.pdf', as_new: false })
   // 原文件改过、留底里却没有记录（没先调 ink_edit）：服务给的提醒接在结果后面，照样导入（不拦）
-  w.remind = '提醒：这个文件在上次导入之后改过，留底里却没有那之后的记录。'
+  w.remind = '提醒：这个文件在上次导入之后改过，备份里却没有那之后的记录。'
   const again = await $.tool.call({ tool: 'mcp__inkpad__ink_import', path: '汇报.pdf' })
-  expect(again.result).toBe('已原地更新《汇报》（共 2 页，用户的手写保留）：第 2 页有改动。平板上改过的页会标出改动处，可对比旧版。\n提醒：这个文件在上次导入之后改过，留底里却没有那之后的记录。')
+  expect(again.result).toBe('已原地更新《汇报》（共 2 页，用户的手写保留）：第 2 页有改动。平板上改过的页会标出改动处，可对比旧版。\n提醒：这个文件在上次导入之后改过，备份里却没有那之后的记录。')
 })
 
 test('改文件（ink_edit）：没带 mode 在平板上问、等到用户选；带 mode 不弹卡片；三个工具的说明讲的是同一套', async ($, on) => {
@@ -406,11 +406,11 @@ test('改文件（ink_edit）：没带 mode 在平板上问、等到用户选；
   // 说明：ink_edit → 按返回的路径改 → ink_import → result，三个工具讲的是同一套；打字让改的也先调 ink_edit；一次一个文件；忽略了就不改
   const edit = w.descs.ink_edit ?? '', imp = w.descs.ink_import ?? '', reply = w.descs.ink_reply ?? ''
   for (const must of ['每一轮动手改之前调一次', '一次只办一个文件', '同一个文件的几处合起来只调一次', '覆盖原文件，还是另存一份', '不要替用户选', '作为一条新消息', '「忽略」',
-    '在对话里问用户', '留了底', '原文件不要动', '用 ink_import 导入改好的那个文件', 'ink_reply 的 result', '用户在对话里打字让你改已导入的文档也一样先调它',
+    '在对话里问用户', '有了备份', '原文件不要动', '用 ink_import 导入改好的那个文件', 'ink_reply 的 result', '用户在对话里打字让你改已导入的文档也一样先调它',
     '用户已经说了覆盖还是另存，就带上 mode']) expect(edit.includes(must)).toBe(true)
   for (const must of ['动手前先调 ink_edit', '导入改好的那个文件', '另存的导入 ink_edit 新建的那个文件', 'ink_reply 的 result', '用户在对话里打字让你改已导入的文档也一样'])
     expect(imp.includes(must)).toBe(true)
-  expect(reply.includes('先调 ink_edit（在平板上问用户覆盖还是另存，并先留底），按它返回的路径改，用 ink_import 导入改好的那个文件，最后用 result 逐条回报')).toBe(true)
+  expect(reply.includes('先调 ink_edit（在平板上问用户覆盖还是另存，并先备份），按它返回的路径改，用 ink_import 导入改好的那个文件，最后用 result 逐条回报')).toBe(true)
   expect(w.schemas.ink_reply.properties.items.items.properties.type.description.includes('在 ink_edit → 改文件 → ink_import 之后')).toBe(true)
   // 以前互相矛盾的两种说法不再出现
   for (const d of [edit, imp, reply]) {
@@ -423,7 +423,7 @@ test('改文件（ink_edit）：没带 mode 在平板上问、等到用户选；
   expect(w.calls.some(c => c.path === '/bridge/progress' && c.body?.id === id && c.body?.stage === 'working')).toBe(true)
 })
 
-test('改文件（ink_edit）约一分半没选：停手等着；平板不在线改在对话里问；忽略了、留底没做成照服务说的', async ($, on) => {
+test('改文件（ink_edit）约一分半没选：停手等着；平板不在线改在对话里问；忽略了、备份没做成照服务说的', async ($, on) => {
   const clock = mock.clock(on)
   const w = world(on)
   await $.session.start({ cwd: 'E:\\proj\\idea', surface: 'vscode', isInteractive: false })
@@ -437,9 +437,9 @@ test('改文件（ink_edit）约一分半没选：停手等着；平板不在线
   expect(waits.map(b => b?.last)).toEqual([false, false, false, true])
   // 用户点了「忽略」：服务说这次不改，原样交给 Claude
   w.edited = 1
-  w.editReply = { ignored: true, text: '用户忽略了，这次不要改这个文件（没有留底，也没有建新文件，原文件没动）。' }
+  w.editReply = { ignored: true, text: '用户忽略了，这次不要改这个文件（没有备份，也没有建新文件，原文件没动）。' }
   const ign = await $.tool.call({ tool: 'mcp__inkpad__ink_edit', path: '清单.md' })
-  expect(ign.result).toBe('用户忽略了，这次不要改这个文件（没有留底，也没有建新文件，原文件没动）。')
+  expect(ign.result).toBe('用户忽略了，这次不要改这个文件（没有备份，也没有建新文件，原文件没动）。')
   // 平板没开：马上告诉 Claude 改在对话里问，不等
   w.tabletUp = false
   const n = w.calls.filter(c => c.path === '/bridge/edit-wait').length
@@ -447,9 +447,9 @@ test('改文件（ink_edit）约一分半没选：停手等着；平板不在线
   expect(String(off.result)).toContain('在对话里问用户')
   expect(w.calls.filter(c => c.path === '/bridge/edit-wait').length).toBe(n)
   // 覆盖前留底没做成：deny，Claude 不动文件
-  w.editFail = '覆盖前没能把原文件留底（磁盘满了）：原文件不要动，先告诉用户。'
+  w.editFail = '覆盖前无法备份原文件（磁盘满了）：原文件不要动，先告诉用户。'
   const bad = await $.tool.call({ tool: 'mcp__inkpad__ink_edit', path: '清单.md', mode: 'overwrite' })
-  expect(bad.deny).toBe('没办成：覆盖前没能把原文件留底（磁盘满了）：原文件不要动，先告诉用户。')
+  expect(bad.deny).toBe('没办成：覆盖前无法备份原文件（磁盘满了）：原文件不要动，先告诉用户。')
 })
 
 test('问话卡片的说明：用户可能点「忽略」，忽略了的不要再问；服务说忽略了就原样交给 Claude', async ($, on) => {

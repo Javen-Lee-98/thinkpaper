@@ -39,7 +39,6 @@ const moreOf = (nb) => rowSel(nb) + ' .nb-more';
 const menu = () => js(`(() => { const m = document.querySelector('#nbMenu'); return { open: !m.hidden, nb: m.dataset.nb || '',
   items: [...m.querySelectorAll('button')].map((b) => b.dataset.act + ':' + b.textContent + (b.id ? '#' + b.id : '')) }; })()`);
 const onMarks = () => js(`[...document.querySelectorAll('#nbList .nb-more.on')].map((b) => b.closest('.nb-item').dataset.nb)`);
-const answer = (kind, val) => js(`window.__asked = []; window.${kind} = (m) => { window.__asked.push(m); return ${JSON.stringify(val)}; }; 1`);
 
 // 1. 每本只剩一个「⋯」，行里没有图标了（推送本子 2026-11-17 起和别的本子一样有；草稿本 2026-11-18 起也有，里面只有「复制这本…」）
 await drawer(true);
@@ -59,8 +58,8 @@ T.ok('「⋯」不宽（名字占了这一行的大半），够得着手指（�
 const before = await js(`window.__ink.S.nb.id`);
 await tap(moreOf(P1), 400);
 let m = await menu();
-T.ok('点「随笔」的「⋯」：弹出它的菜单——放进文件夹…、上移、下移、改名…、复制这本…（2026-11-18）、删除这本…（不是当前这本，没有 id、没有存回 PDF）',
-  m.open && m.nb === P1 && JSON.stringify(m.items) === JSON.stringify(['folder:放进文件夹…', 'up:上移', 'down:下移', 'rename:改名…', 'copy:复制这本…', 'delete:删除这本…']), m);
+T.ok('点「随笔」的「⋯」：弹出它的菜单——移入文件夹…、上移、下移、改名…、复制这本…（2026-11-18）、删除这本…（不是当前这本，没有 id、没有存回 PDF）',
+  m.open && m.nb === P1 && JSON.stringify(m.items) === JSON.stringify(['folder:移入文件夹…', 'up:上移', 'down:下移', 'rename:改名…', 'copy:复制这本…', 'delete:删除这本…']), m);
 const geo = await js(`(() => { const p = document.querySelector('#nbMenu').getBoundingClientRect(), b = document.querySelector(${JSON.stringify(moreOf(P1))}).getBoundingClientRect(),
   cs = getComputedStyle(document.querySelector(${JSON.stringify(moreOf(P1))}));
   return { gap: Math.round(p.top - b.bottom), right: Math.round(Math.abs(p.right - b.right)), inScreen: p.left >= 0 && p.right <= innerWidth && p.top >= 0 && p.bottom <= innerHeight,
@@ -96,35 +95,59 @@ await drawer(true);
 await tap(moreOf(B1), 400);
 m = await menu();
 T.ok('当前这本（从电脑上的 PDF 导入）：菜单里多一项「存回 PDF」，各项是原来那几个图标的 id',
-  JSON.stringify(m.items) === JSON.stringify(['folder:放进文件夹…#actFolder', 'up:上移#actUp', 'down:下移#actDown', 'rename:改名…#actRename', 'copy:复制这本…#actCopyNb',
+  JSON.stringify(m.items) === JSON.stringify(['folder:移入文件夹…#actFolder', 'up:上移#actUp', 'down:下移#actDown', 'rename:改名…#actRename', 'copy:复制这本…#actCopyNb',
     'save:存回 PDF#actSavePdf', 'delete:删除这本…#actDelete']), m);
 await tap(moreOf(B1), 300); // 收起（菜单往下开，盖着下面那本的「⋯」）
 await tap(moreOf(B2), 400);
 m = await menu();
-T.ok('另一本书（不是当前这本）：没有「存回 PDF」，也没有那几个 id', JSON.stringify(m.items) === JSON.stringify(['folder:放进文件夹…', 'up:上移', 'down:下移', 'rename:改名…', 'copy:复制这本…', 'delete:删除这本…']), m);
+T.ok('另一本书（不是当前这本）：没有「存回 PDF」，也没有那几个 id', JSON.stringify(m.items) === JSON.stringify(['folder:移入文件夹…', 'up:上移', 'down:下移', 'rename:改名…', 'copy:复制这本…', 'delete:删除这本…']), m);
 await tap(moreOf(B2), 300);
 
 // 7. 点菜单里的一项：菜单收起、抽屉还开着，做的事照旧
 await tap(moreOf(P1), 400);
 await tap('#nbMenu [data-act=folder]', 500);
-T.ok('「放进文件夹…」：菜单收起，弹出选文件夹的小列表，抽屉还开着', !(await menu()).open && (await T.visible('#folderPick')) && (await T.visible('#drawer'))
+T.ok('「移入文件夹…」：菜单收起，弹出选文件夹的小列表，抽屉还开着', !(await menu()).open && (await T.visible('#folderPick')) && (await T.visible('#drawer'))
   && (await js(`document.querySelector('#folderPick').dataset.nb`)) === P1, await menu());
 await tap('#folderPickCancel', 300);
-await answer('prompt', null);
 await tap(moreOf(P2), 400);
 await tap('#nbMenu [data-act=rename]', 500);
-const askedR = await js(`window.__asked`);
-T.ok('「改名…」：照旧问改成什么名字（取消就不改），抽屉还开着', askedR.length === 1 && /改成什么名字/.test(askedR[0]) && (await T.visible('#drawer'))
+const askedR = await T.text('#nameAskTitle');
+await js("document.querySelector('#nameAskInput').value = '临时名字'");
+await tap('#nameAskCancel');
+T.ok('「改名…」：照旧问改成什么名字（取消就不改），抽屉还开着', askedR === '本子改名' && (await T.visible('#drawer'))
   && (await js(`[...document.querySelectorAll('#nbList .nb-name')].map((e) => e.title)`)).includes('想法'), askedR);
-await answer('confirm', false);
 await tap(moreOf(P2), 400);
 await tap('#nbMenu [data-act=delete]', 500);
-const askedD = await js(`window.__asked`);
-T.ok('「删除这本…」：照旧先问一句（取消就不删）', askedD.length === 1 && askedD[0].startsWith('从列表里删除「想法」？') && (await T.apiJson('/api/notebooks')).some((n) => n.id === P2), askedD);
+const askedD = await T.text('#qcBody .qc-local');
+await tap('#qcNo');
+T.ok('「删除这本…」：照旧先问一句（取消就不删）', askedD.startsWith('删除「想法」？') && (await T.apiJson('/api/notebooks')).some((n) => n.id === P2), askedD);
+
+// 再打开两种卡片，点纸面取消；改到一半的名字也丢掉。
+await tap(moreOf(P2));
+await tap('#nbMenu [data-act=rename]');
+await js("document.querySelector('#nameAskInput').value = '未提交'");
+await T.fingerTapAt(780, 900, 500);
+T.ok('点输入卡片外面就取消改名', !(await T.visible('#nameAsk'))
+  && (await T.apiJson('/api/notebooks')).some((n) => n.id === P2 && n.title === '想法'));
+await tap(moreOf(P2));
+await tap('#nbMenu [data-act=delete]');
+await T.fingerTapAt(780, 900, 500);
+T.ok('点确认卡片外面就取消删除', !(await T.visible('#qcYes')) && (await T.apiJson('/api/notebooks')).some((n) => n.id === P2));
+await drawer(true);
 
 // 8. 点名字照常打开那本
 await tap(rowSel(P1) + ' .nb-name', 1200);
 T.ok('点一本的名字照常打开它', (await js(`window.__ink.S.nb.id`)) === P1, await js(`window.__ink.S.nb.id`));
+
+// 英文界面：带本子名的两行提示整句翻译，保留用户起的名字。
+await T.go('&lang=en');
+await drawer(true);
+await tap(moreOf(P2));
+await tap('#nbMenu [data-act=delete]');
+const en = await T.text('#qcBody');
+T.ok('英文删本子卡片保留本子名，写明怎样找回', en.includes('“想法”') && en.includes('ask AI if you need it back')
+  && (await T.text('#qcYes')) === 'Delete notebook' && (await T.text('#qcNo')) === 'Cancel', en);
+await tap('#qcNo');
 
 T.ok('页面没有报错', !T.errors.length, T.errors);
 await T.finish();

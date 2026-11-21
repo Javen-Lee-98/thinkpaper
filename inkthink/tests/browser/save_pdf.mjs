@@ -31,9 +31,6 @@ const openDrawer = async () => { if (!(await T.visible('#drawer'))) await T.tap(
 const closeDrawer = async () => { if (await T.visible('#drawer')) await T.fingerTapAt(700, 900); }; // 手指点纸面收起抽屉
 // 当前这本那一行的「⋯」→「存回 PDF」
 const saveTap = async (wait) => { await T.tap('#nbList .nb-item.cur .nb-more', 300); await T.tap('#actSavePdf', wait); };
-// 系统的确认框用一个替身接住：记下问了什么，按 answer 回答
-const onConfirm = (answer) => T.evalJS(`(() => { window.__asked = window.__asked || []; window.confirm = (m) => { window.__asked.push(m); return ${answer}; }; return 1; })()`);
-const asked = () => T.evalJS(`window.__asked || []`);
 const pageOnDisk = async (nb, i) => (await T.apiJson(`/api/page?nb=${encodeURIComponent(nb)}&i=${i}`));
 // 以前的备份文件夹里这份 PDF 的备份（2026-11-14 起不再往里放）
 const backups = () => (existsSync(BACKUPS) ? readdirSync(BACKUPS).filter((f) => f.startsWith('paper.')).sort() : []);
@@ -41,7 +38,7 @@ const backups = () => (existsSync(BACKUPS) ? readdirSync(BACKUPS).filter((f) => 
 const kept = () => JSON.parse(py(`import sys,json; sys.path.insert(0, sys.argv[1]); from keep import Keeper
 k=Keeper(sys.argv[2]); o=k.original(sys.argv[3]); print(json.dumps({'h': k.history(sys.argv[3]), 'o': o}))`, APP, join(T.DATA, 'keep'), PDF));
 
-// 1. 导入 PDF，第 1 页写两笔黑的、一笔红的，第 2 页写一笔；Claude 在第 1 页加一条短批注
+// 1. 导入 PDF，第 1 页写两笔黑的、一笔红的，第 2 页写一笔；AI 在第 1 页加一条短批注
 const imp = await T.post('/bridge/import', { sid: 'S1', path: PDF });
 await T.openNotebook(imp.id, 1);
 await T.pen(T.line(200, 400, 300));
@@ -68,21 +65,22 @@ await T.tap('#nbList .nb-item.cur .nb-more', 300); // 再点一下收起
 
 // 3. 第一次存先问一句；答「取消」就什么都不写
 const before = readFileSync(PDF);
-await onConfirm(false);
 await saveTap(1500);
-const q1 = await asked();
-T.ok('第一次存回先问一句，说了写进哪个文件、会先留底、存完能撤回', q1.length === 1 && /paper\.pdf/.test(q1[0]) && /留一份底/.test(q1[0]) && /能撤回/.test(q1[0]), q1);
+const q1 = await T.text('#qcBody');
+await T.tap('#qcNo');
+T.ok('第一次存回先问一句，说了写进哪个文件、会先留底、存完能撤回', /paper\.pdf/.test(q1) && /备份原文件/.test(q1) && /能撤回/.test(q1), q1);
 T.ok('答取消：原文件一个字节没动，也没留底', readFileSync(PDF).equals(before) && kept().h.length === 0 && backups().length === 0, kept());
 
-// 4. 答「确定」：写进原文件，存之前留了底
-await onConfirm(true);
+// 4. 点「写进原文件」，存之前留了底
 await saveTap();
-const t1 = await waitToast(/已存回|没存成/);
-T.ok('平板上说存回了：手写几组、Claude 批注 1 条', /已存回 paper\.pdf：手写 \d+ 组、Claude 批注 1 条/.test(t1), t1);
+T.ok('按钮写着写进原文件', (await T.text('#qcYes')) === '写进原文件');
+await T.tap('#qcYes');
+const t1 = await waitToast(/已存回|无法保存/);
+T.ok('平板上说存回了：手写几组、AI 批注 1 条', /已存回 paper\.pdf：手写 \d+ 处、AI 批注 1 条/.test(t1), t1);
 const a1 = annots(), mine1 = own(a1);
 const ink0 = mine1.filter((a) => a[0] === 0 && a[1] === 'Ink' && a[2] === 'InkThink'), red0 = ink0.filter((a) => a[3] === '红笔');
 T.ok('PDF 第 1 页多了手写的墨迹批注（黑的和红的）', ink0.some((a) => a[3] === '手写') && red0.length === 1, mine1);
-T.ok('平板上说的组数和 PDF 里的墨迹条数一样', Number((/手写 (\d+) 组/.exec(t1) || [])[1]) === mine1.filter((a) => a[1] === 'Ink' && a[2] === 'InkThink').length, t1);
+T.ok('平板上说的组数和 PDF 里的墨迹条数一样', Number((/手写 (\d+) 处/.exec(t1) || [])[1]) === mine1.filter((a) => a[1] === 'Ink' && a[2] === 'InkThink').length, t1);
 const r = red0.length ? red0[0][5] : [0, 0, 0, 0];
 T.ok('红笔那一笔写在 PDF 上原来的位置', Math.abs(r[0] - 600) < 12 && Math.abs(r[2] - 800) < 12 && Math.abs((r[1] + r[3]) / 2 - 250) < 8, r);
 const notes = mine1.filter((a) => a[1] === 'Text');
@@ -102,9 +100,9 @@ await closeDrawer();
 await T.pen(T.line(200, 500, 150));
 await openDrawer();
 await saveTap();
-const t2 = await waitToast(/已存回|没存成/);
+const t2 = await waitToast(/已存回|无法保存/);
 const a2 = annots(), mine2 = own(a2);
-T.ok('再存一次不再问，直接存', /已存回 paper\.pdf/.test(t2) && (await asked()).length === 2, [t2, await asked()]);
+T.ok('再存一次不再问，直接存', /已存回 paper\.pdf/.test(t2) && !(await T.visible('#qcard')), t2);
 T.ok('再存是替换上次写的：只多了新写的那一笔，没有叠成两份', mine2.length === mine1.length + 1 && mine2.filter((a) => a[1] === 'Text').length === 1, [mine1.length, mine2.length]);
 T.ok('张三的批注还是只有一条', a2.filter((a) => a[2] === '张三').length === 1, a2);
 const k2 = kept();
@@ -119,7 +117,7 @@ T.ok('撤回前在顶上问一句：撤回对 paper.pdf 的上一次存回，「
   && JSON.stringify(ask5.btns) === '["取消","撤回"]', ask5);
 await T.shot('save-pdf-undo-confirm.png');
 await T.tap('#qcYes');
-const t5 = await waitToast(/已撤回|没撤回/);
+const t5 = await waitToast(/已撤回|无法撤回/);
 T.ok('撤回了：PDF 逐字节回到第二次存之前', /已撤回：《paper\.pdf》回到了存回之前/.test(t5) && readFileSync(PDF).equals(afterFirst), t5);
 T.ok('撤回队列少了一份', kept().h.length === 1, kept());
 const info5 = await T.apiJson('/api/notebook?nb=' + encodeURIComponent(imp.id));
@@ -132,8 +130,8 @@ doc=fitz.open(sys.argv[1]); doc.new_page(); doc.saveIncr()`, PDF);
 const changed = readFileSync(PDF);
 await openDrawer(); // 撤回时抽屉收起了
 await saveTap();
-const t3 = await waitToast(/已存回|没存成/);
-T.ok('原文件改过后不存，说明要先更新这本', /没存成：原文件在导入后改过：先更新这本，再存回/.test(t3), t3);
+const t3 = await waitToast(/已存回|无法保存/);
+T.ok('原文件改过后不存，说明要先更新这本', /无法保存：原文件在导入后改过：先更新这本，再存回/.test(t3), t3);
 T.ok('原文件没被这次存回动过，也没多留底', readFileSync(PDF).equals(changed) && kept().h.length === 1 && backups().length === 0, kept());
 
 // 7. 不是从电脑上的 PDF 导入的本子：没有这个入口；直接请求也会被拒并说明

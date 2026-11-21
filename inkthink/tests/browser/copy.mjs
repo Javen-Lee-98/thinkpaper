@@ -95,20 +95,20 @@ const items = await js(`[...document.querySelectorAll('#nbMenu button')].map((b)
 T.ok('「⋯」里「复制这本…」紧跟在「改名…」后面，「删除这本…」还在最后', items.indexOf('copy:复制这本…') === items.indexOf('rename:改名…') + 1 && items.at(-1) === 'delete:删除这本…', items);
 await tap('#nbMenu [data-act=copy]', 500);
 let c = await card();
-T.ok('卡片：标题「复制《随笔》」，三选一、「全部照样」默认选中，取消、复制', c.open && c.title === '复制《随笔》'
-  && same(c.opts, ['all:全部照样:选中', 'noai:不带 AI 的蓝字', 'ink:只留黑笔（不带红字和蓝字）']) && same(c.btns, ['取消', '复制']), c);
+T.ok('卡片：标题「复制《随笔》」，三选一、「保留全部」默认选中，取消、复制', c.open && c.title === '复制《随笔》'
+  && same(c.opts, ['all:保留全部:选中', 'noai:不带 AI 的蓝字', 'ink:只留黑笔']) && same(c.btns, ['取消', '复制']), c);
 T.ok('每一项点得到的高度 ≥ 44', c.h.every((h) => h >= 44), c.h);
 T.ok('抽屉还开着（卡片盖在上面）', await T.visible('#drawer'));
 await tap('#copyAsk .cp-opt[data-mode=ink]', 200);
 c = await card();
-T.ok('点「只留黑笔」：换成它选中，别的不选中', same(c.opts, ['all:全部照样', 'noai:不带 AI 的蓝字', 'ink:只留黑笔（不带红字和蓝字）:选中']), c.opts);
+T.ok('点「只留黑笔」：换成它选中，别的不选中', same(c.opts, ['all:保留全部', 'noai:不带 AI 的蓝字', 'ink:只留黑笔:选中']), c.opts);
 await T.shot('1-copy-card.png');
 const n0 = (await T.apiJson('/api/notebooks')).length;
 await tap('#copyAskCancel', 400);
 T.ok('点「取消」：卡片收起，什么都没建', !(await card()).open && (await T.apiJson('/api/notebooks')).length === n0);
 await tap(rowSel(P) + ' .nb-more', 400);
 await tap('#nbMenu [data-act=copy]', 500);
-T.ok('再打开：又是「全部照样」选中', (await card()).opts[0] === 'all:全部照样:选中', (await card()).opts);
+T.ok('再打开：又是「保留全部」选中', (await card()).opts[0] === 'all:保留全部:选中', (await card()).opts);
 await T.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
 await T.cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
 await T.sleep(300);
@@ -116,7 +116,7 @@ T.ok('按 Esc：卡片收起，什么都没建，抽屉还开着', !(await card(
 
 // 2. 三种各复制一次
 const t1 = await copyFromMenu(P, 'all');
-T.ok('全部照样：顶上说「已复制成《随笔 副本》」，带「打开」', t1 === '已复制成《随笔 副本》' && (await toastBtn()) === '打开', [t1, await toastBtn()]);
+T.ok('保留全部：顶上说「已复制成《随笔 副本》」，带「打开」', t1 === '已复制成《随笔 副本》' && (await toastBtn()) === '打开', [t1, await toastBtn()]);
 T.ok('副本排在原来那本后面（「想法」前面），抽屉还开着', same(await names(), ['草稿本', '随笔', '随笔 副本', '想法', '例会']) && (await T.visible('#drawer')), await names());
 T.ok('复制完没有翻过去（还在原来那本）', (await S('S.nb.id')) === P);
 await T.shot('2-copied-toast.png');
@@ -124,7 +124,7 @@ const C1 = await idOf('随笔 副本');
 await tap('#toast button', 1500);
 let p = await onPaper();
 T.ok('点「打开」：打开了副本', p.nb === C1 && p.title === '随笔 副本', p);
-T.ok('全部照样：黑的、红的、Claude 的两条都在纸上（和原来那本一样）', p.red > 50 && p.dark > 50 && same(p.ai, orig.ai), [p, orig.ai]);
+T.ok('保留全部：黑的、红的、Claude 的两条都在纸上（和原来那本一样）', p.red > 50 && p.dark > 50 && same(p.ai, orig.ai), [p, orig.ai]);
 
 await T.openNotebook(P);
 const t2 = await copyFromMenu(P, 'noai');
@@ -150,12 +150,12 @@ T.ok('原来那本一点没变', p.nb === P && p.red > 50 && p.dark > 50 && same
 await drawer(true);
 const pbtn = await js(`(() => { const b = document.querySelector('#actCopyPage'); return { label: b.getAttribute('aria-label'), icon: Boolean(b.querySelector('svg path')), off: b.classList.contains('off'),
   row: [...b.parentElement.querySelectorAll('button')].map((x) => x.id) }; })()`);
-T.ok('页面那一排有「复制这一页」（线条图标，排在删除前面），空白纸上不灰', pbtn.icon && !pbtn.off && pbtn.label === '复制这一页…（选带什么，接在这一页后面）'
+T.ok('页面那一排有「复制这一页」（线条图标，排在删除前面），空白纸上不灰', pbtn.icon && !pbtn.off && pbtn.label === '复制这一页'
   && same(pbtn.row, ['actTurnL', 'actTurnR', 'actAddPortrait', 'actAddLandscape', 'actCopyPage', 'actDelPage']), pbtn);
 await T.shot('5-page-icons.png');
 await tap('#actCopyPage', 500);
 c = await card();
-T.ok('点了：同一张卡片，标题「复制第 1 页」，「全部照样」选中', c.open && c.title === '复制第 1 页' && c.opts[0] === 'all:全部照样:选中' && c.where === '复制出的页接在这一页后面，复制完翻过去。', c);
+T.ok('点了：同一张卡片，标题「复制第 1 页」，「保留全部」选中', c.open && c.title === '复制第 1 页' && c.opts[0] === 'all:保留全部:选中' && c.where === '复制出的页接在这一页后面，复制完翻过去。', c);
 await tap('#copyAsk .cp-opt[data-mode=noai]', 200);
 const key0 = await S('S.nb.pageInfo[0].key');
 await tap('#copyAskOk', 300);
@@ -181,7 +181,7 @@ await waitToast(/^已复制这一页/);
 await T.waitFor(`window.__ink.S.page && window.__ink.S.idx === 1`, 5000);
 await T.sleep(600);
 p = await onPaper();
-T.ok('全部照样复制一页：Claude 的两条也在新的一页上', p.idx === 1 && p.red > 50 && p.ai.length === 2, p);
+T.ok('保留全部复制一页：Claude 的两条也在新的一页上', p.idx === 1 && p.red > 50 && p.ai.length === 2, p);
 
 // 4. 书：页面那一排的「复制这一页」灰着，点了说为什么；书能整本复制
 await js(`document.querySelector('#toast').hidden = true`); // 上一句提示（还没到时候收起）先收起，下面看的是新的
@@ -194,7 +194,7 @@ const off = await js(`(() => { const b = document.querySelector('#actCopyPage');
   off: b.classList.contains('off'), aria: b.getAttribute('aria-disabled') }; })()`);
 T.ok('书页上「复制这一页」灰着', off.nb === B && off.off && off.aria === 'true', off);
 await tap('#actCopyPage', 500);
-T.ok('点了：说一句为什么，不出卡片', (await toastNow()) === '书页不能单独复制（可以在这本的「⋯」里复制整本）' && !(await card()).open, await toastNow());
+T.ok('点了：说一句为什么，不出卡片', (await toastNow()) === '导入的文档页无法单独复制（可在「⋯」里复制整本）' && !(await card()).open, await toastNow());
 const tb = await copyFromMenu(B, 'all');
 T.ok('书整本复制：顶上说了', tb === '已复制成《例会 副本》', tb);
 await tap('#toast button', 2000);
@@ -219,28 +219,28 @@ await T.openNotebook(P);
 await drawer(true);
 await tap(rowSel(P) + ' .nb-more', 400);
 const menuEn = await js(`[...document.querySelectorAll('#nbMenu button')].map((b) => b.textContent)`);
-T.ok('英文：「⋯」里是 Copy this notebook…', menuEn.includes('Copy this notebook…'), menuEn);
+T.ok('英文：「⋯」里是 Copy notebook…', menuEn.includes('Copy notebook…'), menuEn);
 await tap('#nbMenu [data-act=copy]', 500);
 c = await card();
 const cardLeft = await js(`(() => { const out = []; const w = document.createTreeWalker(document.querySelector('#copyAsk'), NodeFilter.SHOW_TEXT);
   for (let n = w.nextNode(); n; n = w.nextNode()) if (/[\\u3400-\\u9fff]/.test(n.nodeValue.replace('随笔', ''))) out.push(n.nodeValue.trim()); return out; })()`);
-T.ok('英文：卡片（本子名是你起的，不翻译）', c.title === 'Copy “随笔”' && same(c.opts, ['all:Everything as it is:选中', "noai:Without the AI's blue writing", 'ink:Black ink only (no red, no blue)'])
+T.ok('英文：卡片（本子名是你起的，不翻译）', c.title === 'Copy “随笔”' && same(c.opts, ['all:Keep everything:选中', "noai:Without AI’s blue ink", 'ink:Black ink only'])
   && same(c.btns, ['Cancel', 'Copy']) && cardLeft.length === 0, [c, cardLeft]);
 await T.shot('4-en-copy-card.png');
 await tap('#copyAskOk', 300);
 const te = await waitToast(/^Copied as/);
 T.ok('英文：副本叫「随笔 copy」，提示是英文、带 Open', te === 'Copied as “随笔 copy”' && (await toastBtn()) === 'Open', [te, await toastBtn()]);
-T.ok('英文：「复制这一页」的说明', (await js(`document.querySelector('#actCopyPage').getAttribute('aria-label')`)) === 'Copy this page… (choose what to keep; the copy goes right after this page)');
+T.ok('英文：「复制这一页」的说明', (await js(`document.querySelector('#actCopyPage').getAttribute('aria-label')`)) === 'Copy this page');
 await tap('#actCopyPage', 500);
-T.ok('英文：复制一页的卡片标题', (await card()).title === 'Copy page 1' && (await card()).where === 'The copy goes right after this page, and you are taken to it.', await card());
+T.ok('英文：复制一页的卡片标题', (await card()).title === 'Copy page 1' && (await card()).where === 'Inserted right after this page and opened automatically.', await card());
 await tap('#copyAskCancel', 300);
 await T.shot('6-en-page-row.png');
-const en = await js(`['已复制这一页', '已撤销复制', '没复制成：只有空白纸能复制：书页、推送的页还不能复制（可以复制整本）', '书页不能单独复制（可以在这本的「⋯」里复制整本）',
-  '推送的页不能复制', '没复制成：推送的本子还不能复制（它的页是对话推来的图，每页记着发回哪个对话）', '复制《草稿本》'].map((s) => window.InkLang.t(s))`);
+const en = await js(`['已复制这一页', '已撤销复制', '无法复制：仅空白页可单独复制；文档页和推送页请复制整本', '导入的文档页无法单独复制（可在「⋯」里复制整本）',
+  '推送的页不能复制', '无法复制：推送的本子还不能复制', '复制《草稿本》'].map((s) => window.InkLang.t(s))`);
 T.ok('英文：提示和服务拒绝时说的', same(en, ['Page copied', 'Copy undone',
-  'Could not copy: Only blank paper can be copied: document pages and pushed pages cannot be copied yet (you can copy the whole notebook)',
-  'A document page cannot be copied on its own (you can copy the whole notebook from its “⋯” menu)', 'Pushed pages cannot be copied',
-  'Could not copy: Pushed notebooks cannot be copied yet (their pages are images pushed by sessions, and each page remembers which session it goes back to)',
+  'Couldn’t copy: Only blank pages can be copied individually. Copy the whole notebook for documents or pushed pages.',
+  'Document pages can’t be copied individually. Copy the whole notebook from its “⋯” menu.', 'Pushed pages cannot be copied',
+  'Couldn’t copy: Pushed notebooks can’t be copied yet',
   'Copy “Scratchpad”']), en);
 
 T.ok('页面没有报错（英文）', !T.errors.length, T.errors);

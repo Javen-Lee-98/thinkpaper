@@ -76,7 +76,7 @@ for (const t0 = Date.now(); Date.now() - t0 < 12000;) {
   if (st.on && seen.at(-1) !== st.key) seen.push(st.key);
   await T.sleep(25);
 }
-T.ok('点了就开始回放，屏幕上说在回放', replaying && /回放中/.test(toastOn), [replaying, toastOn]);
+T.ok('点了就开始回放，屏幕上说在回放', replaying && /正在回放/.test(toastOn), [replaying, toastOn]);
 const order = seen.filter((k) => k !== '000').join('>');
 T.ok('笔迹按写的先后一笔一笔重新画出来', order === '100>110>111', seen);
 const same = (a, b) => a.every((n, i) => Math.abs(n - b[i]) <= Math.max(2, b[i] * 0.02)); // 重画一遍，边上差一两个点不算

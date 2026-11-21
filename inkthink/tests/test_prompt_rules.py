@@ -30,7 +30,7 @@ GONE = [
     (r"「检查」|点\s*检查|检查按钮", "交稿的按钮 2026-11-14 改叫「AI」（《产品定义》第 2 节）"),
     (r"页边", "空白本子没有页边那一栏了：短批注由草稿纸在所指笔迹旁找空白，挡路时收成小蓝点（第 3 节）"),
     (r"批注栏|右侧栏|右侧一栏", "同上：规则里只说「短批注」，书页上的说「右边一栏」"),
-    (r"显示在顶部|顶上那一条读法", "读法以前显示在顶上，现在写在那几笔下面（第 3 节「Claude 读到了什么」）"),
+    (r"显示在顶部|顶上那一条读法", "读法以前显示在顶上，现在写在那几笔下面（第 3 节「AI 读到了什么」）"),
     (r"页末|整段回答|顶栏的回答|回答 ?N\b|下方弹窗|回答弹窗", "长回答永远不上纸：平板标圈号、点开是卡片（第 10 节）"),
     (r"回答栏|本页回答", "第 6 节删掉的"),
     (r"帮助力度", "第 6、10 节删掉的说法"),
@@ -58,7 +58,7 @@ GONE = [
 # 每条：（固定说明里不该再有的写法，现在在哪：名字，那里一定有的话）。名字是 tool:工具名（插件里那个工具的说明）、
 # tsx（插件源码里的字符串）或 msg:…（拼出来的消息，见 moved_homes）
 MOVED = [
-    ("先看右边再看下面", "tool:ink_reply", "空白本子里先看右边再看下面，书页、推送页上在下面"),
+    ("先看右边再看下面", "tool:ink_reply", "空白本子里先看右边再看下面，文档页、推送页上在下面"),
     ("不出新的圈号", "tool:ink_reply", "这段接在那张卡片最下面，不出新的圈号"),
     ("要改写整段", "msg:card", "要改写整段，也写在下面"),
     # 2026-11-18 用户改的：纸上的短批注上写的红字不再收成卡片，照别的红笔问题回（那一句改了，去处还是 ink_reply 的说明）
@@ -86,12 +86,12 @@ MOVED = [
     ("一次 ink_edit 只办一个文件", "tool:ink_edit", "一次只办一个文件，这一轮要改同一个文件的几处合起来只调一次"),
     ("按它返回的路径改", "tool:ink_edit", "按返回的路径改完：用 ink_import 导入改好的那个文件"),
     ("就带上 mode", "tool:ink_edit", "用户已经说了覆盖还是另存，就带上 mode"),
-    ("submissions 的上一层", "tool:ink_edit", "留底在草稿纸数据文件夹（消息里图片所在 submissions 的上一层）的 keep 里"),
-    ("再拿留底的内容覆盖", "tool:ink_edit", "拿回来要盖掉现在这份时，也算改文件，照样先调它，再拿留底的内容覆盖"),
+    ("submissions 的上一层", "tool:ink_edit", "备份在草稿纸数据文件夹（消息里图片所在 submissions 的上一层）的 keep 里"),
+    ("再拿备份的内容覆盖", "tool:ink_edit", "拿回来要盖掉现在这份时，也算改文件，照样先调它，再拿备份的内容覆盖"),
     ("result 逐条回报", "msg:verdicts", "采纳的改完后，用 ink_reply 的 result 逐条告诉我结果"),
     ("约 40 字以内", "tool:ink_reply", "短批注（约 40 字以内；写长了草稿纸会把它收成圈号卡片"),
     ("圈号是平板自己标的", "tool:ink_reply", "圈号是平板自己标的，不用另画 number 去配，write 的 anchor 也不要写 end"),
-    ("「Claude 读到了什么」", "tool:ink_reply", "用户打开「Claude 读到了什么」时，读法以灰色小字显示在那几笔下面"),
+    ("「AI 读到了什么」", "tool:ink_reply", "用户打开「AI 读到了什么」时，读法以灰色小字显示在那几笔下面"),
     ("g3:1", "msg:rows", "anchor 写 g2:1（第 1 行"),
     ("只按中文认", "msg:zh-only", "「只按中文认」表示本机没有英文识别器，英文会被认成形近的汉字。"),
     ("约 45 秒", "tsx", "等了约 45 秒，用户暂时没有回答"),
@@ -345,6 +345,12 @@ def hits(texts):
 
 
 class GoneWordsTest(unittest.TestCase):
+    def test_manual_retired_note_instructions(self):
+        manual = (HERE.parent / "README.md").read_text("utf-8")
+        for old in ("没有手动收起的按钮", "小蓝点浮出来时也可以在上面写红字", "点「AI」时写在短批注上的红字收进了卡片"):
+            with self.subTest(old=old):
+                self.assertNotIn(old, manual)
+
     def test_prompt_has_no_old_sayings(self):
         found = hits(prompt_texts())
         self.assertEqual(found, [], "\n".join(found))
@@ -357,7 +363,7 @@ class GoneWordsTest(unittest.TestCase):
     def test_word_list_does_not_hit_normal_words(self):
         """词表不误伤：「检查」作动词、「上下文」「做法」的平常用法照常能写。"""
         for ok in ("解释、检查、提建议，直接做", "检查 inkpad 插件的 server_command 设置", "结合上下文判断", "按最稳妥的做法继续",
-                   "书页和推送页上排在右边一栏", "接在页面内容后面", "回答红字", "点「AI」", "批改符号旁边的一句话（不超过 40 字）",
+                   "文档页和推送页上排在右边一栏", "接在页面内容后面", "回答红字", "点「AI」", "批改符号旁边的一句话（不超过 40 字）",
                    "不带 text 的那一条会被退回、不画", "长回答卡片（或以前由短批注收成的卡片）"):
             self.assertEqual(hits({"例句": ok}), [], ok)
         for bad in ("写完点「检查」交上来", "note：页边的短批注", "整段回答写在页末", "按做法和帮助力度来回", "最多约 100 秒",
@@ -420,15 +426,16 @@ class ProtocolPointsTest(unittest.TestCase):
         """读法：规则里只留半句（2026-11-16 规则瘦身 B 组④），漏了哪几组服务在工具结果里点名，怎么显示在工具说明里。"""
         self.assertIn("每次回都给红笔那几组和回应到的那几组各交一条 read（照写的原样转写）", self.p)
         reply = tool_desc("ink_reply")
-        for must in ("照写的原样转写，不翻译、不解释", "「Claude 读到了什么」", "灰色小字显示在那几笔下面", "漏了的组，工具结果里会点名"):
+        for must in ("照写的原样转写，不翻译、不解释", "「AI 读到了什么」", "灰色小字显示在那几笔下面", "漏了的组，工具结果里会点名"):
             self.assertIn(must, reply)
 
     def test_confirm_ask_and_files(self):
         """确认字迹、问话卡片、改文件：规则里留「什么时候用、读不准不要猜」，一步步怎么做在工具说明和返回里。"""
-        for must in ("mcp__inkpad__ink_confirm", "不要猜", "mcp__inkpad__ink_ask", "要用户回答才能继续", "纸上放不下",
+        for must in ("mcp__inkpad__ink_confirm", "图里本身读不准、且关系到意思", "图里清晰可辨时直接以图为准", "mcp__inkpad__ink_ask", "要用户回答才能继续", "纸上放不下",
                      "动手前先调 mcp__inkpad__ink_edit", "【草稿纸·撤回】", "【草稿纸·整本】"):
             self.assertIn(must, self.p)
         self.assertIn("解释、检查、提建议", self.p)  # 「检查」作动词照常
+        self.assertIn("图里清晰可辨时直接以图为准", tool_desc("ink_confirm"))
         ask, edit = tool_desc("ink_ask"), tool_desc("ink_edit")
         for must in ("能写在纸上的都写在纸上", "不要替用户选", "忽略了的问题不要再问"):
             self.assertIn(must, ask)
@@ -439,9 +446,9 @@ class ProtocolPointsTest(unittest.TestCase):
     def test_restoring_from_keep_is_an_edit(self):
         """从留底拿回旧版、盖掉现在这份，也算改文件：照样先调 ink_edit 再覆盖（2026-11-16 用户定「规则补一句」）。
         规则瘦身后这句缩进了固定说明「改文件」那一条的括号里；留底在哪、怎么拿回来写在 ink_edit 的说明里。"""
-        self.assertIn("改文件：要改一份已导入草稿纸的文档（用户交上来的书页对应的原文件、用户在对话里点名的；"
-                      "从留底拿旧版回来盖掉现在这份也算），动手前先调 mcp__inkpad__ink_edit", self.p)
-        self.assertIn("拿回来要盖掉现在这份时，也算改文件，照样先调它，再拿留底的内容覆盖。", tool_desc("ink_edit"))
+        self.assertIn("改文件：要改一份已导入草稿纸的文档（用户交上来的文档页对应的原文件、用户在对话里点名的；"
+                      "从备份拿旧版回来盖掉现在这份也算），动手前先调 mcp__inkpad__ink_edit", self.p)
+        self.assertIn("拿回来要盖掉现在这份时，也算改文件，照样先调它，再拿备份的内容覆盖。", tool_desc("ink_edit"))
 
     def test_suggest_only_on_documents(self):
         s = prompt.SUGGEST_HINT
@@ -510,9 +517,9 @@ class SameStoryTest(unittest.TestCase):
         for only in ("圈号是平板自己标的", "先看右边再看下面", "card 填 n", "概念图（用户把框、圈着的词用箭头连起来）上的四种都是建议"):
             self.assertIn(only, self.reply, only)
             self.assertNotIn(only, self.p, only)
-        self.assertIn("书页和推送页上排在右边一栏", self.reply)          # 短批注放哪：照页面实际的做法
-        self.assertIn("只用在书页、推送页上印刷的内容", self.reply)       # suggest 只在文档上有 ✓ ×
-        self.assertIn("书页（或推送到平板的页）上印刷的内容", self.p)  # 2026-11-17 起推送页可能是别的对话推的，不说「你推送的」
+        self.assertIn("文档页和推送页上排在右边一栏", self.reply)          # 短批注放哪：照页面实际的做法
+        self.assertIn("只用在文档页、推送页上印刷的内容", self.reply)       # suggest 只在文档上有 ✓ ×
+        self.assertIn("文档页（或推送到平板的页）上印刷的内容", self.p)  # 2026-11-17 起推送页可能是别的对话推的，不说「你推送的」
         self.assertIn("平板当前打开的那一页", self.reply)               # 不给 submission 时写到哪：description 和参数说明说法一样
         # 服务把关的几条（B 组）：工具说明里说了写错会怎样
         self.assertIn("写长了草稿纸会把它收成圈号卡片，工具结果里会说", self.reply)

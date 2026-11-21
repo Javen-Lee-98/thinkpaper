@@ -51,14 +51,14 @@ T.ok('Claude 回在第 2 页：左上角出了记号', await T.waitFor(`!documen
 let M = await mark();
 T.ok('记号是一个小蓝点带「第 2 页」，蓝色，紧挨在本子名（带页码）后面、同一行', Boolean(M) && M.text === '第 2 页' && M.dot === 'rgb(47, 95, 174)' && M.dw >= 6 && M.color === 'rgb(47, 95, 174)'
   && M.afterPrev && M.prevId === 'nbChip' && M.inScreen, M);
-T.ok('说明写着哪页有新回答、点了翻过去', M.label === 'Claude 在第 2 页有新回答，点一下翻过去', M.label);
-T.ok('原来那句提示照旧（「Claude 在别的页写了批注」）', (await toasts()).some((t) => t.startsWith('Claude 在别的页写了批注')), await toasts());
+T.ok('说明写着哪页有新回答、点了翻过去', M.label === 'AI 在第 2 页有新回答，点一下翻过去', M.label);
+T.ok('原来那句提示照旧（「AI 在别的页写了批注」）', (await toasts()).some((t) => t.startsWith('AI 在别的页写了批注')), await toasts());
 T.ok('当前页还是第 1 页，回答没落到第 1 页', (await S('S.idx')) === 0 && (await aiCount(0)) === 0);
 
 // ================= 2. 又回在第 3 页：「● 2 页有新回答 ▾」；回在眼前这一页（第 1 页）上的不出记号
 await reply(sub3, [{ type: 'write', fold: true, anchor: 'g1', text: '第三页的长回答' }]);
 T.ok('又回在第 3 页：记号写「2 页有新回答 ▾」，说明里列着 2、3 两页', await T.waitFor(`document.querySelector('#chipNew .na-no').textContent === '2 页有新回答'`, 8000)
-  && (await mark()).text === '2 页有新回答▾' && (await mark()).label === 'Claude 在第 2、3 页有新回答，点一下列出来', await mark());
+  && (await mark()).text === '2 页有新回答▾' && (await mark()).label === 'AI 在第 2、3 页有新回答，点一下列出来', await mark());
 const sub1 = await writeRedAndSend(300);
 await reply(sub1, [{ type: 'note', anchor: 'g1', text: '第一页的短批注' }]);
 T.ok('回在眼前这一页上：落下了，记号不变（不出第 1 页）', (await T.waitFor(`window.__ink.S.page.ai.length === 1`, 8000)) && (await mark()).text === '2 页有新回答▾', await mark());
@@ -160,7 +160,7 @@ const mkeys = (await T.apiJson(`/api/notebook?nb=${encodeURIComponent(many.id)}`
 const markPages = async (nbId, keys, at = 0) => { await js(`(() => { const all = JSON.parse(localStorage.getItem('inkthink.newAns') || '{}'); all[${JSON.stringify(nbId)}] = ${JSON.stringify(keys)};
   localStorage.setItem('inkthink.newAns', JSON.stringify(all)); return 1; })()`); await T.openNotebook(nbId, at); };
 await markPages(many.id, [mkeys[5], mkeys[1], mkeys[3]]);
-T.ok('第 2、4、6 页有新回答：记号写「3 页有新回答 ▾」，说明列出 2、4、6', ((await mark()) || {}).text === '3 页有新回答▾' && (await mark()).label === 'Claude 在第 2、4、6 页有新回答，点一下列出来', await mark());
+T.ok('第 2、4、6 页有新回答：记号写「3 页有新回答 ▾」，说明列出 2、4、6', ((await mark()) || {}).text === '3 页有新回答▾' && (await mark()).label === 'AI 在第 2、4、6 页有新回答，点一下列出来', await mark());
 await T.tap('#chipNew', 600);
 T.ok('点记号：单子里三行，从小到大', ((await listOf()) || {}).rows.join() === '第 2 页,第 4 页,第 6 页', await listOf());
 await T.fingerTapAt(500, 700, 400);
@@ -202,9 +202,10 @@ const rowFits = () => js(`(() => { const vis = (e) => getComputedStyle(e).displa
   return { ids: bs.map((b) => b.id).join(), ok: bar.scrollWidth <= bar.clientWidth + 1 && bs.every((b) => { const r = box(b); return r.left >= 0 && r.right <= vw && r.width >= 36; })
     && bs.every((a, i) => bs.every((b, j) => i === j || !hit(box(a), box(b)))) && title.right <= prev.left + 0.5, na: Math.round(box(document.querySelector('#barNew')).width),
     title: [Math.round(title.left), Math.round(title.right), Math.round(prev.left)], over: bar.scrollWidth - bar.clientWidth,
-    tight: document.querySelector('#barSize').classList.contains('tight') }; })()`);
+    tight: document.querySelector('#barSize').classList.contains('tight'), tighter: bar.classList.contains('tighter') }; })()`);
 // 2026-11-17 起顶栏「AI」左边多了回答要多长的开关（barSize）：挤不下时它收成小格子（.tight），别的按钮不挤小
-const FULL = 'nbChip,chipNew,chipPrev,chipNext,chipPair,chipAdd', BAR = 'drawerBtn,prev,pageNo,next,barNew,barSingle,barCont,barAdd,barSize,barCheck,menuBtn';
+// 2026-11-19 起「AI」左边又多了「发往谁」的小钮（barTarget）：挤不下时它只留箭头和 ▾
+const FULL = 'nbChip,chipNew,chipPrev,chipNext,chipPair,chipAdd', BAR = 'drawerBtn,prev,pageNo,next,barNew,barSingle,barCont,barAdd,barSize,barTarget,barCheck,menuBtn';
 for (const lang of ['zh', 'en']) {
   for (const [w, h] of [[834, 1194], [744, 1133]]) {
     await T.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: true });
@@ -216,7 +217,9 @@ for (const lang of ['zh', 'en']) {
         const f = await rowFits(), m = await mark(bars ? '#barNew' : '#chipNew');
         const want = n === 2 ? (lang === 'en' ? 'New on 2 pages▾' : '2 页有新回答▾') : (lang === 'en' ? 'Page 12' : '第 12 页');
         T.ok(`${lang === 'en' ? '英文' : '中文'} ${w} 宽、${bars ? '退出全屏的顶栏' : '全屏左上角'}、${n === 2 ? '两页' : '一页'}有新回答：记号写「${want}」，按钮都在屏幕里、没被挤小、互不重叠`,
-          Boolean(m) && m.text === want && f.ok && f.ids === (bars ? BAR : FULL), [m && m.text, f]);
+          Boolean(m) && m.text === want && f.ok && f.ids === (bars ? (f.tighter ? BAR.replace('barTarget,', '') : BAR) : FULL)
+            // 都收了还挤不下时顶栏上的「发往谁」不显示：只许最挤的那一种（英文、744 宽、两页的记号）这样
+            && (!f.tighter || (lang === 'en' && w === 744 && n === 2)), [m && m.text, f]);
         if (n === 2) {
           await T.tap(bars ? '#barNew' : '#chipNew', 600);
           const L2 = await listOf();

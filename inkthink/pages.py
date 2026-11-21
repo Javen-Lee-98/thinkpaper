@@ -594,6 +594,33 @@ def red_on_notes(page, groups):
     return out
 
 
+def red_on_full(page, groups):
+    """全文很长，按一行实际占的地方认红笔，消息里只引压到的那行。"""
+    out = {}
+    for a in page.get("ai") or []:
+        if not isinstance(a, dict) or not a.get("full") or a.get("erasedAt") or a.get("dismissed"):
+            continue
+        sp = open_of(a)
+        if not sp:
+            continue
+        for gid, strokes in groups:
+            ss = [s for s in strokes if (s.get("t0") or 0) >= (a.get("t") or 0)]
+            if not ss:
+                continue
+            bounds = _ink_box(ss)
+            best = 0
+            for row in sp["rows"]:
+                x, y = sp["x"], sp["y"] + row["y"]
+                box = [x, y, x + row.get("w", 0), y + row.get("h", OPEN_LH)]
+                if bounds[2] < x or bounds[0] > box[2] or bounds[3] < y or bounds[1] > box[3]:
+                    continue
+                hit = sum(_pts_in(s, box) for s in ss)
+                if hit > best:
+                    out[gid] = row.get("t") or row.get("tex", "")
+                    best = hit
+    return out
+
+
 def unsent_on_page(page):
     """这一页上有还没交的红字、图里却看不到的：(长回答卡片的张数, 小蓝点的个数)。
     服务端画的图（整本检测）、平板交的快照图里，长回答只画圈号、收起的短批注只画小蓝点，写在卡片上、浮出来的小卡片上的红字都不画

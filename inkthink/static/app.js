@@ -1,4 +1,4 @@
-/* InkThink 草稿纸前端：书写、记录书写过程、「AI」按钮（把这一页交给 Claude）、把 Claude 的回应用手写风格写回页面。
+/* InkThink 草稿纸前端：书写、记录书写过程、「AI」按钮（把这一页发给 AI）、把 Claude 的回应用手写风格写回页面。
  * 页面坐标：正文区 x 0–1000，页边 x 1000–1380，y 从 0 到页高（草稿纸 1414，书页按 PDF 比例）。 */
 'use strict';
 (function () {
@@ -81,7 +81,9 @@
   const PALM_SIZE = 100;
   // 交上去以后一直没有下一步（插件没取、对话关了、连不上……）：过这么久，「AI」按钮上的进度收回，变回「AI」
   const ROUND_WAIT_MS = 10 * 60 * 1000;
-  const OFFER_MS = 8000; // 屏幕上方「Claude 生成了某某文件」那一条约 8 秒后自己收起（《产品定义》第 7 节第 5 条）
+  // 这一页排在不是 Claude 的对话上（Codex、Gemini 这些要 AI 自己调工具来取）这么久还没进对话：提示一次该做什么（见 armQueueHint）
+  const QUEUE_HINT_MS = 15 * 1000;
+  const OFFER_MS = 8000; // 屏幕上方「AI 生成了某某文件」那一条约 8 秒后自己收起（《产品定义》第 7 节第 5 条）
   // 「画线停住变直」先藏起来（2026-11-16 夜用户试过后定：「可能不够好用，判别不一定准，有误判风险」）：false 时「⋯」菜单和抽屉最下面的
   // 两个开关不在页面上（不占位置），功能关着——不管这台设备以前记没记过开着（store 的 straight）。代码（static/straight.js、hold*）留着，
   // 以后要放出来只把这里改成 true。测试通过 window.__ink.showStraight(true) 在页面里打开来测
@@ -158,8 +160,9 @@
     top: null, // 抽屉最外层从上到下的顺序（文件夹的 id 和不在文件夹里的本子的 id 混排，不含草稿本；服务排好，2026-11-18）
     // 「AI」按钮上的进度：mine 是这个页面交出去的投递（编号 → 哪本）；rounds 是每本最近交的那一轮（本子 → {id, stage, t, end}）；
     // roundWait 是一直没有下一步时等多久（测试里调短）；checking 是点了「AI」、还没交出去（防连点交两次）
-    mine: new Map(), rounds: new Map(), roundWait: ROUND_WAIT_MS, checking: false,
-    // 卡片上「再短点」「展开讲」：redoGot 是重写的回应已经到了的那些投递编号（回应比交出去的回话先到时，「已交」照样恢复）；askTimer 到点刷新开着的卡片
+    // queueHint 是排队多久提示「到那个对话里说一句」（测试里调短）
+    mine: new Map(), rounds: new Map(), roundWait: ROUND_WAIT_MS, queueHint: QUEUE_HINT_MS, checking: false,
+    // 卡片上「再短点」「展开讲」：redoGot 是重写的回应已经到了的那些投递编号（回应比交出去的回话先到时，「已发送」照样恢复）；askTimer 到点刷新开着的卡片
     redoGot: new Set(), askTimer: null,
     // 顶上的卡片（问话卡片、字迹确认卡片，一个队）：cards 按先后排，队首那张显示；qShown 是填好的那张、qMin 是缩成了小条；
     // qPad 是手写回答那块纸上的笔迹（qInk 是正写着的一笔）；qBusy 是正在交；qGen 防先发的晚回来；confirmInputs 是确认卡片的更正框
@@ -174,10 +177,10 @@
     landing: false, pendingPages: new Set(),
     // 输入页码的小框里「回到第 N 页」：从别处跳过来之前的那一页（{nb, key}，按页的键记；见 noteJumpBack）
     jumpBack: null,
-    // 回答要多长（2026-11-17）：「AI」旁边那个开关选的档（brief 点一下 / clear 讲清楚 / full 展开讲），记在这台设备上，默认讲清楚；
+    // 回答要多长（2026-11-17）：「AI」旁边那个开关选的档（brief 简短 / clear 讲清楚 / full 展开讲），记在这台设备上，默认讲清楚；
     // sizeFrom：小单子是从哪个钮点开的
     size: ['brief', 'clear', 'full'].includes(store.get('size', 'clear')) ? store.get('size', 'clear') : 'clear', sizeFrom: null,
-    // 「Claude 读到了什么」开着没有（记在这台设备上）；新手引导开着时是 { sig, timer }
+    // 「AI 读到了什么」开着没有（记在这台设备上）；新手引导开着时是 { sig, timer }
     readsOn: store.get('reads', false), guide: null,
     // 新文件提示：待处理的（offers）、见过的（offerKeys：编号@文件时间）、屏幕上方那一条（offerBar：{items, timer}）、那一条几毫秒后收起（offerMs，测试里调短）
     offers: [], offerKeys: new Set(), offerBar: null, offerMs: OFFER_MS, offerBusy: false,
@@ -241,13 +244,16 @@
     // 夹的是纸的左上角在屏幕上的位置
     let px = lim(v.tx + S.X0 * s, w, VW), py = lim(v.ty + y0 * s, h, VH);
     if (blankNb()) {
-      // 空白本子：整屏都画成纸（drawBlankBg），纸边看不见，纸跟着字往左、右、上长（growSides）。所以这三边不按那条看不见的边卡住：
+      // 空白本子：整屏都画成纸（drawBlankBg），纸边看不见，纸跟着字往四边长（growSides、maybeExtend）。所以四边都不按那条看不见的边卡住：
       // 可以一直挪到屏幕上只剩 BLANK_KEEP 那么宽（高）还是原来的纸，露出来的空白上落笔，纸就长过去，又能接着挪。
-      // 往下照旧（写到靠近页底纸自己加长；连续时下面接着下一页）。
       // （2026-11-18 用户放大很多倍写字时：「无法向右拖动…即使看起来右侧完全有空间」——原来和书页一样，纸边最多离屏幕边 60 像素。）
-      const kx = VW * BLANK_KEEP, ky = VH * BLANK_KEEP;
+      // 往下（2026-11-19 用户：「现在又出现的下滑受限的问题」）：原来往下照旧按纸底卡（纸底不高过离屏幕底 60 像素）。纸往上长过以后，
+      // 适配宽度时「纸至少铺到屏幕底」多不出白纸，放大了写最后一行，那一行最多只能挪到屏幕最下面一条，还被底栏挡着。
+      // 改成和另外三边一样；连续阅读时下面还接着别的页就照旧（挪下去看到的是下一页）
+      const kx = VW * BLANK_KEEP, ky = VH * BLANK_KEEP, raw = v.ty + y0 * s;
+      const up = !S.flow || S.idx === 0, down = !S.flow || lastPage(S.idx); // 上面、下面没有接着别的页
       px = clamp(v.tx + S.X0 * s, Math.min(px, kx - w), Math.max(px, VW - kx));
-      if (!S.flow || S.idx === 0) py = clamp(v.ty + y0 * s, py, Math.max(py, VH - ky)); // 上面没有接着别的页时，往上也一样
+      py = clamp(raw, down ? Math.min(py, ky - h) : py, up ? Math.max(py, VH - ky) : py);
     }
     return { s, tx: px - S.X0 * s, ty: py - y0 * s };
   }
@@ -461,7 +467,7 @@
     }
   }
 
-  // 连续阅读：相邻的一页画在底图画布上（纸、底图、笔迹、Claude 的批注），整体下移 D。
+  // 连续阅读：相邻的一页画在底图画布上（纸、底图、笔迹、AI 的批注），整体下移 D。
   // 长回答的圈号不画在这里：和当前页的一样画在批注层上（drawNeighborBadges），点得到、到达时会跳
   function paintNeighbor(ctx, n) {
     const G = n.G, pg = n.ent.page;
@@ -827,6 +833,17 @@
       if (a.dismissed || gone(a, live)) continue;
       const b = isOpen(a) ? openBox(a, 4) : isBadge(a) ? badgeBox(a, 4) : isDot(a) ? dotBox(a, 4) : a.lay ? [a.lay.x, a.lay.y, a.lay.x + a.lay.w, a.lay.y + a.lay.h] : null; // 圈号、小蓝点、摊开的长回答也要在图里
       if (!b) continue;
+      const ink = isOpen(a) && openNoteInk(a);
+      if (ink) { // 红字可能写出那几行的边，裁图时也要带上。
+        for (const m of ink.marks) {
+          const pad = (m.w || PEN_W) * ink.k;
+          for (const p of m.pts) {
+            const x = ink.x + p[0] * ink.k, y = ink.y + p[1] * ink.k;
+            b[0] = Math.min(b[0], x - pad); b[2] = Math.max(b[2], x + pad);
+            b[1] = Math.min(b[1], y - pad); b[3] = Math.max(b[3], y + pad);
+          }
+        }
+      }
       if (b[2] > S.W) right = S.TW;
       bottom = Math.max(bottom, b[3]);
       left = Math.min(left, b[0] - 20);
@@ -1020,7 +1037,10 @@
     const L = S.sel;
     if (!L) return null;
     if (L.page === S.page && L.nb === S.nb && L.rot === ((S.page && S.page.rot) || 0) && lassoInk(L).length) return L;
-    if (!S.landing) S.sel = null;
+    if (!S.landing) {
+      S.sel = null;
+      updateCheck();
+    }
     return null;
   }
   // 正在拖的那几笔（墨迹层上先不画）
@@ -1188,6 +1208,7 @@
     S.lasso = null;
     const ids = P && S.page ? Lasso.pick(inkStrokes(), P.pts) : [];
     if (ids.length) S.sel = { page: S.page, nb: S.nb, rot: S.page.rot || 0, ids, set: new Set(ids), drag: null };
+    updateCheck();
     drawLive();
   }
 
@@ -1210,8 +1231,8 @@
     // 撤销时连同 spread 照原样放回去，恢复时又收起（2026-11-18 外部审查）
     const still = inkStrokes().filter((s) => !s.erasedAt && s.pts.length && !L.set.has(s.id));
     let shut = 0;
-    for (const a of items) if (isOpen(a) && openRowBoxes(a).some((b) => still.some((s) => inkInBox(s, b)))) { delete a.spread; shut++; }
-    if (shut) toast(shut > 1 ? `挪过去压到了字的 ${shut} 条回答收成了圈号，点圈号能看` : '挪过去压到了字的回答收成了圈号，点圈号能看', 2200);
+    for (const a of items) if (!a.full && isOpen(a) && openRowBoxes(a).some((b) => still.some((s) => inkInBox(s, b)))) { delete a.spread; shut++; }
+    if (shut) toast(shut > 1 ? `挡住字的 ${shut} 条回答已收成圈号，点圈号查看` : '挡住字的回答已收成圈号，点圈号查看', 2200);
     for (const r of apart) r.apart = true;
     rec.post = snap();
     pushUndo(rec);
@@ -1242,6 +1263,7 @@
     const dragging = Boolean(S.sel && S.sel.drag);
     S.lasso = null;
     S.sel = null;
+    updateCheck();
     if (dragging) { drawInk(); renderAI(); }
     drawLive();
   }
@@ -1272,7 +1294,7 @@
     for (const r of rec.apart || []) { if (k > 0) r.apart = true; else delete r.apart; }
   }
 
-  // 读法（「Claude 读到了什么」的小灰字）按它读的那几笔现在在哪写，整组挪了就跟着走；只挪了一部分的，那一组的字已经分在两处，
+  // 读法（「AI 读到了什么」的小灰字）按它读的那几笔现在在哪写，整组挪了就跟着走；只挪了一部分的，那一组的字已经分在两处，
   // 读法写在哪都不对：记上 apart，先不显示（readLabels 跳过它，也不让更早的读法顶上来），等 Claude 下次交来新的读法。返回这次新记上的
   function splitReads(set) {
     const live = liveIds(), out = [];
@@ -1370,7 +1392,7 @@
     // 空白本子：黑笔压到了一条展开着的短批注，它收成小蓝点（红笔写在上面是批注、追问，不收）。撤销这一笔时它展开回来
     // 压到了摊在纸上的一段长回答：它收回圈号（2026-11-17）；撤销这一笔时照原样摊回去
     if (blankNb() && st.c !== 'r') { const f = foldUnder(st); if (f.length) rec.fold = f; const w = foldOpenUnder(st); if (w) rec.wfold = w; }
-    if (S.readsOn) drawReads(); // 「Claude 读到了什么」开着：小灰字让开新写的这一笔
+    if (S.readsOn) drawReads(); // 「AI 读到了什么」开着：小灰字让开新写的这一笔
     keepHeight(strokeBox(st)[3]);
     // 书页连续阅读时下一页接在下面，要更多纸点「＋ 加长」。空白本子的纸跟着字长：快写到底就往下长，写出左、右、上边就往那边长
     if (!S.flow || blankNb()) maybeExtend(strokeBox(st)[3]);
@@ -1410,7 +1432,7 @@
   }
 
   // 要不要页边：空白本子的纸一直这么宽（数据不变，阶段 D1 起只是不再画成一栏、也不预留给批注，到处都是纸）；
-  // 书页、推送页只在页边有东西（Claude 的批注、写过的字）或开过页边时才有
+  // 书页、推送页只在页边有东西（AI 的批注、写过的字）或开过页边时才有
   function needsMargin(page = S.page, Wp = S.W) {
     if (!S.nb || S.nb.kind === 'scratch' || S.nb.kind === 'pad' || page.mg) return true;
     if (inkStrokes(page).some((st) => !st.erasedAt && strokeBox(st)[2] > Wp)) return true;
@@ -1430,7 +1452,7 @@
   // 存下来的高度至少到 bottom（写在「填满屏幕」多出来的那段纸上的东西要存住）
   function keepHeight(bottom) {
     if (bottom <= (S.page.h || S.baseH)) return;
-    S.page.h = Math.min(30000, Math.ceil(bottom + 80));
+    S.page.h = Math.max(S.page.h || 0, Math.min(30000, Math.ceil(bottom + 80)));
     S.storedH = Math.max(S.storedH, S.page.h);
     markDirty();
   }
@@ -1446,7 +1468,7 @@
   function extendPage(dir) {
     if (!S.page || blankNb()) return;
     if (dir === 'down') {
-      S.pageH = Math.min(30000, S.pageH + 700);
+      S.pageH = Math.max(S.pageH, Math.min(30000, S.pageH + 700));
       S.page.h = S.pageH;
       S.storedH = S.pageH;
     } else if (dir === 'right') {
@@ -1456,7 +1478,7 @@
     } else {
       // 向上、向左：纸往外长，原来的内容坐标不动；把视图跟着挪，让新加的那块露出来
       const add = dir === 'up' ? 500 : 400, key = dir === 'up' ? 'oy' : 'ox';
-      if ((S.page[key] || 0) + add > 6000) { toast('这个方向已经扩得够多了'); return; }
+      if ((S.page[key] || 0) + add > 6000) { toast('这个方向不能再扩了'); return; }
       S.page[key] = (S.page[key] || 0) + add;
       S.X0 = -(S.page.ox || 0);
       S.Y0 = -(S.page.oy || 0);
@@ -1466,7 +1488,6 @@
     S.fitMode = null;
     redrawAll();
     markDirty();
-    toast({ down: '这一页加长了', right: '这一页加宽了（页边往右挪了）', up: '上面加了一块纸', left: '左边加了一块纸' }[dir], 1500);
   }
 
   function isFullscreen() { return Boolean(document.fullscreenElement || document.webkitFullscreenElement); }
@@ -1567,7 +1588,7 @@
       pushUndo(rec);
       if (hid) {
         renderAI();
-        toast(`Claude 的 ${hid} 条批注指着的字擦掉了，已收起（点撤销能找回）`, 3000);
+        toast(`AI 的 ${hid} 条批注指着的字擦掉了，已收起（点撤销能找回）`, 3000);
       } else if (S.readsOn) drawReads(); // 那组笔迹擦掉了：它下面的小灰字跟着没了
       markDirty();
     }
@@ -1591,7 +1612,7 @@
   }
 
   // 橡皮：一笔只擦一种。先碰到哪一种就擦哪一种——先碰到我的字，这一笔只擦我的字，旁边 Claude 的标记不动；
-  // 先碰到 Claude 的蓝字，这一笔只擦蓝字（整条擦掉），不碰我的字。还没碰到任何东西时不定
+  // 先碰到 AI 的蓝字，这一笔只擦蓝字（整条擦掉），不碰我的字。还没碰到任何东西时不定
   function eraseAt(x, y) {
     const r = S.erasing.r, now = Date.now();
     if (!S.erasing.mode) {
@@ -1631,7 +1652,7 @@
     return d;
   }
 
-  // 橡皮擦到 Claude 的蓝字：整条擦掉（长回答的圈号、页边批注、批改符号、圈、箭头……），撤销可以恢复。
+  // 橡皮擦到 AI 的蓝字：整条擦掉（长回答的圈号、页边批注、批改符号、圈、箭头……），撤销可以恢复。
   // 只认它自己画出来的地方（文字、符号、线、圈号），不认它指着的我的字。
   // 擦掉 = 记下 erasedAt 并当作划掉（各处本来就不算划掉的：发给 Claude 的旧批注、表决、排版、服务端出图），纸上不画
   function blueLive() {
@@ -1715,6 +1736,11 @@
     lassoOff(); // 套索选中的取消（撤销、重做可能把选中的那几笔挪走、拿掉）
     const a = S.undo.pop();
     if (!a) { toast('没有可以撤销的'); return; }
+    undoRecord(a);
+  }
+
+  // 普通撤销用最后一步；清除批注的提示钮能指定那次清除，保留后来写的笔迹。
+  function undoRecord(a) {
     if (a.t === 'move') shiftSel(a, -1); // 套索挪动：这几笔和跟着走的蓝字挪回去
     else if (a.t === 'add') {
       a.st = S.page.strokes.find((s) => s.id === a.id) || a.st; // 重做时放回去的就是这一笔
@@ -1743,7 +1769,7 @@
       putNoteSnap(S.page.ai.find((o) => o.id === a.id), a.pre);
       if (S.card && S.card.id === a.id) closeCard();
     } else if (a.t === 'erase') {
-      a.at = {}; // 擦掉的时刻：重做时照原样记回去（交给 Claude 的书写过程里写着什么时候擦的）
+      a.at = {}; // 擦掉的时刻：重做时照原样记回去（发给 AI 的书写过程里写着什么时候擦的）
       for (const st of S.page.strokes) if (a.ids.indexOf(st.id) >= 0) { a.at[st.id] = st.erasedAt; delete st.erasedAt; }
       for (const x of a.ai || []) { // 擦掉的蓝字（连同圈号）回来；原来划掉的仍是划掉
         const it = S.page.ai.find((o) => o.id === x.id);
@@ -1934,7 +1960,7 @@
     landSoon();
   }, { passive: false });
 
-  // ------------------------------------------------------------ 交给 Claude 的图
+  // ------------------------------------------------------------ 发给 AI 的图
 
   // 只画一张：交的这一块（消息里列的就是它，Claude 给的 box 也按它的像素算）。以前另画的整页概览已去掉。
   // extra：再标上的编号（发送时列出的旧批注 a1、a2……）
@@ -1996,18 +2022,7 @@
       if (it.type === 'write') { // 长回答：摊开的画那一段字（和纸上一样）；收着的是圈号，没看过的实心（蓝底白字），看过的空心（白底蓝圈蓝字）
         if (isOpen(it)) { paintOpen(ctx, it); continue; }
         if (!badges || !isBadge(it)) continue;
-        const [x, y] = it.at, col = ctx.fillStyle;
-        ctx.beginPath();
-        ctx.arc(x, y, BADGE_R, 0, Math.PI * 2);
-        ctx.fillStyle = it.seen ? '#fff' : col;
-        ctx.fill();
-        ctx.lineWidth = 1.8;
-        ctx.stroke();
-        ctx.fillStyle = it.seen ? col : '#fff';
-        ctx.font = `${BADGE_FS}px ${FONT}`;
-        ctx.textAlign = 'center';
-        ctx.fillText(String(it.n || ''), x, y + BADGE_FS * 0.36);
-        ctx.textAlign = 'start';
+        paintBadge(ctx, it, it.at);
         continue;
       }
       if (isDot(it)) { // 收成小蓝点的短批注：只画那个点（字照旧列在消息的「之前写过的批注」里）
@@ -2059,7 +2074,7 @@
   function payloadFor(groups, sel, imgs) {
     // 回答过的红笔问题，不再当新问题（faded 是以前发送时记下的「回答过」）
     const ans = answeredIds(), done = (g) => g.c === 'r' && redAnswered(g.strokes, ans);
-    const prev = S.page.ai.filter((a) => a.text && !a.dismissed && a.type !== 'arrow' && !gone(a, liveIds()));
+    const prev = S.page.ai.filter((a) => !a.full && a.text && !a.dismissed && a.type !== 'arrow' && !gone(a, liveIds()));
     return {
       nb: S.nb.id, page: S.idx, include_process: true, now: Date.now(),
       key: curKey() || undefined, // 这一页的键（2026-11-17）：服务按它找这一页现在是第几页，页序在别处改过也交对那一页
@@ -2087,11 +2102,11 @@
     };
   }
 
-  // ask：发送时（不是快照）带上修改建议的决定
-  function prepare(sel, groups, ask) {
+  // 整页交才带修改建议的决定；套索按笔迹编号选组，图仍用整页。
+  function prepare(sel, groups, ask, only) {
     sel = padSel(sel, 16);
     if (sel.x1 - sel.x0 < 24 || sel.y1 - sel.y0 < 24) sel = padSel(sel, 24);
-    for (const g of groups) g.inSel = inSel(g.bbox, sel);
+    for (const g of groups) g.inSel = only ? g.strokes.some((s) => !s.erasedAt && only.has(s.id)) : inSel(g.bbox, sel);
     const vs = ask ? verdictsOf(groups) : [];
     const imgs = renderForAI(sel, groups, vs);
     return { sel, vs, imgs };
@@ -2106,7 +2121,7 @@
   // 要我点 ✓/× 的：修改建议，以及概念图上建议加的概念、连线、分组
   const VOTE_TYPES = new Set(['suggest', 'label', 'node', 'link', 'group']);
 
-  // 这一页已经点了 ✓/×、还没发出去的修改建议，编号 s1、s2……（图里标在框的左上角）；near：之后在框旁边新写的组
+  // 这一页已经点了 ✓/×、还无法发送的修改建议，编号 s1、s2……（图里标在框的左上角）；near：之后在框旁边新写的组
   function verdictsOf(groups) {
     const gid = new Map();
     for (const g of groups) for (const s of g.strokes) gid.set(s.id, g.id);
@@ -2170,7 +2185,7 @@
     if (st.pts.length < 2 || Gesture.classify(st.pts) !== 'star') return false;
     const b = Gesture.box(st.pts), a = blueTarget([(b[0] + b[2]) / 2, (b[1] + b[3]) / 2], 40);
     if (!a) return false;
-    flag(a, 'adopted', !a.adopted, a.adopted ? '取消采纳' : '采纳：深蓝实线（撤销可以收回）');
+    flag(a, 'adopted', !a.adopted, a.adopted ? '取消采纳' : '已采纳（可撤销）');
     return true;
   }
 
@@ -2200,7 +2215,7 @@
     renderAI();
     markDirty();
     // 决定跟着下一次点「AI」带给 Claude（那一页没写新字也会带上）
-    toast(!v ? '取消了，还没定' : `${v === 'yes' ? '采纳' : '不采纳'}（下次点「AI」时带给 Claude，撤销可以收回）`, 2600);
+    toast(!v ? '已取消' : v === 'yes' ? '已采纳，下次点「AI」时一并发出' : '不采纳，下次点「AI」时一并发出', 2600);
   }
 
   function setVerdict(it, v) { // ✓ × 钮：点一下定，同一个再点一下取消
@@ -2299,11 +2314,11 @@
     return true;
   }
 
-  // 建议框上的一行状态：发出后写采纳 / 改着呢，Claude 回报后写已改 / 没改成；那次修改在平板上撤回了写已撤回；还没发的不写（看 ✓ × 钮）
+  // 建议框上的一行状态：发出后写采纳 / 正在应用，Claude 回报后写已改 / 无法修改；那次修改在平板上撤回了写已撤回；还没发的不写（看 ✓ × 钮）
   function voteStatus(a) {
     if (a.result && a.result.ok && a.result.edit && ((S.nb && S.nb.undone) || []).includes(a.result.edit)) return ['已撤回', 'undone'];
-    if (a.result) return a.result.ok ? ['已改', 'ok'] : ['没改成' + (a.result.text ? '：' + a.result.text : ''), 'fail'];
-    if (a.sent) return a.verdict === 'yes' ? [a.type === 'suggest' ? '改着呢…' : '已采纳', 'yes'] : ['不采纳', 'no'];
+    if (a.result) return a.result.ok ? ['已修改', 'ok'] : ['无法修改' + (a.result.text ? '：' + a.result.text : ''), 'fail'];
+    if (a.sent) return a.verdict === 'yes' ? [a.type === 'suggest' ? '正在应用…' : '已采纳', 'yes'] : ['不采纳', 'no'];
     return ['', '']; // 还没发：✓ × 钮的颜色就说明了定没定
   }
 
@@ -2314,8 +2329,9 @@
     try {
       await flushSave();
       // key：眼前这一页（推送本子里按它发往的对话算「新写的」，2026-11-17）
-      const ck = curKey();
-      const d = await (await api(`/api/new-pages?nb=${encodeURIComponent(S.nb.id)}${ck ? '&key=' + encodeURIComponent(ck) : ''}`)).json(), all = d.pages || [];
+      const ck = curKey(), choice = currentOnce();
+      const once = choice ? '&once=' + encodeURIComponent(choice.session.sid) : '';
+      const d = await (await api(`/api/new-pages?nb=${encodeURIComponent(S.nb.id)}${once}${ck ? '&key=' + encodeURIComponent(ck) : ''}`)).json(), all = d.pages || [];
       if (Array.isArray(d.keys) && d.keys.length === all.length) {
         const cur = curKey(), keys = d.keys.map(String).filter((k) => k !== cur);
         return { others: keys.map(indexOfKey).filter((i) => i >= 0 && i !== S.idx), more: keys.length, n: all.length };
@@ -2327,38 +2343,50 @@
     }
   }
 
-  // 把这一页整页交给 Claude（点「AI」时只有这一页有新写的）：采纳 / 不采纳的决定随这一次带上
-  async function send() {
-    if (!S.page || S.sending || localBlocked() || targetGone(send)) return;
-    const nbId = S.nb.id, sentPage = S.page;
+  // 发送这一页。套索只发选中的组，卡片红字和采纳决定随整页发送。
+  async function send(only) {
+    const retry = () => send(only);
+    if (!S.page || S.sending || localBlocked() || targetGone(retry)) return;
+    const nbId = S.nb.id, sentPage = S.page, choice = currentOnce();
     // 以前在小蓝点浮出的小卡片上写下、还没交的红字（旧数据）：先收成卡片，存好后随这次交上去（服务端按存好的页挑要交的卡片）。
     // 纸上的短批注被红笔批过不再收成卡片（2026-11-18，见 followupsToCards）
-    followupsToCards();
-    const groups = computeGroups(inkStrokes());
-    const raw = wholePageSel();
+    if (!only) followupsToCards();
+    const wholeGroups = only ? null : computeGroups(inkStrokes());
+    const raw = only ? null : wholePageSel();
     await flushSave(); // 服务器按存好的这一页做本机手写识别
-    const { sel, imgs, vs } = prepare(raw, groups, true);
+    if (S.page !== sentPage || currentOnce() !== choice) return;
+    // 等待存盘时仍可擦除或撤销；按此刻还在纸上的笔迹重新认出圈中的组。
+    const groups = wholeGroups || computeGroups(inkStrokes());
+    const { sel, imgs, vs } = prepare(raw || wholePageSel(), groups, !only, only);
+    if (only && !groups.some((g) => g.inSel)) { toast('没有选中笔迹'); return; }
     // size：「AI」旁边那个开关选的档（2026-11-17），服务在消息里带一句这次要多长
-    const body = Object.assign(payloadFor(groups, sel, imgs), { target: sendTargetArg(), size: S.size,
+    const body = Object.assign(payloadFor(groups, sel, imgs), { target: sendTargetArg(), once: choice?.session.sid, size: S.size,
       verdicts: vs.length ? vs.map((v) => ({ id: v.id, ref: v.a.id, kind: v.a.type, text: v.a.text, verdict: v.a.verdict,
         on: v.a.onDoc ? 'doc' : 'mine', near: v.near || undefined })) : undefined });
+    if (only) body.only = true;
     S.sending = true;
     updateCheck();
     try {
       const r = await api('/api/send', { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } });
       const res = await r.json();
-      S.page.lastSent = Date.now();
-      startRound(res.id, nbId); // 「AI」按钮变成「已交」；进度只写在按钮上（纸上不再有「已发给……」那一块）
+      finishOnce(choice);
+      sentPage.lastSent = Date.now();
+      startRound(res.id, nbId, res.target); // 「AI」按钮变成「已发送」；进度只写在按钮上（纸上不再有「已发给……」那一块）
       for (const v of vs) v.a.sent = true; // 决定带出去了：这几条画淡，钮不能再点
       // 卡片上的红字跟着交上去了（服务端按存好的这一页挑的、画成了图）：记下这一轮，圈号上的红点没了
       if (markCardsSent(sentPage, res.cards, res.id) && sentPage === S.page) renderAI();
       if (vs.length) renderAI();
       markDirty();
-      toast(`已交给「${sentName(res)}」`, 2200);
+      const receipt = only ? `已把选中的发给「${sentName(res)}」` : `已发给「${sentName(res)}」`;
+      const replaced = !only && res.replaced > 0;
+      sentNotice(receipt, replaced ? 4000 : 2200, S.nb?.id === nbId, replaced);
+      catchUpSend(res.id);
     } catch (e) {
-      if (e.status === 410 && (await refreshSessions(), targetGone(send))) return; // 刚断开：先问发往哪个对话
-      toast('没发出去：' + e.message, 6000);
+      if (e.data?.onceGone) finishOnce(choice);
+      if (!choice && e.status === 410 && (await refreshSessions(), targetGone(retry))) return; // 刚断开：先问发往哪个对话
+      sendFailed(e);
     } finally {
+      earlyRoundEvents.length = 0;
       S.sending = false;
       updateCheck(); // 没交出去：按钮还是原来的字（「AI」，或这本上一轮还没走完的那一步）
     }
@@ -2376,7 +2404,7 @@
     const body = Object.assign(payloadFor(groups, sel, imgs), { rid });
     try {
       await api('/api/snapshot', { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } });
-      toast('Claude 看了一眼这一页', 1600);
+      toast('AI 看了一眼这一页', 1600);
     } catch (e) { /* 请求过期就算了 */ }
   }
 
@@ -2396,6 +2424,9 @@
       : it.type === 'formula' ? [String(it.tex || it.text || '')]
         : it.type === 'write' ? String(it.text || '').split(/\r?\n/).map((ln) => /^\s*\$\$(.+)\$\$\s*$/.exec(ln)).filter(Boolean).map((m) => m[1].trim()) : []));
     if (texes.length) await texFontsReady(texes);
+    if (Array.isArray(list) && list.some((p) => p?.fullId) && document.fonts) {
+      await document.fonts.load(`${NOTE_FS}px Xiaolai`, '回答').catch(() => {});
+    }
     const key = nbId + '#' + i;
     S.pendingPages.delete(key);
     if (Array.isArray(list) && list.length) held.set(key, (held.get(key) || []).concat(list));
@@ -2414,9 +2445,11 @@
     const key = pageKey(), list = held.get(key);
     if (!list || !list.length) return 0;
     held.delete(key);
-    let answers = 0;
+    let answers = 0, who = 'Claude'; // 谁回的：服务带的作者里报了是哪个 AI 就用它（Gemini、Codex……），没带、没报的是 Claude
+    const first = S.page.ai.length;
     for (const p of list) {
       if (!p || typeof p !== 'object') continue; // 不认识的条目：跳过
+      if (p.fullKey && p.fullKey !== curKey()) continue; // 取队列时页序变了，全文还排在它自己那页
       if (Array.isArray(p.vsent)) { // 整本发送时带上了这一页的 ✓/× 决定：记成发过了
         for (const a of S.page.ai) if (p.vsent.includes(a.id)) a.sent = true;
         renderAI();
@@ -2439,7 +2472,7 @@
       const fix = (b) => (conv ? Turn.box(conv, b) : b);
       const s = p.sel || { x0: S.X0, y0: S.Y0, x1: S.W, y1: S.pageH };
       const T = {
-        req: p.req, level: p.level, selBox: p.sel ? fix([s.x0, s.y0, s.x1, s.y1]) : [s.x0, s.y0, s.x1, s.y1], conv,
+        req: p.req, t: p.t, level: p.level, selBox: p.sel ? fix([s.x0, s.y0, s.x1, s.y1]) : [s.x0, s.y0, s.x1, s.y1], conv,
         author: authorOf(p), // 这一次是哪个对话写回的（2026-11-17）：抄到落下的每一条上，存进页面数据
         crop: p.crop || { x0: 0, y0: 0, x1: S.TW, y1: S.pageH, scale: 1 },
         groups: new Map(Object.keys(p.groups || {}).map((id) => [id, Object.assign({ bbox: fix(p.groups[id]) }, (p.gx || {})[id])])),
@@ -2448,11 +2481,18 @@
       // 空白本子（阶段 D1）：自己找空白的那几种（短批注、图、公式、示意图）等这一轮里紧贴着字的符号（勾、叉、编号、下划线……）都落下了再找，
       // 免得先占了「行尾右边」那一格、把勾叉挤到批注后面去；同一种里照 Claude 写回的先后
       const late = blankNb() ? all.filter((it) => ROOM_TYPES.has(it.type)) : [];
-      for (const it of all.filter((x) => !late.includes(x)).concat(late)) if (onItem(it, T) === 'write') answers++;
+      for (const it of all.filter((x) => !late.includes(x)).concat(late)) {
+        if (onItem(it, T) === 'write') { answers++; who = clip((T.author && T.author.ai) || '', 12) || 'Claude'; }
+      }
     }
-    drawReads(); // 「Claude 读到了什么」开着：新到的读法写上（只重画那几行小灰字，不打断正一个字一个字写出来的蓝字）
-    if (answers) toast(`Claude 回了 ${answers} 条`, 3000);
-    flushSave();
+    drawReads(); // 「AI 读到了什么」开着：新到的读法写上（只重画那几行小灰字，不打断正一个字一个字写出来的蓝字）
+    if (answers) toast(`${who} 回了 ${answers} 条`, 3000);
+    const saved = flushSave();
+    if (!S.nb.local) {
+      for (const a of S.page.ai.slice(first)) {
+        if (isBadge(a) && cardNeedsFullPage(a.text)) placeFullAnswer(a, false, saved);
+      }
+    }
     return answers;
   }
 
@@ -2513,6 +2553,7 @@
         if (m) activate(m.i, m.ent, m.D); // 换回原来那一页，屏幕不动
       } finally {
         S.landing = false;
+        updateTargetRow();
       }
       redrawAll();
     }
@@ -2527,7 +2568,13 @@
         if (!S.online) { S.online = true; updateStatus(); refreshSessions(); loadCards(); loadOffers(false); } // 连上了：顶上「连不上电脑」那句收起
         if (!isFirst) for (const ev of d.events) handleEvent(ev);
         // 刚打开（刷新）页面：以前的事件不再处理，只拿服务记着的最近几步，补上刷新前交的那一轮在刷新那会儿走到了哪（见 restoreRounds）
-        else for (const ev of d.events) if (ev.type === 'progress') onProgress(ev);
+        else {
+          restoreRoundEvents(d.events);
+          // 对话列表是打开页面时取的（init），到这第一次取事件之间隔着载本子、载页的一两秒；这当中连上来的对话（服务刚重启时各个对话
+          // 正陆续连回来）发的「对话变了」的事件就在这第一批里，而第一批不处理——列表里就一直缺着它，重新加载才好
+          //（2026-11-19 用户报的：「原先的未打开的对话无法显示…在 reload 后恢复了正常」）。第一批里有这种事件就再取一次列表
+          if (d.events.some((ev) => ev.type === 'sessions')) refreshSessions();
+        }
       } catch (e) {
         if (e.message === '访问码不对') return;
         if (S.online) { S.online = false; updateStatus(); }
@@ -2565,12 +2612,25 @@
     const s = ss.find((x) => x.sid === S.defaultTarget);
     return s ? { s, auto: true } : {};
   }
+  // 只记在这台设备打开的页面里。换本、翻页或设为只在本地就取消。
+  let onceTarget = null;
+  const targetPageKey = () => keyAt(S.nb, S.idx) || S.idx;
+  function currentOnce() {
+    if (onceTarget && (!S.nb || S.nb.local || S.nb.id !== onceTarget.nb || targetPageKey() !== onceTarget.key)) onceTarget = null;
+    return onceTarget;
+  }
+  function finishOnce(choice) {
+    if (choice && onceTarget === choice) {
+      onceTarget = null;
+      updateTargetRow();
+    }
+  }
   function effectiveTarget() { const t = nbTarget(); return t.s ? t.s.sid : null; }
   // 发送时带给服务的「发往」：只有这本已经选过对话（推送本子里记了是谁推的页也算）才带（就是那个）；没选过的不带，由服务定——
   // 只连着一个对话就发给它，连着不止一个（这台手上的对话列表可能旧了）服务不收、回话让这台先问
   const sendTargetArg = () => (S.nb && (S.nb.target || pageTarget()) && effectiveTarget()) || '';
 
-  // 对话的叫法（抽屉里「这本发往」那一行、选对话的列表、「已交给……」的提示、导入面板的下拉框都用这一套）：
+  // 对话的叫法（抽屉里「这本发往」那一行、选对话的列表、「已发给……」的提示、导入面板的下拉框都用这一套）：
   // 项目文件夹的名字；名字相同、完整路径不同的文件夹，带上上一级文件夹的名字；同一个文件夹开着几个对话时，
   // 后面再加上最近在那个对话里打的一句话的开头（还没打过字的写什么时候开的）
   const pathKey = (s) => String(s.cwd || '').replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase() + '\n' + s.label;
@@ -2585,38 +2645,71 @@
   }
   function targetName(s) {
     if ((S.sessions || []).filter((x) => pathKey(x) === pathKey(s)).length < 2) return folderTitle(s);
-    const tag = s.hint ? `『${clip(s.hint, 10)}』` : s.started ? `（${startText(s.started)} 开的）` : `（${s.sid.slice(0, 4)}）`;
+    const started = s.started && startText(s.started);
+    const tag = s.hint ? `『${clip(s.hint, 10)}』` : started ? `（${started} 开的）` : `（${s.sid.slice(0, 4)}）`;
     return folderTitle(s) + tag;
   }
   // 对话是哪个 AI（2026-11-17，接别的 AI 的第一步：经 inkthink\mcp_server.py 接进来的 Codex、Gemini 等报自己是哪家；插件的对话服务记 Claude）。
   // 不是 Claude 的才标出来，返回它的名字；是 Claude（或没报）返回空：全是 Claude 时界面和以前一个字都不差
   const aiOf = (s) => { const a = String((s && s.ai) || '').trim(); return a && !/^claude\b/i.test(a) ? a : ''; };
-  // 抽屉里「这本发往」那一行、「已交给……」、导入面板的下拉框里对话的叫法：不是 Claude 的，前面加上 AI 的名字（「Codex · paper」）
-  function sessName(s) { const ai = aiOf(s); return ai ? `${ai} · ${targetName(s)}` : targetName(s); }
-  // 「已交给……」：交给的那个对话的叫法（服务回来的是对话的编号和文件夹名）
+  // 抽屉里「这本发往」那一行、「已发给……」、导入面板的下拉框里对话的叫法：不是 Claude 的，前面加上 AI 的名字（「Codex paper」）
+  function sessName(s) { const ai = aiOf(s); return ai ? `${ai} ${targetName(s)}` : targetName(s); }
+  // 头三次成功交页时多留两秒；整本或选区各算一次。
+  function sentNotice(receipt, ms, visible = true, replaced = false) {
+    const count = store.get('sentHints', 0);
+    const hint = count < 3;
+    if (hint) store.set('sentHints', count + 1);
+    if (!visible) return;
+    const replacement = '上次发的还没处理，已替换为本次内容';
+    let msg = replaced ? replacement : receipt;
+    if (hint) {
+      const { lang, t } = window.InkLang;
+      msg = t(receipt) + (lang === 'en' ? '. ' : '。') + t('回答通常要一两分钟，这期间可以接着写');
+      if (replaced) msg += (lang === 'en' ? ' ' : '。') + t(replacement);
+    }
+    toast(msg, hint ? ms + 2000 : ms);
+  }
+
+  function sendFailed(e) {
+    // 旧版服务用插件名描述未连接；两种回话都显示同一句引导。
+    const noSession = e.message === NO_SESSION || e.message === '没有连上的 Claude Code 对话。在电脑上打开一个装了 inkpad 插件的对话再试。';
+    toast(noSession ? NO_SESSION : '无法发送：' + e.message, 6000);
+  }
+
   function sentName(res) {
     const s = (S.sessions || []).find((x) => x.sid === res.target);
     return s ? sessName(s) : res.label;
   }
   function clip(t, n) { return t.length > n ? t.slice(0, n) + '…' : t; }
-  const LOCAL_TARGET = '只在本地（不发给 Claude）';
+  const NO_SESSION = '还没有连上的对话：在电脑上的 Claude Code 对话里输入 /ink';
+  const LOCAL_TARGET = '只在本地（不发给 AI）';
   function targetText() {
     if (S.nb && S.nb.local) return LOCAL_TARGET;
     const t = nbTarget();
-    return t.s ? sessName(t.s) : t.gone ? `「${t.gone.label}」（不在了）` : t.pick ? '还没选（点「AI」时选）' : '还没有连着的对话';
+    return t.s ? sessName(t.s) : t.gone ? `「${t.gone.label}」（已断开）` : t.pick ? '还没选（点「AI」时选）' : '还没有连着的对话';
   }
   // 推送本子里记了是谁推的页，那一行写「这一页发往」（眼前这一页发往谁，翻页跟着变）；只在本地是整本的设置，照旧写「这本发往」
   function targetRowHead() { return S.nb && !S.nb.local && pageTarget() ? '这一页发往：' : '这本发往：'; }
   function ago(sec) {
-    return sec < 90 ? '刚刚' : sec < 3600 ? `${Math.round(sec / 60)} 分钟前` : sec < 2 * 86400 ? `${Math.round(sec / 3600)} 小时前` : `${Math.round(sec / 86400)} 天前`;
+    if (!Number.isFinite(sec) || sec < 0) return '';
+    return sec < 90 ? '刚刚' : sec < 3600 ? `${Math.floor(sec / 60)} 分钟前` : sec < 2 * 86400 ? `${Math.floor(sec / 3600)} 小时前` : `${Math.floor(sec / 86400)} 天前`;
   }
-  // 对话什么时候开的：今天 14:05、昨天 21:30、11月12日 09:10
-  function startText(ms) {
-    const d = new Date(ms), now = new Date(), p2 = (n) => String(n).padStart(2, '0');
-    const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-    const diff = Math.round((day(now) - day(d)) / 86400000), hm = `${p2(d.getHours())}:${p2(d.getMinutes())}`;
-    return diff === 0 ? `今天 ${hm}` : diff === 1 ? `昨天 ${hm}` : `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
+
+  // 用本地日历比较日期，夏令时切换的那天也能认出昨天。跨年的日期带年份。
+  function dateText(ms, now, withTime) {
+    if (!Number.isFinite(ms) || ms < 0) return '';
+    const d = new Date(ms);
+    if (!Number.isFinite(d.getTime())) return '';
+    const hm = [d.getHours(), d.getMinutes()].map((n) => String(n).padStart(2, '0')).join(':');
+    const day = (x) => Date.UTC(x.getFullYear(), x.getMonth(), x.getDate());
+    const diff = (day(now) - day(d)) / 86400000;
+    const year = d.getFullYear() === now.getFullYear() ? '' : `${d.getFullYear()}年`;
+    if (diff === 0) return `今天 ${hm}`;
+    const label = diff === 1 && !year ? '昨天' : `${year}${d.getMonth() + 1}月${d.getDate()}日`;
+    return withTime ? `${label} ${hm}` : label;
   }
+  function startText(ms, now = new Date()) { return dateText(ms, now, true); }
+  function whenText(ms, now = new Date()) { return dateText(ms, now, false); }
 
   // 连着的对话按项目文件夹分组：最近有人打字的文件夹在前，组里最近打字的在前（服务给的列表本来就是最近打字的在前）
   // 这本是从电脑上的文件导入的：那份文件所在的文件夹（或它的上级）开着对话的，排在最前、标出来（near；离文件最近的文件夹在前）
@@ -2631,21 +2724,31 @@
     return Array.from(groups.values()).sort((a, b) => b.near - a.near); // 排序是稳定的：其余的照旧（最近有人打字的在前）
   }
 
-  // 选这本发往哪个对话（以后都发到这里）。按文件夹分组，文件夹名做小标题；每个对话一行两行字：
+  // 选这本发往哪个对话。按文件夹分组，文件夹名做小标题；每个对话一行两行字：
   // 最近在那个对话里打的一句话（还没打过字的照写），下面小字写什么时候开的、多久前活跃、执行过 /ink 没有；现在发往的打 ✓。
-  // 最下面隔开一项「不发给 Claude（只在本地）」：选了这本就只在本地；只在本地时再选一个对话，就取消只在本地、发往那个对话。
+  // 最下面隔开一项「不发给 AI（只在本地）」：选了这本就只在本地；只在本地时再选一个对话，就取消只在本地、发往那个对话。
   // why 写在顶上（原对话不在了时）；then 选好对话后接着做（比如接着发送），选了只在本地就不接着做
-  function openTargetPick(why, then) {
+  function openTargetPick(why, then, allowOnce = true) {
     hideMenu();
     closeFolderPick();
     const ss = S.sessions || [], local = Boolean(S.nb && S.nb.local), cur = local ? null : effectiveTarget(), list = $('#targetPickList');
     // 推送本子里记了是谁推的页：选的是这一页和同一个对话推的那些页发往哪（2026-11-17）
-    $('#targetPickHead').textContent = why || (!local && pageTarget() ? '这一页和同一个对话推的页发往哪个对话' : '这本发往哪个对话（以后都发到这里）');
+    $('#targetPickHead').textContent = why || (!local && pageTarget() ? '这个对话推送的页发往哪里' : '这本发往哪个对话');
     list.innerHTML = '';
+    const choice = currentOnce(), nb = S.nb?.id, key = targetPageKey();
+    const samePage = () => nb && nb === S.nb?.id && key === targetPageKey();
+    if (choice && allowOnce) {
+      const cancel = document.createElement('button');
+      cancel.className = 'row';
+      cancel.id = 'cancelOnce';
+      cancel.textContent = '取消这一次';
+      cancel.onclick = () => { finishOnce(choice); $('#targetPick').hidden = true; };
+      list.appendChild(cancel);
+    }
     if (!ss.length) {
       const d = document.createElement('div');
       d.className = 'row small';
-      d.textContent = '还没有连上的对话：在电脑上打开一个装了 inkpad 插件的 Claude Code 对话';
+      d.textContent = NO_SESSION;
       list.appendChild(d);
     }
     for (const g of sessionGroups(ss)) {
@@ -2658,17 +2761,37 @@
         const tag = document.createElement('span');
         tag.className = 'tp-near';
         tag.textContent = '文件在这个文件夹里';
-        h.append(' · ', tag);
+        h.appendChild(tag);
       }
       list.appendChild(h);
-      for (const s of g.items) list.appendChild(sessionRow(s, s.sid === cur, then));
+      for (const s of g.items) {
+        const on = s.sid === cur, row = sessionRow(s, on, then, allowOnce, samePage);
+        if (local || !allowOnce) { list.appendChild(row); continue; }
+        const pair = document.createElement('div'), once = document.createElement('button');
+        pair.className = 'tp-pair' + (on ? ' on' : '');
+        pair.dataset.sid = s.sid;
+        once.className = 'tp-once';
+        const selected = choice?.session.sid === s.sid;
+        once.textContent = selected ? '取消这一次' : '只这一次';
+        once.setAttribute('aria-pressed', String(selected));
+        once.onclick = () => {
+          $('#targetPick').hidden = true;
+          if (!samePage() || S.nb.local) return;
+          if (selected) { finishOnce(choice); return; }
+          onceTarget = { nb, key, session: s };
+          updateTargetRow();
+          if (then) check();
+        };
+        pair.append(once, row);
+        list.appendChild(pair);
+      }
     }
     const sep = document.createElement('div');
     sep.className = 'tp-sep';
     const lb = pickRow('tp-local', local);
     lb.id = 'tpLocal';
-    lb.querySelector('.tp-l1').textContent = '不发给 Claude（只在本地）';
-    lb.addEventListener('click', () => { $('#targetPick').hidden = true; if (!local) setLocal(S.nb, true); });
+    lb.querySelector('.tp-l1').textContent = '不发给 AI（只在本地）';
+    lb.addEventListener('click', () => { $('#targetPick').hidden = true; if (!local && samePage()) setLocal(S.nb, true); });
     list.append(sep, lb);
     $('#targetPick').hidden = false;
   }
@@ -2691,7 +2814,7 @@
     return b;
   }
 
-  function sessionRow(s, on, then) {
+  function sessionRow(s, on, then, allowOnce, samePage) {
     const b = pickRow('tp-sess', on), l1 = b.querySelector('.tp-l1'), l2 = document.createElement('span'), ai = aiOf(s);
     b.dataset.sid = s.sid;
     if (s.hint) {
@@ -2699,32 +2822,32 @@
       l1.setAttribute('data-lang-keep', ''); // 你打的字，不翻译
     } else {
       // 别的 AI 的对话（经 MCP 接进来的）报不了在那里打过什么：不说「还没打过字」（2026-11-17）
-      l1.textContent = ai ? '看不到在那里打的话' : '还没打过字';
+      l1.textContent = ai ? '无法预览对话内容' : '还没发过消息';
       l1.classList.add('none');
     }
     l2.className = 'tp-l2';
     // 什么时候开的：插件报来的（拿不到就不写这一段，不编）
-    const facts = [s.started ? `${startText(s.started)} 开的` : '', `${ago(s.idle || 0)}活跃`, s.ink ? '执行过 /ink' : ''].filter(Boolean).join(' · ');
-    if (ai) { // 不是 Claude 的对话：小字最前面标出是哪个 AI（名字不翻译；后面那几段各是一个文字节点，英文界面照旧一段段换）
-      const tag = document.createElement('span');
-      tag.className = 'tp-ai';
-      tag.setAttribute('data-lang-keep', '');
-      tag.textContent = ai;
-      l2.append(tag, ' · ', facts);
-    } else {
-      l2.textContent = facts;
+    const started = s.started && startText(s.started), idle = ago(s.idle);
+    if (ai) l2.appendChild(textSpan(ai, 'tp-ai', true));
+    for (const fact of [started && `${started} 开的`, idle && `${idle}活跃`, s.ink && '执行过 /ink']) {
+      if (fact) l2.appendChild(textSpan(fact));
     }
     b.querySelector('.tp-main').appendChild(l2);
     b.addEventListener('click', async () => {
       $('#targetPick').hidden = true;
-      if ((await chooseTarget(s.sid)) && then) then();
+      const choice = currentOnce();
+      if (samePage() && await chooseTarget(s.sid) && samePage()) {
+        if (allowOnce) finishOnce(choice);
+        if (then) then();
+      }
     });
     return b;
   }
 
   // 在列表里选了一个对话：先记成发往它（那个对话刚断开就什么都不变），这本只在本地的再取消只在本地
   async function chooseTarget(sid) {
-    if (!S.nb || !sid || !(await bindTarget(sid))) return false;
+    const nb = S.nb;
+    if (!nb || !sid || !(await bindTarget(sid)) || S.nb?.id !== nb.id) return false;
     return S.nb.local ? setLocal(S.nb, false) : true;
   }
 
@@ -2733,13 +2856,14 @@
   async function bindTarget(sid) {
     if (!S.nb || !sid) return false;
     try {
-      const key = pageTarget() ? curKey() : '';
+      const nbId = S.nb.id, key = pageTarget() ? curKey() : '';
       const r = await (await api('/api/notebook/target', { method: 'POST', body: JSON.stringify(key ? { nb: S.nb.id, sid, key } : { nb: S.nb.id, sid }),
         headers: { 'Content-Type': 'application/json' } })).json();
+      if (S.nb?.id !== nbId) return false;
       S.nb.target = r.target;
       if (r.pageTo) applyPageTo(r.pageTo);
     } catch (e) {
-      toast('没换成：' + e.message, 4000);
+      toast('无法切换：' + e.message, 4000);
       return false;
     }
     updateTargetRow();
@@ -2750,14 +2874,15 @@
   // 没有连着的对话时不拦（发送时会提示）；只在本地的本子不问（发送前已经拦下）
   // 这本还没选过对话、又连着不止一个对话（pick）：也先问（2026-11-17 用户定），选的那个记成这本的对话
   // 推送本子里记了是谁推的页（2026-11-17）：话里说的是推这一页的那个对话（改发过的说改发到的那个），选了以后原本也该发给它的页都改发
-  function targetGone(then) {
+  function targetGone(then, allowOnce = true) {
+    if (allowOnce && currentOnce()) return false;
     const t = nbTarget();
     if ((S.nb && S.nb.local) || !(t.gone || t.pick) || !(S.sessions || []).length) return false;
     const why = !t.gone ? '这本还没选发往哪个对话。发往：'
-      : !t.page ? `这本原来发往「${t.gone.label}」，那个对话现在不在了。发往：`
-        : t.page.moved ? `这一页改发到的「${t.gone.label}」对话现在不在了。原本发给它的页改发往：`
-          : `推这一页的「${t.gone.label}」对话现在不在了。它推的页改发往：`;
-    openTargetPick(why, then);
+      : !t.page ? `原对话「${t.gone.label}」已断开，请改发往：`
+        : t.page.moved ? `原对话「${t.gone.label}」已断开，原本发给它的页改发往：`
+          : `推送此页的对话「${t.gone.label}」已断开，它推送的页改发往：`;
+    openTargetPick(why, then, allowOnce);
     return true;
   }
 
@@ -2770,7 +2895,10 @@
     return null;
   }
 
+  const earlyRoundEvents = [];
   function handleEvent(ev) {
+    // 回话和事件走两个请求，桥可能先报了叫醒失败，平板还没拿到这次投递的编号。
+    if (S.sending && (ev.type === 'progress' || (ev.type === 'target' && ev.moved))) earlyRoundEvents.push(ev);
     if (ev.type === 'sessions') {
       refreshSessions();
     } else if (ev.type === 'ai') {
@@ -2784,19 +2912,24 @@
       else if (S.nb && ev.nb === S.nb.id && neighborOnScreen(mine)) landNeighbor(mine); // 连续阅读：那一页正显示在屏幕上，直接落下
       else if (ev.what !== 'relocate') { // 不在屏幕上：等翻到时落下（对旧批注的判断已删，不提示）
         if (S.nb && ev.nb === S.nb.id) S.pendingPages.add(ev.nb + '#' + mine); // 连续阅读时滑到屏幕上也落下（landVisible）
-        toast(`Claude 在别的页写了批注：${ev.label}`, 5000, '去看看', () => {
+        toast(`AI 在别的页写了批注：${ev.label}`, 5000, '去看看', () => {
           if (S.nb && S.nb.id === ev.nb) noteJumpBack(); // 同一本里跳过去：输入页码的小框里能「回到」现在这一页
           openNotebook(ev.nb, ev.page);
         });
       }
     } else if (ev.type === 'folders') { // 抽屉里的文件夹改过了（这台或别的设备上）
       loadNotebooks().catch(() => {});
-    } else if (ev.type === 'offers') { // 新文件提示：插件刚报上来新生成的文件（带文件名），或别处加入、忽略了一条
+    } else if (ev.type === 'offers') { // 新文件提示：插件刚报上来新生成的文件（带文件名），或别处导入、忽略了一条
       loadOffers(Array.isArray(ev.names) && ev.names.length > 0);
+    } else if (ev.type === 'fullEcho') {
+      if (S.nb?.id === ev.nb && curKey() === ev.key) processPending();
+    } else if (ev.type === 'fullPage') {
+      loadNotebooks().catch(() => {});
+      if (S.nb?.id === ev.nb) staleOrder(ev.nb);
     } else if (ev.type === 'show') {
       loadNotebooks(S.nb && S.nb.id);
       // 推来的页（2026-11-17 起进推它的对话所在项目文件夹自己的那本）：说是哪个文件夹的对话推的；新起的话不写 Claude
-      const what = ev.nb && ev.nb.startsWith('book:') ? `Claude 导入了《${ev.title}》`
+      const what = ev.nb && ev.nb.startsWith('book:') ? `AI 导入了《${ev.title}》`
         : ev.folder ? `「${ev.folder}」里的对话推送了一页：${ev.title}` : `一个对话推送了一页：${ev.title}`;
       toast(what, 8000, '打开', () => openNotebook(ev.nb || 'board', ev.page));
     } else if (ev.type === 'snapshot') {
@@ -2830,8 +2963,9 @@
       loadCards(); // 顶上的卡片：来了一张（问字迹、问话），或答过了一张（可能是在别的设备上答的）
     } else if (ev.type === 'target') { // 这本改发到别的对话了（第一次发送、/ink here、导入）；推送本子里改的是某一组页（pageTo）
       if (S.nb && S.nb.id === ev.nb) { S.nb.target = ev.target; if (ev.pageTo) applyPageTo(ev.pageTo); updateTargetRow(); }
+      moveRound(ev);
     } else if (ev.type === 'updated') {
-      // 文档原地更新了（Claude 导入了新版，或接受了「替换旧版」）；平板上自己点的更新由 updateBook 处理
+      // 文档原地更新了（AI 导入了新版，或接受了「替换旧版」）；平板上自己点的更新由 updateBook 处理
       if (S.selfUpdate && (S.selfUpdate === ev.nb || S.selfUpdate === ev.old)) { S.selfUpdate = null; return; }
       loadNotebooks(S.nb && S.nb.id === ev.old ? ev.nb : S.nb && S.nb.id);
       const msg = updateMessage(ev.title, ev.prev, ev.text);
@@ -2852,76 +2986,166 @@
 
   // ------------------------------------------------------------ 「AI」按钮上的进度
   // 平时写「AI」（2026-11-14 从「检查」改名：用户说点它不一定是要检查，也可能是补充）。
-  // AI →（排队中）→ 已交 → Claude 在看 → 在改文件 → 这一轮结束变回「AI」。进度只写在这个按钮上，纸上不另写。
+  // AI →（排队中）→ 已发送 → Claude 在看 → 处理中 → 这一轮结束变回「AI」。进度只写在这个按钮上，纸上不另写。
   // 每本记自己最近交的那一轮：换到别的本子是那一本的样子。
   // 这本「只在本地」时按钮写「只在本地」、灰色带锁，点了只提示怎么取消，不发。
   // 几步谁先谁后：服务收下（sent）、对话正忙在排队（queued）、进了对话（delivered）、Claude 读了交上去的图（reading）、
   // 第一次写回草稿纸（replied）、改文件或跑命令（working）、这一轮结束（done）。按钮只往前走不往回退：
-  // 改过文件后又读了一次图，还是「在改文件」；写回了批注，至少是「Claude 在看」（写回之后可能还在接着改，不当作结束）
-  const ROUND_RANK = { sent: 0, queued: 1, delivered: 2, reading: 3, replied: 3, working: 4, done: 5 };
+  // 改过文件后又读了一次图，还是「处理中」；写回了批注，至少是「Claude 在看」（写回之后可能还在接着改，不当作结束）
+  const ROUND_RANK = { sent: 0, queued: 1, unreachable: 1, delivered: 2, reading: 3, replied: 3, working: 4, done: 5 };
   const IDLE_TEXT = 'AI';
-  const CHECK_TEXT = { sent: '已交', queued: '排队中', delivered: '已交', reading: 'Claude 在看', working: '在改文件' };
+  const SELECTION_TEXT = '只发选中的';
+  const CHECK_TEXT = { sent: '已发送', queued: '排队中', unreachable: '未送达', delivered: '已发送', reading: 'Claude 在看', working: '处理中' };
   const LOCAL_TEXT = '只在本地';
   const LOCK_HTML = `<span class="ck-lock" aria-hidden="true">${iconSvg('lock')}</span>`; // 只在本地时字前面的那把锁
   const known = (o, k) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k); // 只认表里写了的那几步
+  // 这一轮交给的是哪个 AI（2026-11-21 用户定：交给 Gemini 时按钮不该写「Claude 在看」）：对话在列表里就用它报的名字
+  // （没报的是 Claude Code 插件的对话，写 Claude），记在这一轮上；列表里没有、也没记过的写「AI」
+  function roundAi(r) {
+    const s = (S.sessions || []).find((x) => x.sid === r.target);
+    if (s) r.ai = clip(String(s.ai || '').trim(), 12) || 'Claude';
+    return r.ai || 'AI';
+  }
+  const checkText = (k, r) => (k === 'reading' && r ? `${roundAi(r)} 在看` : CHECK_TEXT[k]);
 
-  // 插件报来一步（服务转来的 progress 事件）。服务自己收下时也报一次 sent：那时按钮已经是「已交」了，不用再管
-  function onProgress(ev) {
-    if (!S.mine.has(ev.id) || !known(ROUND_RANK, ev.stage) || ev.stage === 'sent') return;
-    advanceRound(ev.id, ev.stage, ev.t);
+  function catchUpSend(id) {
+    for (const ev of earlyRoundEvents) {
+      if (ev.type === 'progress' && ev.id === id) onProgress(ev);
+      if (ev.type === 'target' && ev.moved.includes(id)) moveRound(ev);
+    }
   }
 
-  // 交上去了（服务收下）：这本的新一轮从「已交」开始，上一轮还没走完的不再显示
-  function startRound(id, nb) {
+  // 插件报来一步（服务转来的 progress 事件）。服务自己收下时也报一次 sent：那时按钮已经是「已发送」了，不用再管
+  function onProgress(ev, replay = false) {
+    // 也可能是另一台平板重交的。旧单已经撤掉，结束这一轮，不能在超时后说它还排着。
+    const stage = ev.stage === 'dropped' ? 'done' : ev.stage;
+    if (!S.mine.has(ev.id) || !known(ROUND_RANK, stage) || stage === 'sent') return;
+    const r = S.rounds.get(S.mine.get(ev.id));
+    if (!r || r.id !== ev.id || r.end === 'done') return;
+    if (replay && r.lastProgress && (ev.t < r.lastProgress.t || (ev.t === r.lastProgress.t && ev.seq <= r.lastProgress.seq))) return;
+    r.lastProgress = { t: ev.t, seq: ev.seq };
+    advanceRound(r, stage, ev.t, replay);
+  }
+
+  // 交上去了（服务收下）：这本的新一轮从「已发送」开始，上一轮还没走完的不再显示
+  // target：服务说交给了哪个对话（排队久了的提示按它是哪个 AI 定，见 armQueueHint）
+  function startRound(id, nb, target, at = Date.now(), moveSeq = 0) {
     S.mine.set(id, nb);
     const old = S.rounds.get(nb);
-    if (old) clearTimeout(old.timer);
-    const r = { id, nb, stage: 'sent', t: Date.now(), end: false };
+    if (old) { clearTimeout(old.timer); clearTimeout(old.hintTimer); }
+    const r = { id, nb, stage: 'sent', t: at, end: false, target: target || '', moveSeq };
     S.rounds.set(nb, r);
     armRound(r);
     saveRounds();
     updateCheck();
   }
 
+  function moveRound(ev, at = Date.now(), replay = false) {
+    const r = S.rounds.get(ev.nb);
+    if (!r || !ev.moved?.includes(r.id)) return;
+    if (replay && r.moveSeq === ev.seq && r.target === ev.target.sid) return;
+    startRound(r.id, ev.nb, ev.target.sid, at, ev.seq);
+    if (!replay && S.nb?.id === ev.nb) {
+      const name = sentName({ target: ev.target.sid, label: ev.target.label });
+      toast(`还没人接的 ${ev.moved.length} 页改发到「${name}」了`, 9000);
+    }
+  }
+
+  // 刷新时只补最后一次改发之后的进展，原对话报过的「未送达」不能盖过新发往。
+  function restoreRoundEvents(events) {
+    const moves = new Map(), times = new Map();
+    for (const ev of events) {
+      if (ev.type === 'progress' && ev.stage === 'moved') times.set(ev.id, ev.t);
+      if (ev.type === 'target' && ev.moved) {
+        for (const id of ev.moved) moves.set(id, ev);
+      }
+    }
+    for (const r of S.rounds.values()) {
+      const move = moves.get(r.id);
+      if (move) moveRound(move, times.get(r.id) || r.t, true);
+    }
+    for (const ev of events) {
+      if (ev.type === 'progress' && ev.seq > (moves.get(ev.id)?.seq || 0)) onProgress(ev, true);
+    }
+  }
+
   // at：服务记下这一步的时刻（刷新后补上的几步是以前的事，等待时间不从补上的这一刻重新算）
-  function advanceRound(id, stage, at) {
-    const r = S.rounds.get(S.mine.get(id));
-    if (!r || r.id !== id || r.end === 'done') return; // 这本后来又交过一次（按钮上显示新的那一轮），或这一轮已经结束
+  function advanceRound(r, stage, at, replay) {
     if (stage === 'done') r.end = 'done';
     else {
       r.end = false; // 等太久收回去以后又有了下一步（比如排队排得久）：接着显示
-      if (ROUND_RANK[stage] > ROUND_RANK[r.stage]) r.stage = stage === 'replied' ? 'reading' : stage;
+      if (ROUND_RANK[stage] >= ROUND_RANK[r.stage]) r.stage = stage === 'replied' ? 'reading' : stage;
+      if (r.stage === 'unreachable' && !r.unreachableHinted) {
+        r.unreachableHinted = true;
+        if (S.nb?.id === r.nb) {
+          const name = sentName({ target: r.target, label: S.nb.target?.label || '那个对话' });
+          toast(`${name} 收不到这一页。点「AI」左边的发往按钮切换对话，或在那个对话里发条消息`, 9000);
+        }
+      }
       r.t = Math.max(r.t, typeof at === 'number' ? Math.min(Date.now(), at) : Date.now());
     }
     armRound(r);
+    if (!replay) armQueueHint(r);
     saveRounds();
     updateCheck();
+  }
+
+  // 排队中有两种（2026-11-20）：Claude 的对话是正忙，这一轮完了插件自己送进去，不用管；Codex、Gemini 这些经小程序接进来的，
+  // 页要等 AI 自己调 ink_wait 来取——它没在等、又没有（或没叫成）「叫醒」时，会一直排着，而按钮上只写「排队中」，看不出要做什么
+  // （用户把草稿纸登记进 Antigravity 后交了三页，一直排着）。所以排在不是 Claude 的对话上满 S.queueHint 还没进对话：
+  // 屏幕上方提示一次去那个对话里说一句话。一轮只提示一次；那时眼前不是这一本就不提示；刷新页面后不补
+  function armQueueHint(r) {
+    clearTimeout(r.hintTimer);
+    if (r.end || r.stage !== 'queued' || r.hinted) return;
+    r.hintTimer = setTimeout(() => {
+      if (r.end || r.stage !== 'queued' || r.hinted || S.rounds.get(r.nb) !== r || !S.nb || S.nb.id !== r.nb) return;
+      const ai = aiOf((S.sessions || []).find((x) => x.sid === r.target));
+      if (!ai) return;
+      r.hinted = true;
+      toast(`${ai} 还没来取这一页。到那个对话里说一句「看草稿纸」`, 9000);
+    }, Math.max(0, S.queueHint - (Date.now() - r.t)));
   }
 
   // 从最近一步算起，等 S.roundWait 还没有下一步：按钮变回「AI」（之后再来下一步还会接着显示）
   function armRound(r) {
     clearTimeout(r.timer);
     if (r.end) return;
-    r.timer = setTimeout(() => { r.end = 'timeout'; saveRounds(); updateCheck(); }, Math.max(0, S.roundWait - (Date.now() - r.t)));
+    r.timer = setTimeout(() => {
+      r.end = 'timeout';
+      if (ROUND_RANK[r.stage] < ROUND_RANK.delivered && !r.timeoutHinted) {
+        r.timeoutHinted = true;
+        if (S.nb?.id === r.nb) toast('上一页还在排队。换个对话，或再点「AI」重发', 9000);
+      }
+      saveRounds();
+      updateCheck();
+    }, Math.max(0, S.roundWait - (Date.now() - r.t)));
   }
 
   // 没走完的几轮记在这台设备上：页面刷新（iPad 把放在后台的页面重新载入也算）后接着显示，见 restoreRounds
   function saveRounds() {
-    store.set('rounds', Array.from(S.rounds.values()).filter((r) => !r.end).map((r) => ({ id: r.id, nb: r.nb, stage: r.stage, t: r.t })));
+    // 等过头的单子仍可能改发，保留编号；刷新时按钮继续显示 AI。
+    const keep = (r) => !r.end || (r.end === 'timeout' && ROUND_RANK[r.stage] < ROUND_RANK.delivered);
+    store.set('rounds', Array.from(S.rounds.values()).filter(keep).map((r) => ({
+      id: r.id, nb: r.nb, stage: r.stage, t: r.t, target: r.target, ai: r.ai, moveSeq: r.moveSeq,
+      end: r.end, lastProgress: r.lastProgress, unreachableHinted: r.unreachableHinted, timeoutHinted: r.timeoutHinted,
+    })));
   }
 
-  // 刷新后：取回记着的、还没等过头的那几轮；刷新那会儿错过的几步，由打开后第一次取事件时补上（服务记着最近 300 条事件）。
-  // 服务重启过、或那几步已经不在服务记着的事件里：停在记着的那一步，等过头了变回「AI」
+  // 刷新后恢复这本的进展。还排着但已超时的页只记编号，等改发或有新进展才重新显示。
+  // 刷新那会儿错过的几步，由第一次取事件时补上（服务记着最近 300 条事件）。
   function restoreRounds() {
     const now = Date.now();
     for (const x of store.get('rounds', [])) {
-      if (!x || typeof x.id !== 'string' || typeof x.nb !== 'string' || !known(CHECK_TEXT, x.stage) || !(now - x.t < S.roundWait)) continue;
-      const r = { id: x.id, nb: x.nb, stage: x.stage, t: x.t, end: false };
+      if (!x || typeof x.id !== 'string' || typeof x.nb !== 'string' || !known(CHECK_TEXT, x.stage) || !Number.isFinite(x.t)) continue;
+      const expired = x.end === 'timeout' || now - x.t >= S.roundWait;
+      if (expired && ROUND_RANK[x.stage] >= ROUND_RANK.delivered) continue;
+      const r = { id: x.id, nb: x.nb, stage: x.stage, t: x.t, end: expired ? 'timeout' : false, target: x.target || '',
+        ai: typeof x.ai === 'string' ? x.ai.slice(0, 12) : undefined,
+        moveSeq: x.moveSeq, lastProgress: x.lastProgress, unreachableHinted: x.unreachableHinted, timeoutHinted: expired || x.timeoutHinted };
       S.mine.set(r.id, r.nb);
       S.rounds.set(r.nb, r);
       armRound(r);
     }
-    saveRounds();
   }
 
   // 按钮现在该是哪个样子：'local'（只在本地）、一轮走到的那一步（sent、queued……）、''（平时的「AI」）
@@ -2935,11 +3159,13 @@
   // 右下角那一条和顶栏上的两个「AI」按钮一起改：字、进行中的浅蓝底、只在本地的灰底和锁。按钮一直能点（进行中再点就再交一次）
   function updateCheck() {
     const k = checkState(), busy = k !== 'local' && (Boolean(k) || Boolean(S.sending)); // 交着的那一小会儿也是进行中的样子
+    const label = k === 'local' ? LOCAL_TEXT : lassoSel() ? SELECTION_TEXT : k ? checkText(k, S.rounds.get(S.nb.id)) : IDLE_TEXT;
     for (const b of [$('#check'), $('#barCheck')]) {
-      if (b.dataset.stage !== (k || 'idle')) {
+      if (b.dataset.stage !== (k || 'idle') || b.dataset.label !== label) { // 同一步里字也可能变：对话列表后到，才知道是哪个 AI
         b.dataset.stage = k || 'idle';
+        b.dataset.label = label;
         if (k === 'local') { b.innerHTML = LOCK_HTML; b.appendChild(document.createTextNode(LOCAL_TEXT)); }
-        else b.textContent = k ? CHECK_TEXT[k] : IDLE_TEXT;
+        else b.textContent = label;
       }
       b.classList.toggle('busy', busy);
       b.classList.toggle('locked', k === 'local');
@@ -2957,7 +3183,7 @@
       const cs = getComputedStyle(b), px = (v) => parseFloat(v) || 0;
       Object.assign(probe.style, { fontFamily: cs.fontFamily, fontSize: cs.fontSize, fontWeight: cs.fontWeight, letterSpacing: cs.letterSpacing });
       let w = 0;
-      for (const s of [IDLE_TEXT, ...Object.values(CHECK_TEXT), LOCAL_TEXT]) {
+      for (const s of [IDLE_TEXT, SELECTION_TEXT, ...Object.values(CHECK_TEXT), 'Gemini 在看', 'Codex 在看', LOCAL_TEXT]) {
         probe.innerHTML = s === LOCAL_TEXT ? LOCK_HTML : '';
         probe.appendChild(document.createTextNode(tr(s)));
         w = Math.max(w, probe.getBoundingClientRect().width);
@@ -2969,10 +3195,10 @@
   }
 
   // ------------------------------------------------------------ 回答要多长（2026-11-17 用户定「事先一档」，样子是用户不在时暂定的）
-  // 「AI」旁边一个写着现在这一档的钮（右下角那一条上一个、顶栏上一个，同一个开关），点开出一张小单子选三档：点一下（只给记号和一两句
+  // 「AI」旁边一个写着现在这一档的钮（右下角那一条上一个、顶栏上一个，同一个开关），点开出一张小单子选三档：简短（只给记号和一两句
   // 短批注）、讲清楚（短批注加必要的几步推导或一段话，默认）、展开讲（完整的长回答）。选了一直留着（记在这台设备上），点「AI」交上去时
   // 带上（size），服务在消息里写一句这次要多长（讲清楚不写）。这一档只是告诉 AI，服务不按它拦回答；红字里写了怎么回的以红字为准
-  const SIZES = { brief: '点一下', clear: '讲清楚', full: '展开讲' };
+  const SIZES = { brief: '简短', clear: '讲清楚', full: '展开讲' };
   const sizeOk = (v) => Object.prototype.hasOwnProperty.call(SIZES, v);
   function updateSize() {
     for (const b of [$('#sizeBtn'), $('#barSize')]) {
@@ -3010,9 +3236,15 @@
   function fitBarSize() {
     const bar = $('#bar'), b = $('#barSize');
     if (!bar.clientWidth) return; // 全屏时顶栏不显示：显示出来时（ResizeObserver）再量
+    const was = bar.className, over = () => bar.scrollWidth > bar.clientWidth + 1;
     b.classList.remove('tight');
-    bar.classList.remove('tight');
-    if (bar.scrollWidth > bar.clientWidth + 1) { b.classList.add('tight'); bar.classList.add('tight'); }
+    bar.classList.remove('tight', 'tighter');
+    if (over()) { b.classList.add('tight'); bar.classList.add('tight'); } // 「发往谁」的小钮这时也只留箭头和 ▾（style.css 的 #bar.tight）
+    // 都收了还是挤不下（英文、744 宽、「New on 2 pages」的记号）：顶栏上的「发往谁」先不显示——抽屉里「这本发往」那一行和全屏时
+    // 右下角那一条上的小钮都还在（2026-11-19）
+    if (over()) bar.classList.add('tighter');
+    // 顶栏重新排过，「别的页有新回答」的记号可能挪了：开着的小单子跟过去（转屏时单子先按旧的排法摆好，这里才重排）
+    if (bar.className !== was && !$('#newAnsList').hidden) placeNewAnsList();
   }
   // 顶栏里的字、显示的按钮变了，顶栏显示出来、宽度变了：下一帧重新量（只看 hidden 这个属性，自己改的 class 不会再触发）
   function watchBarFit() {
@@ -3050,10 +3282,12 @@
       S.defaultTarget = d.default;
     } catch (e) { return; }
     updateTargetRow();
+    updateCheck(); // 按钮上「X 在看」的 X 要等对话列表到了才知道
+    return true;
   }
 
   function onItem(it, T) {
-    if (it.type === 'result') { // 回报：改成了标「已改」；没改成写原因，清掉决定，可以重新采纳
+    if (it.type === 'result') { // 回报：改成了标「已改」；无法修改写原因，清掉决定，可以重新采纳
       const a = S.page.ai.find((o) => o.id === it.ref);
       if (!a) return;
       a.result = withAuthor({ ok: Boolean(it.ok), text: it.text || '', t: Date.now() }, T); // 谁回报的（2026-11-17）
@@ -3063,11 +3297,13 @@
       markDirty();
       return;
     }
-    if (it.type === 'read') { // Claude 读到的字（阶段 D2）：存进这一页；「Claude 读到了什么」开着时写在那组笔迹下面（见 readLabels）
+    if (it.type === 'read') { // Claude 读到的字（阶段 D2）：存进这一页；「AI 读到了什么」开着时写在那组笔迹下面（见 readLabels）
       S.page.reads = pruneReads((S.page.reads || []).concat([readEntry(it, T)]));
       markDirty();
       return 'read';
     }
+    if (it.full && S.page.ai.some((a) => a.id === it.id)) return; // 存好前重复取到全文，只落一次
+    if (it.echo) { appendToCard(it, T); return; } // 原回答已经不在，抄件就丢掉；全文页上的原话还在
     if (it.type === 'write' && it.card !== undefined && appendToCard(it, T)) return 'write'; // 回应卡片上的红字：接在那张卡片下面
     const item = buildItem(it, T);
     if (!item) return null;
@@ -3084,7 +3320,7 @@
         S.aiQueue = S.aiQueue.then(() => (gen === S.renderGen ? drawItem(x, true) : null));
       }
     }
-    return item.type;
+    return item.full ? 'full' : item.type;
   }
 
   function resolveRef(it, key, T) {
@@ -3136,7 +3372,7 @@
     return s;
   }
 
-  // 标注「落空」：它指着的笔迹都擦掉了（或已不在页面上）——不画、点不到、不发给 Claude；撤销擦除就回来。
+  // 标注「落空」：它指着的笔迹都擦掉了（或已不在页面上）——不画、点不到、不发给 AI；撤销擦除就回来。
   // 长回答不算：所答的红笔问题擦掉了，圈号照样留在原处、照样能点开
   function gone(a, live) {
     if (a.type === 'write') return false;
@@ -3251,6 +3487,18 @@
   function buildAnswer(it, T, base) {
     const item = { id: base.id, req: base.req, type: 'write', t: base.t, text: String(it.text || ''), on: base.on || [] };
     if (base.author) item.author = base.author; // 是谁写的（2026-11-17）
+    if (it.full && it.origin) {
+      const inset = 24, questionH = fullQuestion(it) ? FULL_QUESTION_H + FULL_QUESTION_GAP : 0, top = FULL_TOP + questionH;
+      const L = openLayout(item.text, S.W - 2 * inset);
+      if (!L) return null;
+      Object.assign(item, { id: it.id, full: true, origin: it.origin, seen: true,
+        spread: { x: inset, y: top, w: L.w, h: L.h, rows: L.rows } });
+      if (questionH) item.spread.questionH = questionH;
+      S.page.h = Math.max(S.storedH, Math.ceil(top + L.h + inset));
+      layoutPage();
+      redrawAll();
+      return item;
+    }
     if (it.q) item.q = it.q;
     item.n = nextBadgeNo(S.page);
     item.at = answerSpot(it, T);
@@ -3263,14 +3511,32 @@
   }
   const nextBadgeNo = (page) => 1 + page.ai.reduce((m, a) => (a.type === 'write' && typeof a.n === 'number' ? Math.max(m, a.n) : m), 0);
 
-  // 在 parent 里画一个圈号：没看过的实心（蓝底白字），看过的空心（蓝圈蓝字），采纳的深蓝带 ★；刚到的跳两下
-  function drawBadge(it, parent, cls) {
+  // 底图和单页交稿图上的圈号，用当前回答的蓝色画。
+  function paintBadge(ctx, it, [x, y]) {
+    ctx.save();
+    const col = ctx.fillStyle;
+    ctx.beginPath();
+    ctx.arc(x, y, BADGE_R, 0, Math.PI * 2);
+    ctx.fillStyle = it.seen ? '#fff' : col;
+    ctx.fill();
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+    ctx.fillStyle = it.seen ? col : '#fff';
+    ctx.font = `${BADGE_FS}px ${FONT}`;
+    ctx.textAlign = 'center';
+    ctx.fillText(String(it.n || ''), x, y + BADGE_FS * 0.36);
+    ctx.restore();
+  }
+
+  // 在批注层画圈号。末行的圈号和收着的圈号共用圆圈、数字和颜色。
+  function drawBadge(it, parent, cls, tail) {
     const g = el('g', { class: (cls ? cls + ' ' : '') + 'badge' + (it.seen ? ' seen' : '') + (it.adopted ? ' adopted' : '') + (it.dismissed ? ' dismissed' : ''),
       'data-id': it.id }, parent);
-    const hop = el('g', { class: 'bdg' }, g), [x, y] = it.at;
+    const hop = el('g', { class: 'bdg' }, g), [x, y] = tail || it.at;
     el('circle', { cx: f1(x), cy: f1(y), r: BADGE_R }, hop);
     el('text', { x: f1(x), y: f1(y + BADGE_FS * 0.36), 'font-size': BADGE_FS, 'text-anchor': 'middle' }, hop).textContent = String(it.n || '');
-    // 卡片上有还没交给 Claude 的红字：右上角一个红点（用 ellipse，不和圈号的 circle 混在一起）
+    if (tail) return g; // 摊开时，星和红点画在整段右上方。
+    // 卡片上有还没发给 AI 的红字：右上角一个红点（用 ellipse，不和圈号的 circle 混在一起）
     if (hasUnsentMarks(it)) el('ellipse', { class: 'bdot', cx: f1(x + BADGE_R * 0.78), cy: f1(y - BADGE_R * 0.78), rx: 4.6, ry: 4.6 }, hop);
     if (it.adopted) el('text', { x: f1(x + BADGE_R + 2), y: f1(y - BADGE_R + 6), 'font-size': 16, class: 'adopt-star' }, g).textContent = '★';
     const t0 = S.fresh.get(it.id);
@@ -3354,14 +3620,17 @@
   function cardItem() { return S.card && S.page ? S.page.ai.find((o) => o.id === S.card.id) || null : null; }
 
   // 卡片里的内容：主回答（问：……、全文）、接着的各段回应（前面写着它回应的那句红字）、最底下之前的版本
-  function renderCard(a) {
+  function renderCard(a, whole = false) {
     // 纸上的短批注收成的卡片：最上面一块照它在纸上的换行画（红字压着的字不错位），不写「问：」。
     // 短批注浮出来的那张小卡片（小蓝点，阶段 D1；2026-11-18 起纸上的短批注点一下也浮出它，底下有「收成蓝点」）：同一个画法，只有原来那几行
     const dot = Boolean(S.card && S.card.note && S.card.id === a.id), note = !dot && fromNote(a);
     $('#acQ').hidden = dot || note || !a.q;
     $('#acQt').textContent = dot ? '' : a.q || '';
-    if (dot) fillNote($('#acBody'), a.lay, popMap(a), a.id);
-    else if (note) fillNote($('#acBody'), a.from.lay, a.fromMap, a.from.id);
+    const preview = !whole && a.moved && !S.nb.local;
+    $('#acBody').classList.toggle('full-preview', Boolean(preview));
+    if (preview && !note) fillText($('#acBody'), a.text.split(/\r?\n/).slice(0, 6).join('\n'));
+    else if (dot) fillNote($('#acBody'), a.lay, popMap(a), a.id);
+    else if (note) fillNote($('#acBody'), a.from.lay, a.fromMap, a.from.id, preview ? 6 : undefined);
     else fillText($('#acBody'), a.text);
     const box = $('#acMore');
     box.textContent = '';
@@ -3372,16 +3641,16 @@
       if (m.redo === 'brief' || m.redo === 'full') { // 点「再短点」「展开讲」请 AI 重写的那一段（2026-11-17）：不是回应红字，写明是按哪个钮重写的
         const h = document.createElement('div');
         h.className = 'ac-mq ac-redo';
-        h.textContent = m.redo === 'brief' ? '按「再短点」重写：' : '按「展开讲」重写：';
+        h.textContent = m.redo === 'brief' ? '已改短：' : '已展开：';
         d.appendChild(h);
-      } else if (m.q) {
+      } else if (m.q || m.echo) {
         const h = document.createElement('div'), lab = document.createElement('span'), t = document.createElement('span');
         h.className = 'ac-mq';
         lab.className = 'ac-mqh';
-        lab.textContent = '红字：';
+        lab.textContent = m.echo ? (m.q ? '全文页上的红字：' : '在全文页上') : '红字：';
         t.className = 'ac-mqt';
         t.setAttribute('data-lang-keep', '');
-        t.textContent = m.q;
+        t.textContent = m.q || '';
         h.append(lab, t);
         d.appendChild(h);
       }
@@ -3405,11 +3674,13 @@
     }
   }
 
-  // 卡片里的内容按固定宽度 CARD_W 排好，整体缩放到卡片的宽度（卡片宽约半屏，最多 460 像素）；返回缩放倍数
+  // 卡片里的内容按固定宽度 CARD_W 排好，整体缩放到卡片的宽度（最多 460 像素）；返回缩放倍数
   function layoutCard() {
-    // 小蓝点浮出来的小卡片比长回答的卡片窄（只有那几行宽），里面的字照长回答卡片的倍数缩放：变成卡片以后大小一样
+    // 小蓝点沿用短批注的倍数；长回答按卡片当前的实际宽度缩放。
     const c = $('#answerCard'), pg = $('#acPage'), k = S.card && S.card.note ? popScale() : (c.clientWidth || CARD_W) / CARD_W;
     pg.style.transform = `scale(${k})`;
+    const preview = $('#acBody.full-preview');
+    if (preview) limitPreview(preview);
     const h = pg.offsetHeight;
     $('#acSizer').style.height = `${Math.ceil(h * k)}px`;
     const ink = $('#acInk');
@@ -3418,6 +3689,21 @@
     ink.setAttribute('viewBox', `0 0 ${CARD_W} ${h}`);
     if (S.card) S.card.k = k;
     return k;
+  }
+
+  // 卡片显示后才能量到折行。每个公式占一个名额，整个公式都显示；空行也占一个名额。
+  function limitPreview(body) {
+    let left = 6;
+    for (const block of body.children) {
+      block.hidden = left === 0;
+      if (!left) continue;
+      if (block.classList.contains('ac-line')) {
+        block.style.webkitLineClamp = '';
+        const lines = Math.round(block.offsetHeight / parseFloat(getComputedStyle(block).lineHeight));
+        if (lines > left) block.style.webkitLineClamp = String(left);
+        left -= Math.min(left, lines);
+      } else left--;
+    }
   }
 
   // 卡片里的各块（主回答、各段回应、之前的版本）：块的编号 → {el, y, h}（固定宽度下的单位，从卡片内容的顶上量）
@@ -3452,6 +3738,11 @@
     for (const m of marksOf(a)) {
       if (m.erasedAt) continue;
       const b = blocks.get(m.blk) || blocks.get('a');
+      if (a.moved && !S.nb.local && m.blk === 'a' && b) {
+        const clip = el('svg', { x: 0, y: b.y, width: CARD_W, height: b.h, overflow: 'hidden' }, layer);
+        drawMarkPath(clip, m, 0);
+        continue;
+      }
       drawMarkPath(layer, m, b ? b.y : 0);
     }
     drawCardLive();
@@ -3514,8 +3805,16 @@
   function saveSheet(a) {
     const take = () => {
       if (!S.card || S.card.id !== a.id || $('#answerCard').hidden) return false;
+      // 摘要也能批。交给对话的卡片图仍按完整正文排，原来批在第六行以后的红字不会压到续答上。
+      const preview = $('#acBody').classList.contains('full-preview'), top = $('#answerCard').scrollTop;
+      if (preview) renderCard(a, true);
       layoutCard();
       a.sheet = captureSheet();
+      if (preview) {
+        renderCard(a);
+        layoutCard();
+        $('#answerCard').scrollTop = top;
+      }
       return true;
     };
     if (document.fonts && document.fonts.status !== 'loaded') {
@@ -3554,6 +3853,7 @@
     for (const m of marksOf(a)) {
       if (m.erasedAt) continue;
       const b = blocks.get(m.blk) || blocks.get('a'), dy = b ? b.y : 0;
+      if (a.moved && !S.nb.local && m.blk === 'a' && b && (y < dy || y > dy + b.h)) continue;
       if (strokeDist({ pts: m.pts.map((p) => [p[0], p[1] + dy]) }, x, y) <= r) { m.erasedAt = now; er.ids.push(m.id); hit = true; }
     }
     if (hit) drawCardInk();
@@ -3626,16 +3926,93 @@
   }
 
   // 卡片底下一排（2026-11-17，暂定）：摊开着的写「收起」，收着的写「摊在纸上」（只在空白本子里有）；
-  // 「再短点」「展开讲」：交了还没回的那个写「已交」，两个都先不能点（10 分钟没回恢复）。短批注浮出的小卡片上只有一个钮（见下面）
+  // 「再短点」「展开讲」：交了还没回的那个写「已发送」，两个都先不能点（10 分钟没回恢复）。短批注浮出的小卡片上只有一个钮（见下面）
   function askOf(a) {
     const k = a && a.ask;
     return k && typeof k === 'object' && typeof k.t === 'number' && Date.now() - k.t < S.roundWait ? k : null;
   }
   // 2026-11-18：短批注浮出的小卡片（空白本子）底下也有这一排，只有一个钮：纸上的写「收成蓝点」，小蓝点的写「放回纸上」。
   // 纸上的短批注收成的旧卡片（fromNote）也能「摊在纸上」了（原来不许）
+  const placingFull = new WeakSet();
+
+  // 按卡片正文的固定宽度排一次，再换成屏幕像素。卡片最多半屏高，看完还要滑过两个整屏才自动放。
+  function cardNeedsFullPage(text) {
+    const box = document.createElement('div');
+    box.className = 'answer-measure';
+    box.setAttribute('data-lang-keep', '');
+    fillText(box, text);
+    document.body.appendChild(box);
+    const contentHeight = box.offsetHeight;
+    box.style.width = 'var(--answer-width)';
+    const height = contentHeight * (box.getBoundingClientRect().width - 2) / CARD_W;
+    box.remove();
+    return height - window.innerHeight / 2 >= window.innerHeight * 2;
+  }
+
+  async function placeFullAnswer(a, jump, saved) {
+    if (S.nb.local || a.full || a.moved || placingFull.has(a)) return;
+    const nb = S.nb.id, page = S.page, idx = S.idx, key = curKey(), gen = curGen();
+    placingFull.add(a);
+    if (cardItem() === a) updateCardActs();
+    try {
+      await (saved || flushSave());
+      if (pendingSaves.has(jobKey(nb, key, idx, gen))) { toast('原页还没存好，请稍后再试'); return; }
+      const moved = await (await api('/api/answer/full', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nb, key, gen, rev: page.rev, id: a.id }) })).json();
+      // 服务已在原页存好去向。手上可能还开着这页或缓存着它，把同一条也换成圈号。
+      const live = S.nb?.id === nb && pageInHand(idx, key);
+      const item = live && live.ai.find((x) => x.id === a.id);
+      if (item) {
+        item.moved = moved;
+        delete item.spread;
+        if (live === S.page) {
+          markDirty();
+          renderAI();
+          if (cardItem() === item) {
+            if (S.cardInk || S.cardErase) S.card.stale = true;
+            else refreshCard();
+          }
+        }
+      }
+      if (jump && S.page === page && cardItem() === a && !S.cardInk && !S.cardErase) await visitFullLink(moved, a);
+      else if (item && S.page === live) toast('全文已放到推送本子', 2400);
+    } catch (e) {
+      toast(e.status ? e.message : '无法放到推送本子，请稍后再试', 3500);
+    } finally {
+      placingFull.delete(a);
+      if (cardItem() === a) updateCardActs();
+    }
+  }
+
+  async function visitFullLink(ref, a) {
+    if (!ref) return;
+    const page = S.page;
+    let info;
+    try {
+      const q = new URLSearchParams({ nb: ref.nb, key: ref.key });
+      if (typeof ref.gen === 'number') q.set('gen', ref.gen);
+      info = await (await api('/api/notebook?' + q)).json();
+    } catch (e) {
+      if (S.page !== page) return;
+      if (e.status !== 404) { toast('暂时打不开，请稍后再试'); return; }
+      if (a && a.moved === ref) {
+        delete a.moved;
+        markDirty();
+        if (cardItem() === a) refreshCard();
+        await flushSave();
+        toast('找不到全文页，全文已在原卡片显示');
+      } else toast('找不到原来那一页');
+      return;
+    }
+    if (S.page === page) await openNotebook(info.id, info.at, info);
+  }
+
   function updateCardActs() {
     clearTimeout(S.askTimer);
-    const box = $('#acActs'), a = cardItem(), sp = $('#acSpread');
+    const box = $('#acActs'), a = cardItem(), sp = $('#acSpread'), full = $('#acFull');
+    full.hidden = !isBadge(a) || S.nb.local;
+    full.disabled = Boolean(a && placingFull.has(a));
+    full.textContent = a && a.moved ? '去看全文' : '放到推送本子';
     if (a && S.card && S.card.note && isPop(a) && blankNb()) {
       box.hidden = false;
       const dot = isDot(a);
@@ -3651,7 +4028,7 @@
     $('#acShorter').hidden = false;
     $('#acLonger').hidden = false;
     const open = isOpen(a);
-    sp.hidden = !open && !blankNb();
+    sp.hidden = Boolean(a.moved) || (!open && !blankNb());
     sp.textContent = open ? '收起' : '摊在纸上';
     sp.dataset.act = open ? 'fold' : 'open';
     const ask = askOf(a);
@@ -3661,7 +4038,7 @@
       const mine = Boolean(ask) && ask.want === btn.dataset.want;
       btn.disabled = Boolean(ask);
       btn.classList.toggle('sent', mine);
-      btn.textContent = mine ? '已交' : btn.dataset.want === 'brief' ? '再短点' : '展开讲';
+      btn.textContent = mine ? '已发送' : btn.dataset.want === 'brief' ? '再短点' : '展开讲';
     }
   }
   // 点了「摊在纸上」「收起」：卡片照旧开着，挪到新的位置旁边
@@ -3686,7 +4063,7 @@
 
   // 打开一条长回答的卡片（一次只开一张），记为看过（存盘）。卡片是页面上的浮层，不是画在纸上的。
   // Claude 接着回了新的一段、还没看过：点开时滑到最新的那一段
-  // 小蓝点浮出来的小卡片：内容的倍数和长回答卡片一样（卡片宽 min(460, 半屏)，去掉两边的细框），卡片只有那几行宽
+  // 小蓝点浮出来的小卡片：内容的倍数按原来的 min(460, 半屏) 算（去掉两边的细框），卡片只有那几行宽
   function popScale() { return (Math.min(460, document.documentElement.clientWidth * 0.5) - 2) / CARD_W; }
   function popWidth(a) { const m = popMap(a); return `${Math.ceil((m.w * m.u + 2 * CARD_PX) * popScale() + 2)}px`; }
 
@@ -3842,31 +4219,36 @@
   // 那张卡片不在了（擦掉了）：返回 null，照普通的长回答另标一个圈号，回应不丢
   function appendToCard(it, T) {
     const n = Number(it.card), text = String(it.text || '').trim();
-    const a = S.page.ai.find((o) => isBadge(o) && o.id === it.cid) || S.page.ai.find((o) => isBadge(o) && o.n === n);
+    const a = S.page.ai.find((o) => isBadge(o) && o.id === it.cid) || (!it.echo && S.page.ai.find((o) => isBadge(o) && o.n === n));
     if (!a || a.erasedAt || a.dismissed || !text) return null;
-    const answered = new Set(moreOf(a).flatMap((m) => (Array.isArray(m.on) ? m.on : [])));
-    const open = marksOf(a).filter((m) => m.req && !m.erasedAt && !answered.has(m.id));
-    let on = open.filter((m) => m.req === T.req);
-    if (!on.length) on = open; // 不是按投递回的（比如没带 submission）：交了还没被回应的都算
-    // 点「再短点」「展开讲」请的重写：不是回应卡片上的红字，一笔都不算它回应了（2026-11-18 外部审查：红字随一次「AI」交出去后
-    // 又点了「再短点」，重写的先回来时把那些红字都记成回应过了，以后交稿不再带它们）。那些红字等对应那次投递的回应来消
-    if (it.redo === 'brief' || it.redo === 'full') on = [];
-    const seg = withAuthor({ id: 'm' + uid(), t: Date.now(), req: T.req, text, on: on.map((m) => m.id) }, T); // 这一段是谁接的（可以和卡片不是同一个对话）
+    const more = moreOf(a), redo = it.redo === 'brief' || it.redo === 'full';
+    if (it.echo && more.some((m) => m.echo?.nb === it.echo.nb && m.echo.key === it.echo.key
+      && m.echo.part === it.echo.part && m.req === T.req && m.text === text && (m.q || '') === (it.q || ''))) return null;
+    // 重写和全文页的抄件都不消原卡片上的红字，等对应投递的回应到了再消。
+    let on = [];
+    if (!it.echo && !redo) {
+      const answered = new Set(more.flatMap((m) => (Array.isArray(m.on) ? m.on : [])));
+      const open = marksOf(a).filter((m) => m.req && !m.erasedAt && !answered.has(m.id));
+      on = open.filter((m) => m.req === T.req);
+      if (!on.length) on = open; // 不是按投递回的（比如没带 submission）：交了还没被回应的都算
+    }
+    const seg = withAuthor({ id: 'm' + uid(), t: it.echo ? T.t : Date.now(), req: T.req, text, on: on.map((m) => m.id) }, T); // 这一段是谁接的（可以和卡片不是同一个对话）
+    if (it.echo) seg.echo = it.echo;
     if (it.q) seg.q = String(it.q);
-    if (it.redo === 'brief' || it.redo === 'full') seg.redo = it.redo; // 用户点「再短点」「展开讲」请它重写的（2026-11-17）
+    if (redo) seg.redo = it.redo; // 用户点「再短点」「展开讲」请它重写的（2026-11-17）
     a.more = (Array.isArray(a.more) ? a.more : []).concat([seg]);
     a.seen = false;
-    // 卡片上那个钮的「已交」恢复：只认这条回应是那一次请求的（2026-11-18 外部审查：十分钟后重试，旧请求的回应先到会清掉新请求的）
+    // 卡片上那个钮的「已发送」恢复：只认这条回应是那一次请求的（2026-11-18 外部审查：十分钟后重试，旧请求的回应先到会清掉新请求的）
     if (seg.redo && T.req) S.redoGot.add(String(T.req)); // 回应比交出去的回话先到：回话到了时按它恢复（askRedo）
     if (seg.redo && a.ask && typeof a.ask === 'object' && a.ask.req && String(a.ask.req) === String(T.req)) delete a.ask;
     // 摊在纸上的（2026-11-17，暂定）：重写的那一段到了——和一条新回答落下一样按空间定：不太长、旁边有空就把新的这一段摊在原处附近，
     // 否则收回圈号（实心、跳两下）；回应卡片上红字的一段到了——收回圈号（实心、跳两下），新的一段在卡片里，不把纸上那段换成对话。
     // 用户自己点过「收起」的（a.shut）、AI 回的时候说了收着（fold: true）的：收着，不自动摊开（2026-11-18 外部审查）
-    if (seg.redo && blankNb() && !fromNote(a)) {
+    if (!a.moved && seg.redo && blankNb() && (!fromNote(a) || isOpen(a))) {
       const old = a.spread;
       delete a.spread;
       if (!a.shut && it.fold !== true && spreadTry(a, seg.text, { lines: OPEN_LINES, reach: OPEN_REACH, by: old ? old.by : 'auto', src: seg.id }).ok) a.seen = true;
-    } else if (isOpen(a)) delete a.spread;
+    } else if (!seg.echo && isOpen(a)) delete a.spread;
     if (!isOpen(a)) S.fresh.set(a.id, performance.now());
     markDirty();
     redrawBadge(a);
@@ -3886,7 +4268,7 @@
     return true;
   }
 
-  // 卡片上的这些红字交给 Claude 了：cards 是 {长回答 id: [红字 id]}，req 是这一轮的投递编号。
+  // 卡片上的这些红字发给 AI 了：cards 是 {长回答 id: [红字 id]}，req 是这一轮的投递编号。
   // 同一笔红字再交一次，记最近的那一轮（投递编号按时间排，只往后换）。返回改了几笔
   function markCardsSent(page, cards, req) {
     if (!page || !cards || typeof cards !== 'object' || !req) return 0;
@@ -3953,10 +4335,11 @@
   // 卡片最上面那块：短批注原来那几行，照纸上的样子画（同一个字体、字号、换行、每个字的歪斜），整块按 u 缩放；
   // 写出框的红字要用的地方（左右上下）在 fromMap 里已经留出来了
   // L：纸上那几行的排版（lay），m：纸上那一块怎么换算进卡片（fromMap / popMap），seed：每个字歪斜的种子（和纸上一样，用那条批注的 id）
-  function fillNote(box, L, m, seed) {
+  function fillNote(box, L, m, seed, limit = L.lines.length) {
     box.textContent = '';
-    const sv = el('svg', { class: 'ac-note', width: f1(m.w * m.u), height: f1(m.h * m.u), viewBox: `${m.x0} ${m.y0} ${m.w} ${m.h}`, preserveAspectRatio: 'xMinYMin meet' }, box);
-    L.lines.forEach((line, i) => {
+    const h = L.lines.length > limit ? L.y - m.y0 + (limit - 1) * L.lh + L.fs * 1.3 : m.h;
+    const sv = el('svg', { class: 'ac-note', width: f1(m.w * m.u), height: f1(h * m.u), viewBox: `${m.x0} ${m.y0} ${m.w} ${h}`, preserveAspectRatio: 'xMinYMin meet' }, box);
+    L.lines.slice(0, limit).forEach((line, i) => {
       el('text', { x: f1(L.x), y: f1(L.y + L.fs + i * L.lh), 'font-size': L.fs, rotate: jitter(line, seed + i) }, sv).textContent = line;
     });
   }
@@ -4346,7 +4729,7 @@
       const spot = an && findRoom(an.A, L.w, L.h, { sides: an.up ? ['above', 'right', 'below', 'left'] : ['right', 'below', 'left', 'above'],
         sideCost: an.up ? UP_COST : SIDE_COST, gap: NOTE_GAP, reach: NOTE_REACH, obs, zones: writeOnZones(),
         yPref: an.mid !== undefined ? an.mid - NOTE_LH * 0.7 : an.A[1], xPref: an.A[0] + 12 });
-      if (!spot) { toast('旁边没有空地方放回纸上：先用套索把字挪开一点再试', 3200); return false; }
+      if (!spot) { toast('旁边空位不够放回纸上，先用套索把字移开再试', 3200); return false; }
       L.x = spot.x;
       L.y = spot.y;
       a.paths = !an.mark || boxDist([L.x, L.y, L.x + L.w, L.y + L.h], an.A) > MARK_LEAD ? leaderTo(L, an.to, rng(a.id)) : [];
@@ -4363,7 +4746,7 @@
   }
 
   // 这一笔黑笔压到了哪些展开着的短批注（压到它的字：每行按实际字宽量的那一块，见 noteTextBox）：收成小蓝点。返回收起的那几条的 id。
-  // 擦掉的、以前横划掉的、指着的字擦光了的（纸上不画）不管；Claude 的批注藏起来时照样收（看不见也是压着了，打开时不叠在字上）
+  // 擦掉的、以前横划掉的、指着的字擦光了的（纸上不画）不管；AI 的批注藏起来时照样收（看不见也是压着了，打开时不叠在字上）
   function foldUnder(st) {
     const live = liveIds(), out = [];
     for (const a of S.page.ai) {
@@ -4398,17 +4781,28 @@
   // 擦掉的、以前横划掉的、指着的字擦光了的（纸上不画）不算（2026-11-15 用户的页面上擦掉的蓝字仍占着位置，把新批注挤走了）
   // except：不算这一条（摊开一条长回答时，它自己原来摊在哪、圈号在哪都不挡它）
   function roomObstacles(page = S.page, except = null) {
-    const out = [], live = liveIds(page);
+    const out = [];
     for (const st of inkStrokes(page)) if (!st.erasedAt && st.pts.length) out.push(strokeBox(st));
+    return out.concat(blueObstacles(page, except));
+  }
+  function blueObstacles(page, except, byRow = false) {
+    const out = [], live = liveIds(page);
     for (const a of page.ai) {
       if (a === except || a.erasedAt || a.dismissed || gone(a, live)) continue;
       if (a.type === 'write') { // 圈号（摊开着的，圈号藏着也占着那个位置：收回时它回到那里）；摊在纸上的那一段占整块
-        if (isOpen(a)) out.push(openBox(a));
-        if (isBadge(a)) out.push(badgeBox(a, 2));
+        if (isOpen(a)) {
+          if (byRow) { out.push(...openRowBoxes(a)); continue; }
+          out.push(openBox(a));
+        }
+        if (isBadge(a)) out.push(badgeBox(a, byRow ? 0 : 2));
         continue;
       }
       if (isDot(a)) { out.push(dotBox(a, DOT_HALO)); continue; }
-      if (FOLLOW_TYPES.has(a.type) && a.lay && Array.isArray(a.lay.lines)) { out.push(noteTextBox(a)); continue; }
+      if (FOLLOW_TYPES.has(a.type) && a.lay && Array.isArray(a.lay.lines)) {
+        if (byRow) out.push(...spreadRowBoxes(noteSpreadLayout(a.lay), a.lay.x, a.lay.y));
+        else out.push(noteTextBox(a));
+        continue;
+      }
       if (MARK_TYPES.has(a.type) && (a.sym || a.lay)) { // 批改符号：占的是画出来的符号和那句话，不是它批的那一块（大括号括住的几行之间是空白）
         if (a.sym) out.push(a.sym);
         if (a.lay) out.push([a.lay.x, a.lay.y, a.lay.x + a.lay.w, a.lay.y + a.lay.h]);
@@ -4562,33 +4956,88 @@
   // 摊开的被用户后来写的黑笔压到（和短批注收成小蓝点同一个判法），收回圈号，不自动再摊开；用户随时能在卡片上点「摊在纸上」「收起」。
   // 数据：write 上多一个 spread = { x, y, w, h（这一段在纸上的位置和大小）, rows: [{ y（相对 y）, h, w, t（一行字）| tex（公式）}],
   //   lead?（连到所答笔迹的细线，SVG 路径）, side（right / below / left / above / box）, by（auto 到的时候 / ai 照 AI 说的 / user 用户点的）,
-  //   src?（摊的是卡片里哪一段：没有是原来的回答，有是接在下面重写的那一段的 id） }；没有 spread 就是收着（圈号）。
+  //   src?（重写段的 id），note?（照原来的短批注摊开，fs 是原字号，dx、dy 是离原处的位移） }；没有 spread 就是收着（圈号）。
   //   圈号的位置 at 照旧记着（摊开时不画；收回时它在那里）。卡片、红字、上一条下一条、采纳的 ★ 照旧都在这一条上
   function isOpen(a) {
     const p = a && a.type === 'write' ? a.spread : null;
     return Boolean(p) && typeof p === 'object' && ['x', 'y', 'w', 'h'].every((k) => typeof p[k] === 'number') && Array.isArray(p.rows) && p.rows.length > 0;
   }
-  function openBox(a, pad = 0) { const p = a.spread; return [p.x - pad, p.y - pad, p.x + p.w + pad, p.y + p.h + pad]; }
+  // 老版存下的摊开排版没有给末尾圈号留宽。画和点都从末行算，原来的排版保留。
+  function replyBadgeAt(a, p = a.spread, x = p.x, y = p.y) {
+    if (!moreOf(a).some((m) => !m.redo)) return null;
+    const last = p.rows[p.rows.length - 1];
+    return [x + last.w + 6 + BADGE_R, y + last.y + last.h / 2];
+  }
+  function openBox(a, pad = 0) {
+    const p = a.spread, at = replyBadgeAt(a);
+    const right = at ? Math.max(p.x + p.w, at[0] + BADGE_R + 1) : p.x + p.w;
+    return [p.x - pad, p.y - pad, right + pad, p.y + p.h + pad];
+  }
+  function spreadRowBoxes(p, x, y, tail) {
+    const fs = p.fs || NOTE_FS;
+    const boxes = p.rows.map((r) => {
+      if (r.tex !== undefined) return [x, y + r.y, x + r.w, y + r.y + r.h];
+      const w = p.fs ? r.w : Math.max(r.w, fs); // 普通长回答的短行仍至少留一个字的点按范围。
+      return [x, y + r.y + 2, x + w, y + r.y + fs * 1.2];
+    });
+    if (tail) boxes.push([tail[0] - BADGE_R - 1, tail[1] - BADGE_R - 1, tail[0] + BADGE_R + 1, tail[1] + BADGE_R + 1]);
+    return boxes;
+  }
   // 摊开的那一段每一行占的地方（页面坐标）：字按实际的宽（和短批注的 noteTextBox 一样从字顶到字底），公式按排出来的大小
   function openRowBoxes(a) {
     const p = a.spread;
-    return p.rows.map((r) => (r.tex !== undefined ? [p.x, p.y + r.y, p.x + r.w, p.y + r.y + r.h] : [p.x, p.y + r.y + 2, p.x + Math.max(r.w, NOTE_FS), p.y + r.y + NOTE_FS * 1.2]));
+    return spreadRowBoxes(p, p.x, p.y, replyBadgeAt(a));
   }
-  // 这段话摊在纸上排成什么样：按 OPEN_W 折行，单独一行的 $$…$$ 排成公式（OPEN_TEX_FS），空行留半行。lines 是折合成几行高
-  function openLayout(text) {
+  function noteSpreadLayout(lay) {
+    measure.font = `${lay.fs}px ${FONT}`;
+    const rows = lay.lines.map((t, k) => ({ t, y: k * lay.lh, h: lay.lh, w: n1(measure.measureText(t).width) }));
+    return { rows, fs: lay.fs, w: Math.ceil(Math.max(lay.fs, ...rows.map((r) => r.w))) + 4, h: rows.length * lay.lh + 8, lines: rows.length };
+  }
+  function originalNoteSpot(a, L) {
+    const { x, y } = a.from.lay;
+    const boxes = spreadRowBoxes(L, x, y, replyBadgeAt(a, L, x, y));
+    const blue = blueObstacles(S.page, a, true);
+    const black = inkStrokes().filter((s) => !s.erasedAt && s.c !== 'r' && s.pts.length);
+    for (const b of boxes) {
+      if (b[0] < S.X0 || b[1] < S.Y0 || b[2] > S.TW || b[3] > S.pageH) return null;
+      if (blue.some((o) => overlapArea(b, o) > 0) || black.some((s) => inkInBox(s, b))) return null;
+    }
+    return { x, y, side: 'original' };
+  }
+  // 全文里一串连续的字母、数字也得放进纸宽。
+  function splitWideLine(line, width) {
+    measure.font = `${NOTE_FS}px ${FONT}`;
+    if (measure.measureText(line).width <= width) return [line];
+    const lines = [];
+    let part = '';
+    for (const ch of line) {
+      if (part && measure.measureText(part + ch).width > width) { lines.push(part); part = ''; }
+      part += ch;
+    }
+    return lines.concat(part);
+  }
+  // 普通摊开按 OPEN_W 折行，全文按纸宽。空行留半行，单独一行的公式按实测宽高留地方。
+  function openLayout(text, fullWidth) {
     const rows = [];
     let y = 0, w = 0;
     for (const para of String(text || '').split(/\r?\n/)) {
       const m = /^\s*\$\$(.+)\$\$\s*$/.exec(para);
       if (m) {
-        const tex = m[1].trim(), sz = measureTex(tex, OPEN_TEX_FS), h = Math.max(sz.h, NOTE_LH);
-        rows.push({ y: n1(y), h: n1(h), w: n1(sz.w), tex });
+        const tex = m[1].trim();
+        let fs = OPEN_TEX_FS, sz = measureTex(tex, fs);
+        if (fullWidth && sz.w > fullWidth) {
+          fs *= (fullWidth - 6) / sz.w;
+          sz = measureTex(tex, fs);
+        }
+        const h = Math.max(sz.h, NOTE_LH);
+        rows.push({ y: n1(y), h: n1(h), w: n1(sz.w), tex, ...(fs !== OPEN_TEX_FS ? { fs } : {}) });
         y += h + 4;
         w = Math.max(w, sz.w);
         continue;
       }
       if (!para.trim()) { if (rows.length) y += NOTE_LH * 0.5; continue; }
-      for (const ln of wrapLine(para, OPEN_W, NOTE_FS)) {
+      const lines = wrapLine(para, fullWidth || OPEN_W, NOTE_FS);
+      for (const ln of fullWidth ? lines.flatMap((line) => splitWideLine(line, fullWidth)) : lines) {
         measure.font = `${NOTE_FS}px ${FONT}`;
         const tw = measure.measureText(ln).width;
         rows.push({ y: n1(y), h: NOTE_LH, w: n1(tw), t: ln });
@@ -4655,14 +5104,18 @@
   // 试着把这条回答（a）的 text 摊在纸上。o：{ lines 最多几行高, reach 每个方向最多找出多远, place AI 说的位置, T 这一轮的投递（换算像素框）,
   // by 谁让摊的, src 摊的是卡片里哪一段 }。摊开了：记进 a.spread，返回 { ok: true, side }；没摊开：a 不动，返回 { ok: false, why: 'long' | 'room' }
   function spreadTry(a, text, o) {
-    const L = openLayout(text);
-    if (!L || L.lines > o.lines + 1e-6 || L.w > OPEN_W_MAX) return { ok: false, why: 'long' };
+    const note = o.by === 'user' && !o.src && fromNote(a);
+    const L = note ? noteSpreadLayout(a.from.lay) : openLayout(text);
+    if (!L || !L.rows.length || L.lines > o.lines + 1e-6 || (!note && L.w > OPEN_W_MAX)) return { ok: false, why: 'long' };
+    const tail = replyBadgeAt(a, L, 0, 0);
+    if (tail) L.w = Math.max(L.w, tail[0] + BADGE_R + 1);
     const an = spreadAnchor(a);
-    const spot = an && spreadSpot(a, L, an, o);
+    const spot = (note && originalNoteSpot(a, L)) || (an && spreadSpot(a, L, an, o));
     if (!spot) return { ok: false, why: 'room' };
     const sp = { x: spot.x, y: spot.y, w: L.w, h: L.h, rows: L.rows, side: spot.side, by: o.by || 'auto' };
     if (o.src) sp.src = o.src;
-    if (an.known) { const ld = leaderTo(sp, an.A, rng(a.id)); if (ld.length) sp.lead = ld[0].d; }
+    if (note) Object.assign(sp, { note: true, dx: sp.x - a.from.lay.x, dy: sp.y - a.from.lay.y, fs: a.from.lay.fs });
+    if (an && an.known) { const ld = leaderTo(sp, an.A, rng(a.id)); if (ld.length) sp.lead = ld[0].d; }
     a.spread = sp;
     return { ok: true, side: spot.side };
   }
@@ -4677,7 +5130,7 @@
     if (!page || !S.aiVisible) return null;
     for (let i = page.ai.length - 1; i >= 0; i--) {
       const a = page.ai[i];
-      if (!isOpen(a) || a.erasedAt || a.dismissed) continue;
+      if (a.full || !isOpen(a) || a.erasedAt || a.dismissed) continue;
       if (openRowBoxes(a).some((b) => ptBoxDist(b, x, y) <= pad)) return a;
     }
     return null;
@@ -4696,21 +5149,71 @@
     tapBadge(a);
     return true;
   }
+  // 块 a 的顶也是 fillNote 里 y0 的位置。保存红字时已经扣掉块顶，反算只要扣左边距。
+  // 两种画法都把卡片上的笔触整体缩回 1/u，笔宽、收尖和点的位置一起还原。
+  function openNoteInk(a) {
+    if (!a.spread.note || !fromNote(a)) return null;
+    const m = a.fromMap, k = 1 / m.u;
+    return { x: m.x0 + a.spread.dx - CARD_PX * k, y: m.y0 + a.spread.dy, k,
+      marks: marksOf(a).filter((mark) => mark.blk === 'a' && !mark.erasedAt) };
+  }
+  const FULL_TOP = 100, FULL_QUESTION_H = 44, FULL_QUESTION_GAP = 12, FULL_Q_FS = 16, FULL_Q_LH = 22;
+  const FULL_Q_FONT = '-apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
+  const fullQuestion = (it) => String(it.origin?.q || '').trim();
+  // 全文页顶上那句原来的问题：灰色小号印刷体（不是 AI 写的字，和蓝色手写体分得开），最多两行，多的省略。
+  // 用 SVG 文字画，不用 foreignObject：WebKit 在带 transform 的 SVG 里排 HTML 会错位（公式那一层也是为这个另放的）
+  function fullQuestionLines(it, w) {
+    const tr = (s) => (window.InkLang ? window.InkLang.t(s) : s);
+    const lines = wrapLine(tr('问：') + fullQuestion(it), w, FULL_Q_FS, FULL_Q_FONT);
+    if (lines.length <= 2) return lines;
+    let last = lines[1];
+    measure.font = `${FULL_Q_FS}px ${FULL_Q_FONT}`;
+    while (last && measure.measureText(last + '…').width > w) last = last.slice(0, -1);
+    return [lines[0], last + '…'];
+  }
+  function drawFullQuestion(it, g) {
+    if (!fullQuestion(it)) return;
+    const sp = it.spread, w = S.W - sp.x - 24;
+    if (w <= 0) return;
+    const lines = fullQuestionLines(it, w), h = lines.length * FULL_Q_LH;
+    // 新页：正文落下时已经给它让出了 questionH。旧页（第一步落下的，正文已经排好存着）：不挪正文，顶上的空白放得下才画
+    let y = sp.questionH ? sp.y - sp.questionH : Math.min(FULL_TOP, sp.y - FULL_QUESTION_GAP - h);
+    if (!sp.questionH && y >= 24) {
+      // 旧页的页边可能已写了字。从正文往上找，每碰到一块已有的字就让到它上面。
+      measure.font = `${FULL_Q_FS}px ${FULL_Q_FONT}`;
+      const right = sp.x + Math.max(...lines.map((ln) => measure.measureText(ln).width));
+      for (const b of roomObstacles(S.page, it).sort((a, b) => b[3] - a[3])) {
+        if (right > b[0] && sp.x < b[2] && y < b[3] && y + h > b[1]) y = b[1] - h - 2;
+      }
+    }
+    if (y < 24) return;
+    const box = el('g', { class: 'full-question' }, g);
+    lines.forEach((ln, i) => { el('text', { x: f1(sp.x), y: f1(y + FULL_Q_FS + i * FULL_Q_LH), 'font-size': FULL_Q_FS }, box).textContent = ln; });
+  }
   // 画摊开的一段：蓝色手写体（和短批注同一种字、同一个颜色，字的歪斜按这条的 id 定），公式排在公式那一层，细线连到所答的笔迹；
   // 采纳的深蓝带 ★；卡片上有还没交的红字：右上角一个红点（和圈号上的一样）。animate：刚到的，先画线，再一个字一个字写出来
   function drawOpen(it, animate, parent = aiRoot) {
-    const sp = it.spread;
+    const sp = it.spread, fs = sp.fs || NOTE_FS;
     const g = el('g', { class: 'ai-item ai-write ai-open' + (it.dismissed ? ' dismissed' : '') + (it.adopted ? ' adopted' : ''), 'data-id': it.id }, parent);
+    if (it.full) drawFullQuestion(it, g);
     const lead = sp.lead ? el('path', { d: sp.lead, class: 'leader', 'stroke-width': 1.3 }, g) : null;
     const texts = [];
     sp.rows.forEach((r, k) => {
-      if (r.tex !== undefined) { texAt(sp.x, sp.y + r.y, r.h, r.tex, OPEN_TEX_FS, it.dismissed, it.id); return; }
-      const t = el('text', { x: f1(sp.x), y: f1(sp.y + r.y + NOTE_FS), 'font-size': NOTE_FS, rotate: jitter(r.t, it.id + k) }, g);
+      if (r.tex !== undefined) { texAt(sp.x, sp.y + r.y, r.h, r.tex, r.fs || OPEN_TEX_FS, it.dismissed, it.id); return; }
+      const t = el('text', { x: f1(sp.x), y: f1(sp.y + r.y + fs), 'font-size': fs, rotate: jitter(r.t, (sp.note ? it.from.id : it.id) + k) }, g);
       t.textContent = animate ? '' : r.t;
       texts.push([t, r.t]);
     });
-    if (it.adopted) el('text', { x: f1(sp.x + sp.w + 4), y: f1(sp.y + 16), 'font-size': 18, class: 'adopt-star' }, g).textContent = '★';
-    if (hasUnsentMarks(it)) el('ellipse', { class: 'bdot', cx: f1(sp.x + sp.w + 6), cy: f1(sp.y + 4), rx: 4.6, ry: 4.6 }, g);
+    const ink = openNoteInk(it);
+    if (ink && ink.marks.length) {
+      const layer = el('g', { class: 'open-note-ink', transform: `translate(${ink.x} ${ink.y}) scale(${ink.k})` }, g);
+      for (const m of ink.marks) drawMarkPath(layer, m, 0);
+    }
+    const tail = replyBadgeAt(it);
+    if (tail) drawBadge(it, g, 'reply-badge', tail);
+    const right = openBox(it)[2];
+    if (it.adopted) el('text', { x: f1(right + 4), y: f1(sp.y + 16), 'font-size': 18, class: 'adopt-star' }, g).textContent = '★';
+    if (hasUnsentMarks(it)) el('ellipse', { class: 'bdot', cx: f1(right + (it.adopted ? 29 : 6)), cy: f1(sp.y + 4), rx: 4.6, ry: 4.6 }, g);
     if (!animate) return Promise.resolve();
     return (async () => {
       if (lead) await animPath(lead, 260);
@@ -4720,7 +5223,7 @@
   // 发给 AI 的图（和连续阅读时相邻页的底图）里画摊开的一段：字照纸上的位置写；公式画不出排好的样子，写它的 LaTeX 源码（小一号，
   // 和公式块在图里的画法一样），细线照画
   function paintOpen(ctx, it) {
-    const sp = it.spread;
+    const sp = it.spread, fs = sp.fs || NOTE_FS;
     if (sp.lead) { // 和短批注的细线在图里一样画成实线
       ctx.lineWidth = 1.3;
       try { ctx.stroke(new Path2D(sp.lead)); } catch (e) { /* 旧浏览器 */ }
@@ -4730,10 +5233,20 @@
         ctx.font = `18px ${FONT}`;
         ctx.fillText(r.tex, sp.x, sp.y + r.y + r.h / 2 + 6);
       } else {
-        ctx.font = `${NOTE_FS}px ${FONT}`;
-        ctx.fillText(r.t, sp.x, sp.y + r.y + NOTE_FS);
+        ctx.font = `${fs}px ${FONT}`;
+        ctx.fillText(r.t, sp.x, sp.y + r.y + fs);
       }
     }
+    const ink = openNoteInk(it);
+    if (ink && ink.marks.length) {
+      ctx.save();
+      ctx.translate(ink.x, ink.y);
+      ctx.scale(ink.k, ink.k);
+      for (const m of ink.marks) Brush.draw(ctx, m.pts, m.w || PEN_W, RED, true);
+      ctx.restore();
+    }
+    const tail = replyBadgeAt(it);
+    if (tail) paintBadge(ctx, it, tail);
   }
 
   // 黑笔压到了摊开的一段（压到它的字：每一行按实际的宽量，和短批注收成小蓝点同一个判法）：收回圈号。返回 { id: 原来摊在哪 }
@@ -4741,7 +5254,7 @@
   function foldOpenUnder(st) {
     const out = {};
     for (const a of S.page.ai) {
-      if (!isOpen(a) || a.erasedAt || a.dismissed) continue;
+      if (a.full || !isOpen(a) || a.erasedAt || a.dismissed) continue;
       if (!openRowBoxes(a).some((b) => inkInBox(st, b))) continue;
       out[a.id] = a.spread;
       delete a.spread;
@@ -4758,13 +5271,13 @@
 
   // 卡片上的「摊在纸上」「收起」（用户自己换，撤销能退回）。摊不开时说一句为什么，不动
   // 纸上的短批注收成的旧卡片（fromNote，2026-11-18 起也能摊）：摊的是 openText 那一段——没有重写过就是原来那条批注的原话；
-  // 卡片上的红字、接在下面回应红字的各段留在卡片里（点开摊开的字照样看得到）
+  // 原话照原换行摊，主回答上的红字跟着显示。有回应的在末行画圈号，点开看。
   function userSpread(a) {
-    if (!a || isOpen(a) || !blankNb()) return false;
+    if (!a || a.full || a.moved || isOpen(a) || !blankNb()) return false;
     const { text, src } = openText(a);
     const r = spreadTry(a, text, { lines: OPEN_USER_LINES, reach: OPEN_USER_REACH, by: 'user', src });
     if (!r.ok) {
-      toast(r.why === 'long' ? `这条太长（超过 ${OPEN_USER_LINES} 行），摊开会占太多纸，留在卡片里看` : '旁边没有空地方摊开它：先用套索把字挪开一点再试', 3200);
+      toast(r.why === 'long' ? `这条太长（超过 ${OPEN_USER_LINES} 行），摊开会占太多纸，留在卡片里看` : '旁边空位不够摊开，先用套索把字移开再试', 3200);
       return false;
     }
     pushUndo({ t: 'spread', id: a.id, from: null, to: JSON.parse(JSON.stringify(a.spread)), shut0: Boolean(a.shut), shut1: false });
@@ -4776,7 +5289,7 @@
   }
   // 用户点「收起」：记下 shut（2026-11-18 外部审查）——之后到的重写的一段不再自动摊开（appendToCard），用户点「摊在纸上」才去掉
   function userFold(a) {
-    if (!a || !isOpen(a)) return false;
+    if (!a || a.full || !isOpen(a)) return false;
     pushUndo({ t: 'spread', id: a.id, from: JSON.parse(JSON.stringify(a.spread)), to: null, shut0: Boolean(a.shut), shut1: true });
     delete a.spread;
     a.shut = true;
@@ -4786,20 +5299,20 @@
   }
   // 撤销、恢复时要放回去的那份摊开的样子（sp）摊的还是这条现在该摊的那一段（openText：最新重写的一段，没有就是原来的回答）：
   // 不是的不放回去，免得纸上是旧的几行、卡片里已经是新的一段（2026-11-18 外部审查）
-  function sameOpenSrc(a, sp) { return Boolean(sp) && String(sp.src || '') === String(openText(a).src || ''); }
+  function sameOpenSrc(a, sp) { return !a.moved && !a.full && Boolean(sp) && String(sp.src || '') === String(openText(a).src || ''); }
 
   // ------------------------------------------------------------ 事后一键：卡片上的「再短点」「展开讲」（2026-11-17 用户定方向，细节暂定）
   // 点了：请写这条回答的那个对话（这条记着的作者 author.sid；它不在了、没记作者，按这本现在发往的对话；还没选过、原来的不在了，
   // 先弹出选对话的单子，选了再发）按新的长短重写这一条，回应接在这张卡片下面（和回应卡片上的红字同一条路：write 带 card）。
-  // 服务另起一次投递（只有文字：是哪个钮、圈号几、原来的回答），不另画图。交了以后那个钮写「已交」（a.ask，存在页面数据里，
+  // 服务另起一次投递（只有文字：是哪个钮、圈号几、原来的回答），不另画图。交了以后那个钮写「已发送」（a.ask，存在页面数据里，
   // 刷新后还在；重写的那一段到了去掉，10 分钟没回也恢复），「AI」按钮上照常走进度。只在本地的本子不发，照旧提示
-  // 2026-11-18 外部审查后：点下去就记「已交」（原来等保存和交出去都结束才记，慢的时候连点能交两份）；交出去的回话到了，
-  // 编号记到原来那一页、那一条上（交的时候翻了页也是：按那一页存，不记到眼前这一页上，见 settleAsk）；没发出去的去掉「已交」
+  // 2026-11-18 外部审查后：点下去就记「已发送」（原来等保存和交出去都结束才记，慢的时候连点能交两份）；交出去的回话到了，
+  // 编号记到原来那一页、那一条上（交的时候翻了页也是：按那一页存，不记到眼前这一页上，见 settleAsk）；无法发送的去掉「已发送」
   async function askRedo(a, want) {
     if (!a || !S.nb || !S.page || a.type !== 'write' || askOf(a) || localBlocked()) return;
     const nb = S.nb, page = S.page, idx = S.idx, key = curKey(), gen = curGen(), who = a.author && a.author.sid;
     const alive = Boolean(who) && (S.sessions || []).some((s) => s.sid === who);
-    if (!alive && targetGone(() => askRedo(a, want))) return;
+    if (!alive && targetGone(() => askRedo(a, want), false)) return;
     const body = { nb: nb.id, page: idx, key: key || undefined, id: a.id, want, to: alive ? who : undefined, target: alive ? undefined : sendTargetArg() };
     const t = Date.now();
     a.ask = { want, t };
@@ -4811,16 +5324,16 @@
       res = await (await api('/api/redo', { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } })).json();
     } catch (e) {
       settleAsk({ nb, page, idx, key, gen, id: a.id, t }, null);
-      if (e.status === 410 && (await refreshSessions(), targetGone(() => askRedo(a, want)))) return;
-      toast('没发出去：' + e.message, 6000);
+      if (e.status === 410 && (await refreshSessions(), targetGone(() => askRedo(a, want), false))) return;
+      sendFailed(e);
       return;
     }
     settleAsk({ nb, page, idx, key, gen, id: a.id, t }, res.id);
-    startRound(res.id, nb.id);
+    startRound(res.id, nb.id, res.target);
     toast(`已请「${sentName(res)}」${want === 'brief' ? '把圈号 ' + a.n + ' 写短一点' : '把圈号 ' + a.n + ' 展开讲'}`, 2600);
   }
   // 交出去有了结果：那一页现在在手上的那份（眼前这一页、连续阅读留着的相邻页；都不是了就是交的时候那一份）里的这一条，
-  // 「已交」还是这一次点的（t 对得上）：记下投递编号（rid），回应已经先到了、没发出去（rid 为空）的去掉。按那一页自己存
+  // 「已发送」还是这一次点的（t 对得上）：记下投递编号（rid），回应已经先到了、无法发送（rid 为空）的去掉。按那一页自己存
   function settleAsk(o, rid) {
     const live = S.nb === o.nb ? pageInHand(o.idx, o.key) : null, pg = live || o.page;
     const it = pg && pg.ai.find((x) => x.id === o.id);
@@ -4866,7 +5379,7 @@
 
   function drawItem(it, animate) {
     if (it.type === 'write') { // 长回答：摊开的画那一段字；收着的纸上只有圈号（没有圈号位置的旧样子不画）
-      if (isOpen(it)) return drawOpen(it, animate);
+      if (isOpen(it)) return drawOpen(it, animate && !it.full);
       if (isBadge(it)) drawBadge(it, aiRoot, 'ai-item ai-write');
       return Promise.resolve();
     }
@@ -4918,7 +5431,7 @@
       const [txt0, cls] = voteStatus(it);
       // 这行状态是界面的话（不是 Claude 写的）：英文界面里跟着翻译（批注那一层平时不翻译）
       const txt = txt0 && window.InkLang ? window.InkLang.t(txt0) : txt0;
-      if (txt) { // 定了、发出去以后：采纳 / 改着呢 / 已改 / 没改成 / 已撤回（还没定的有 ✓ × 钮，不再写怎么回应）
+      if (txt) { // 定了、发出去以后：采纳 / 正在应用 / 已改 / 无法修改 / 已撤回（还没定的有 ✓ × 钮，不再写怎么回应）
         const fs = 20;
         measure.font = `${fs}px ${FONT}`;
         const right = x0 + measure.measureText(txt).width <= S.TW - 8; // 右边放得下就写在右边，否则写在框上方
@@ -4976,8 +5489,8 @@
     if (!S.page || !S.aiVisible) return false;
     const [x, y] = toWorld(cx, cy), live = liveIds();
     if (tapVote(x, y)) return true; // 建议旁的 ✓ × 钮
-    if (tapBadgeAt(cx, cy)) return true; // 圈号（连续阅读时相邻页上的也算）
     if (tapOpenAt(cx, cy)) return true; // 摊在纸上的一段长回答：打开它的卡片（卡片上有「收起」「再短点」「展开讲」）
+    if (tapBadgeAt(cx, cy)) return true; // 收着的圈号点按范围较大，先让摊开的字和末尾圈号接到点按。
     const d = dotAtWorld(x, y); // 小蓝点：那条短批注在旁边浮出来（再点一下收回）
     if (d) { tapBadge(d); return true; }
     const nt = blankNb() ? noteAtWorld(x, y) : null; // 空白本子里纸上的短批注（2026-11-18）：浮出它的小卡片，底下「收成蓝点」
@@ -5517,7 +6030,7 @@
     return Array.from(line).map(() => ((r() - 0.5) * 5).toFixed(1)).join(' ');
   }
 
-  // family：按哪种字体量宽（默认手写体；「Claude 读到了什么」的小灰字是印刷体）
+  // family：按哪种字体量宽（默认手写体；「AI 读到了什么」的小灰字是印刷体）
   function wrapText(text, maxW, fs, family = FONT) {
     const out = [];
     for (const para of String(text).split(/\r?\n/)) {
@@ -5551,7 +6064,7 @@
     if (!S.page) return;
     lassoOff(); // 回放时不留着套索的虚线框
     const strokes = S.page.strokes.filter((s) => s.pts.length).slice().sort((a, b) => a.t0 - b.t0);
-    if (!strokes.length) { toast('本页还没有笔迹'); return; }
+    if (!strokes.length) { toast('这一页还没写字'); return; }
     const SPEED = 2, CAP = 450, ev = [];
     for (const s of strokes) {
       ev.push({ t: s.t0, kind: 'draw', s });
@@ -5569,7 +6082,7 @@
     aiRoot.style.display = 'none';
     texLayer.style.display = 'none';
     drawInk();
-    toast('回放中（2 倍速，长停顿已压缩），点一下页面停止', 2500);
+    toast('正在回放（2 倍速），点一下停止', 2500);
     requestAnimationFrame(replayFrame);
   }
 
@@ -5669,7 +6182,7 @@
       oy: typeof p.oy === 'number' ? p.oy : 0,
       mg: p.mg === true,
       rot: [90, 180, 270].includes(p.rot) ? p.rot : 0,
-      judged: Array.isArray(p.judged) ? p.judged : [], // 以前「文档更新后收起、挪动旧批注」留下的记录：页面不再用、不画、不发给 Claude，载入时留着、保存时原样写回（迁移脚本 tools/migrate_cards.py 也不动它；这两处不能删，删了平板一存这页就把它丢了）
+      judged: Array.isArray(p.judged) ? p.judged : [], // 以前「文档更新后收起、挪动旧批注」留下的记录：页面不再用、不画、不发给 AI，载入时留着、保存时原样写回（迁移脚本 tools/migrate_cards.py 也不动它；这两处不能删，删了平板一存这页就把它丢了）
       rev: typeof p.rev === 'number' ? p.rev : 0, // 服务端的版本号：存的时候带上，别处改过就不覆盖
     };
   }
@@ -5735,7 +6248,7 @@
         // 书页：服务说了实际存到的键和这本现在更新过几次（书在这一页取来以后更新过，键换成了新版里的）。这份页面数据记下新的，之后按新的存
         const k = typeof d.key === 'string' && d.key ? d.key : job.key;
         if (job.page && k && typeof d.gen === 'number') { pageKeys.set(job.page, k); pageGens.set(job.page, d.gen); }
-        // 服务按键存的：那一页在别处删掉了（字存进了删掉的那一页），或它现在的页码和这台手上的不一样——页序在别处改过了，
+        // 服务按键存的：那一页在别处删除了（字存进了删除的那一页），或它现在的页码和这台手上的不一样——页序在别处改过了，
         // 或这本书在这台手上的本子信息以后原地更新过
         const newer = typeof d.gen === 'number' && nbGen(S.nb) !== undefined && d.gen !== nbGen(S.nb);
         if (d.deleted) { onPageGone(job, ''); stale = job.nb; } else if (typeof d.at === 'number' && S.nb && S.nb.id === job.nb && (d.at !== indexOfKey(k) || newer)) stale = job.nb;
@@ -5743,7 +6256,7 @@
         if (e.status === 409) { // 这一页在别的设备上改过了：服务端已把这份另存，这边换成那边的版本
           if (pendingSaves.get(key) === job) pendingSaves.delete(key);
           onConflict(job, e.message);
-        } else if (e.status === 410 && e.data && e.data.pageGone) { // 这一页已经不在这本里了（删掉的页里也没有）：服务没写进本子，另存在电脑上
+        } else if (e.status === 410 && e.data && e.data.pageGone) { // 这一页已经不在这本里了（删除的页里也没有）：服务没写进本子，另存在电脑上
           if (pendingSaves.get(key) === job) pendingSaves.delete(key);
           onPageGone(job, e.message);
           stale = job.nb;
@@ -5811,14 +6324,14 @@
     return key && S.nb && S.nb.pageInfo ? S.nb.pageInfo.findIndex((p) => p && String(p.key) === key) : -1;
   }
 
-  // 存的时候发现那一页已经不在页序里了。msg 空：在别处删掉了，服务把字存进了删掉的那一页（还原后都在）；
+  // 存的时候发现那一页已经不在页序里了。msg 空：在别处删除了，服务把字存进了删除的那一页（还原后都在）；
   // msg 不空：哪里都没有了，服务一个字没写进本子、另存在电脑上，msg 是服务说的那句。这台自己刚删的那一页（ownDeleted）不再提示
   const ownDeleted = new Set(), goneTold = new Set();
   function onPageGone(job, msg) {
     if (job.key) goneTold.add(job.key);
     if (msg) { toast(msg, 12000); return; }
     if (job.key && ownDeleted.has(job.key)) return;
-    toast(`第 ${job.i + 1} 页在别的设备上删掉了：刚写的字存在了那一页里，在抽屉的「显示已删的页」里还原就能看到`, 12000);
+    toast(`第 ${job.i + 1} 页已在其他设备删除，刚写的字仍保留，可在侧边栏「显示已删的页」里还原`, 12000);
   }
 
   // 这台手上的页序过时了（别的设备插了页、删了页、挪了页）：取一次这本现在的样子换上（syncOrder）。
@@ -5856,17 +6369,17 @@
       if (now.join() === had.join() && ck === keyAt(nb, S.idx)) return; // 已经是新的了
       if (now.includes(ck)) { // 眼前这一页还在：人留在这一页，页码跟着变
         relabelPages(info);
-        toast('这本的页在别的设备上加过、删过或挪过：已换成新的页序，眼前还是这一页', 4000);
+        toast('页面顺序已在其他设备更新，当前仍留在这一页', 4000);
         return;
       }
-      // 眼前这一页在别处删掉了：还没存上的字照样按它的键存（存进删掉的那一页），翻到原来位置上的那一页
+      // 眼前这一页在别处删除了：还没存上的字照样按它的键存（存进删除的那一页），翻到原来位置上的那一页
       const told = goneTold.has(ck) || ownDeleted.has(ck);
       queueSave();
       remapOrder(info); // 眼前这一页不在了：S.idx 停在原来的位置上
       S.page = null;
       S.thumbVer = Date.now();
       await openPage(S.idx);
-      if (!told && !goneTold.has(ck)) toast(`眼前这一页在别的设备上删掉了，翻到了第 ${S.idx + 1} 页（在抽屉的「显示已删的页」里可以还原）`, 8000);
+      if (!told && !goneTold.has(ck)) toast(`当前页已在其他设备删除，已切到第 ${S.idx + 1} 页（可在侧边栏「显示已删的页」里还原）`, 8000);
     } finally {
       orderBusy = false;
     }
@@ -5981,7 +6494,16 @@
   // 全屏时左上角：本子名和页码（只有一页时不写页码），点一下打开抽屉
   function updateChip() {
     if (!S.nb) return;
+    const origin = S.nb.pageInfo?.[S.idx]?.fullOrigin;
+    for (const b of [$('#chipBackFull'), $('#barBackFull')]) {
+      b.hidden = !origin;
+      if (origin) b.textContent = `回到《${origin.title}》第 ${origin.page} 页`;
+    }
     $('#chipName').textContent = S.nb.title;
+    for (const el of [$('#pageNo'), $('#chipPage')]) {
+      if (S.page) el.setAttribute('aria-label', `第 ${S.idx + 1} 页，共 ${S.nb.pages} 页`);
+      else el.removeAttribute('aria-label');
+    }
     $('#chipPage').textContent = S.nb.pages > 1 ? `${S.idx + 1}/${S.nb.pages}` : '';
     updateSegs();
     placeVer(); // 左上角那一排变宽变窄了：右上角的提示条看还挤不挤得下同一行
@@ -6038,8 +6560,8 @@
       if (!list.length) continue;
       b.querySelector('.na-no').textContent = one ? `第 ${list[0] + 1} 页` : `${list.length} 页有新回答`;
       b.querySelector('.na-more').textContent = one ? '' : '▾'; // 几页时点了出单子：像个菜单
-      b.setAttribute('aria-label', one ? `Claude 在第 ${list[0] + 1} 页有新回答，点一下翻过去`
-        : `Claude 在第 ${list.map((i) => i + 1).join('、')} 页有新回答，点一下列出来`);
+      b.setAttribute('aria-label', one ? `AI 在第 ${list[0] + 1} 页有新回答，点一下翻过去`
+        : `AI 在第 ${list.map((i) => i + 1).join('、')} 页有新回答，点一下列出来`);
     }
     document.querySelectorAll('#thumbs .th').forEach((d, i) => d.classList.toggle('new-ans', list.includes(i)));
     // 单子开着：跟着换（看过的那页去掉）；只剩一页、没有了就收起。把回复落到相邻页时临时换过去的那一下不管
@@ -6085,7 +6607,7 @@
 
   // -- 输入页码翻页（2026-11-16 夜用户定，暂定）：点页码（顶栏上 ‹ › 中间的「3/12」，全屏时左上角的页码）出一个小框：只输数字的输入框
   // （平板上出数字键盘）加「去」，输入 1 到总页数之间的数翻到那一页；超出范围时框里说一句、不翻。从别处跳过来的（卡片里跨页、
-  // 在这个框里输入页码跳的、「Claude 在别的页写了批注」的「去看看」……，都经 noteJumpBack 记下），框里多一行「回到第 N 页」：
+  // 在这个框里输入页码跳的、「AI 在别的页写了批注」的「去看看」……，都经 noteJumpBack 记下），框里多一行「回到第 N 页」：
   // N 是跳之前的那一页，按页的键记（插页、挪页后还对），点了回去（回去也算一次跳，之后框里是回到刚才那一页）。
   // 只有一页的本子点页码不出这个框。框放在页码下面、屏幕上方：平板上的数字键盘从下面弹出来，挡不住它
   function noteJumpBack() {
@@ -6147,10 +6669,11 @@
   }
   function goPageJump() {
     if (!S.nb) return;
-    const v = $('#pjInput').value.replace(/[^0-9]/g, ''), n = Number(v);
-    if (!v || n < 1 || n > S.nb.pages) {
+    const v = $('#pjInput').value.trim().replace(/[０-９]/g, (c) => String(c.charCodeAt(0) - 0xff10));
+    const n = Number(v);
+    if (!/^[0-9]+$/.test(v) || n < 1 || n > S.nb.pages) {
       const err = $('#pjErr');
-      err.textContent = `要输入 1 到 ${S.nb.pages} 之间的页码`;
+      err.textContent = `输入 1 到 ${S.nb.pages} 之间的页码`;
       err.hidden = false;
       placePageJump();
       try { $('#pjInput').focus({ preventScroll: true }); $('#pjInput').select(); } catch (e) { /* */ }
@@ -6283,7 +6806,7 @@
     cnt.textContent = `${n} 本`;
     acts.className = 'nb-acts';
     for (const [icon, label, fn] of [['plus', '在这个文件夹里新建本子', (x) => openNewNotebook(x)], ['edit', '改这个文件夹的名字', renameFolder],
-      ['trash', '删除这个文件夹（里面的本子回到外面，本子本身不动）', deleteFolder]]) {
+      ['trash', '删除文件夹', deleteFolder]]) {
       const b = iconButton(icon, label);
       if (icon === 'plus') b.className = 'nf-add';
       b.addEventListener('click', (e) => { e.stopPropagation(); fn(f); });
@@ -6352,10 +6875,14 @@
     box.dataset.nb = nb.id;
     box.hidden = false;
     // 紧挨着那个图标：放在它下面，靠右对齐；下面放不下就放到上面
+    placeNotebookMenu(box, anchor);
+  }
+  function placeNotebookMenu(box, anchor) {
     const r = anchor.getBoundingClientRect(), w = box.offsetWidth, h = box.offsetHeight;
-    box.style.left = clamp(r.right - w, 8, innerWidth - w - 8) + 'px';
+    box.style.left = clamp(r.right - w, 8, document.documentElement.clientWidth - w - 8) + 'px';
     box.style.top = (r.bottom + 4 + h <= innerHeight - 8 ? r.bottom + 4 : Math.max(8, r.top - 4 - h)) + 'px';
   }
+
   function closeFolderPick() { $('#folderPick').hidden = true; }
 
   // 一本右边「⋯」点开的小菜单（2026-11-16 用户定）：写着字的几项——放进文件夹…（现有的选文件夹小列表）、改名…、删除这本…，
@@ -6366,7 +6893,7 @@
   // 「复制这本…」（2026-11-18 用户提的）：紧跟在「改名…」后面；草稿本也有（它的「⋯」里只有这一项），推送本子没有（openCopy）
   function nbMenuItems(nb) {
     const cur = Boolean(S.nb && nb.id === S.nb.id), own = ownNb(nb), out = [];
-    if (own) out.push(['folder', '放进文件夹…', 'actFolder', (anchor) => openFolderPick(nb, anchor)]);
+    if (own) out.push(['folder', '移入文件夹…', 'actFolder', (anchor) => openFolderPick(nb, anchor)]);
     if (own) {
       const O = drawerOrder(), into = O.holder.get(nb.id) || '', lst = into ? O.inF.get(into) || [] : O.top, k = lst.indexOf(nb.id);
       out.push(['up', '上移', 'actUp', () => nbStep(nb, -1), k <= 0]);
@@ -6393,7 +6920,7 @@
       b.className = 'row';
       b.dataset.act = act;
       if (cur) b.id = id;
-      b.textContent = label;
+      b.textContent = window.InkLang.t(label); // 用显示的语言量宽后再定位
       if (off) b.disabled = true;
       b.addEventListener('click', (e) => { e.stopPropagation(); closeNbMenu(); fn(anchor); });
       box.appendChild(b);
@@ -6402,9 +6929,7 @@
     box.hidden = false;
     anchor.classList.add('on');
     // 紧挨着「⋯」：放在它下面，靠右对齐；下面放不下就放到上面（和选文件夹的小列表一样）
-    const r = anchor.getBoundingClientRect(), w = box.offsetWidth, h = box.offsetHeight;
-    box.style.left = clamp(r.right - w, 8, innerWidth - w - 8) + 'px';
-    box.style.top = (r.bottom + 4 + h <= innerHeight - 8 ? r.bottom + 4 : Math.max(8, r.top - 4 - h)) + 'px';
+    placeNotebookMenu(box, anchor);
   }
   function closeNbMenu() {
     $('#nbMenu').hidden = true;
@@ -6662,17 +7187,17 @@
     const was = (o.nb && drawerOrder().holder.get(o.id)) || '', moved = at.kind === 'into' || at.into !== was;
     const req = at.kind === 'into' ? ['/api/folders/move', { nb: o.id, folder: at.fid }]
       : ['/api/folders/place', { id: o.id, into: at.into, after: at.after, before: at.before }];
-    const said = at.kind === 'into' ? `已放进「${fname(at.fid)}」` : !moved ? '已调整顺序' : at.into ? `已放进「${fname(at.into)}」` : '已移出文件夹';
+    const said = at.kind === 'into' ? `已移入「${fname(at.fid)}」` : !moved ? '已调整顺序' : at.into ? `已移入「${fname(at.into)}」` : '已移出文件夹';
     listMove(req, said, async () => {
-      try { await folderOp('/api/folders/place', { id: o.id, into: home.into, after: home.after, before: home.before }); } catch (e) { toast('没放成：' + e.message, 4000); return; }
+      try { await folderOp('/api/folders/place', { id: o.id, into: home.into, after: home.after, before: home.before }); } catch (e) { toast('无法移动：' + e.message, 4000); return; }
       revealCurrent();
       renderNbList();
-      toast(!moved ? '已挪回原处' : home.into ? `已放回「${fname(home.into)}」` : '已放回文件夹外面', 2200);
+      toast(!moved ? '已移回原处' : home.into ? `已移回「${fname(home.into)}」` : '已移回文件夹外', 2200);
     });
     return true;
   }
   async function listMove(req, said, undo) {
-    try { await folderOp(req[0], req[1]); } catch (e) { toast('没放成：' + e.message, 4000); renderNbList(); return; }
+    try { await folderOp(req[0], req[1]); } catch (e) { toast('无法移动：' + e.message, 4000); renderNbList(); return; }
     revealCurrent();
     renderNbList();
     toast(said, 5000, '撤销', undo);
@@ -6684,7 +7209,7 @@
     const rest = lst.filter((i) => i !== nb.id), after = dir < 0 ? (rest[j - 1] || '') : lst[j];
     try {
       await folderOp('/api/folders/place', { id: nb.id, into, after, before: dir < 0 ? lst[j] : (rest[j] || '') });
-    } catch (e) { toast('没放成：' + e.message, 4000); return; }
+    } catch (e) { toast('无法移动：' + e.message, 4000); return; }
     renderNbList();
     const more = [...document.querySelectorAll('#nbList .nb-item')].find((r) => r.dataset.nb === nb.id);
     const btn = more && more.querySelector('.nb-more');
@@ -6704,46 +7229,52 @@
   async function moveToFolder(nb, f) {
     try {
       await folderOp('/api/folders/move', { nb: nb.id, folder: f ? f.id : '' });
-    } catch (e) { toast('没放成：' + e.message, 4000); return; }
+    } catch (e) { toast('无法移动：' + e.message, 4000); return; }
     revealCurrent();
     renderNbList();
-    toast(f ? `已放进「${f.name}」` : '已移出文件夹', 1800);
+    toast(f ? `已移入「${f.name}」` : '已移出文件夹', 1800);
   }
 
   // 新建文件夹：起个名字（和新建本子一样，在一张卡片里写）；nb 给了就顺手把它放进去
   async function newFolder(nb) {
-    const name = await askName('新建文件夹', '');
+    const name = await askName('新建文件夹', '', '新建文件夹');
     if (name === null) return;
     try {
       await folderOp('/api/folders/new', nb ? { name, nb: nb.id } : { name });
-    } catch (e) { toast('没建成：' + e.message, 4000); return; }
+    } catch (e) { toast('无法新建：' + e.message, 4000); return; }
     revealCurrent();
     renderNbList();
-    toast(nb ? `已放进「${name}」` : `已建立文件夹「${name}」`, 2200);
+    toast(nb ? `已移入「${name}」` : `已新建文件夹「${name}」`, 2200);
   }
 
   async function renameFolder(f) {
-    const name = await askName('文件夹改名', f.name);
+    const name = await askName('文件夹改名', f.name, '改名');
     if (name === null || name === f.name) return;
-    try { await folderOp('/api/folders/rename', { id: f.id, name }); } catch (e) { toast('没改成：' + e.message, 4000); return; }
+    try { await folderOp('/api/folders/rename', { id: f.id, name }); } catch (e) { toast('无法修改：' + e.message, 4000); return; }
     renderNbList();
     toast(`已改名为「${name}」`, 2000);
   }
 
-  // 删文件夹前问一句；删了以后里面的本子回到外面，本子本身不动
+  // 删非空文件夹前问一句；删了以后里面的本子回到外面，本子本身不动
   async function deleteFolder(f) {
-    const n = (f.items || []).filter((id) => (S.nbList || []).some((x) => x.id === id)).length;
-    if (!confirm(`删除文件夹「${f.name}」？\n里面的 ${n} 本回到外面，本子本身不动。`)) return;
-    try { await folderOp('/api/folders/delete', { id: f.id }); } catch (e) { toast('没删成：' + e.message, 4000); return; }
+    const n = f.items.length; // 服务给抽屉的列表只含还在的本子
+    if (n && !(await askLocal({ yes: '删除文件夹', text: `删除文件夹「${f.name}」？\n里面的 ${n} 本回到外面，本子本身不动。` }))) return;
+    try { await folderOp('/api/folders/delete', { id: f.id, onlyEmpty: !n }); }
+    catch (e) {
+      if (!n && e.status === 409 && e.data?.folder?.items?.length) return deleteFolder(e.data.folder);
+      toast('无法删除：' + e.message, 4000);
+      return;
+    }
     renderNbList();
     toast(`已删除文件夹「${f.name}」`, 2000);
   }
 
-  // 起名字的卡片（新建文件夹、文件夹改名）：和「新建本子」同一种卡片，不用浏览器自带的输入框。返回写的名字，取消是 null
-  function askName(title, value) {
+  // 起名字的卡片（新建文件夹、给文件夹或本子改名）：和「新建本子」同一种卡片，不用浏览器自带的输入框。返回写的名字，取消是 null
+  function askName(title, value, action) {
     const card = $('#nameAsk'), input = $('#nameAskInput');
     if (S.nameAsk) S.nameAsk(null); // 上一张还开着：当作取消
     $('#nameAskTitle').textContent = title;
+    $('#nameAskOk').textContent = action;
     input.value = value || '';
     card.hidden = false;
     setTimeout(() => { try { input.focus(); input.select(); } catch (e) { /* */ } }, 50);
@@ -6754,40 +7285,43 @@
   function answerName(ok) {
     if (!S.nameAsk) return;
     const v = $('#nameAskInput').value.trim();
-    if (ok && !v) { toast('名字是空的', 1800); return; }
+    if (ok && !v) { toast('请输入名称', 1800); return; }
     S.nameAsk(ok ? v : null);
   }
 
-  // 只在本地（不发给 Claude）：在「这本发往」的列表里选（最下面那一项），选一个对话就取消。
+  // 只在本地（不发给 AI）：在「这本发往」的列表里选（最下面那一项），选一个对话就取消。
   // 发送、整本发送都在平板上先拦下（服务端也拦）；设置记在电脑上
   async function setLocal(nb, on) {
     if (!nb) return false;
     try {
       await api('/api/notebook/setting', { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ nb: nb.id, key: 'local', value: on }) });
-    } catch (e) { toast('没设成：' + e.message); return false; }
+    } catch (e) { toast('无法设置：' + e.message); return false; }
     nb.local = on;
     const inList = (S.nbList || []).find((x) => x.id === nb.id);
     if (inList) inList.local = on;
-    if (S.nb && S.nb.id === nb.id) S.nb.local = on;
+    if (S.nb && S.nb.id === nb.id) {
+      S.nb.local = on;
+      if (S.card) refreshCard();
+    }
     renderNbList();
     updateTargetRow();
     updateCheck(); // 「AI」按钮换成「只在本地」，或换回来
-    toast(on ? `《${nb.title}》只在本地：不会发给 Claude` : `《${nb.title}》可以发给 Claude 了`, 2600);
+    toast(on ? `《${nb.title}》只在本地：不会发给 AI` : `《${nb.title}》可以发给 AI 了`, 2600);
     return true;
   }
 
   function localBlocked() {
     if (!S.nb || !S.nb.local) return false;
-    toast(`《${S.nb.title}》设为「只在本地」，不发给 Claude。要发的话，在抽屉里点「这本发往」选一个对话。`, 4000);
+    toast(`《${S.nb.title}》当前只在本地；要发给 AI，请在侧边栏点「这本发往」选择对话`, 4000);
     return true;
   }
 
-  async function openNotebook(id, idx) {
+  async function openNotebook(id, idx, knownInfo) {
     await flushSave();
-    let info;
-    try { info = await (await api('/api/notebook?nb=' + encodeURIComponent(id))).json(); } catch (e) {
-      toast('打不开这个本子：' + e.message);
+    let info = knownInfo;
+    try { if (!info) info = await (await api('/api/notebook?nb=' + encodeURIComponent(id))).json(); } catch (e) {
+      toast('无法打开这本：' + e.message);
       if (id !== 'scratch') return openNotebook('scratch', 0);
       return;
     }
@@ -6849,6 +7383,7 @@
     if (S.bgUrl) { URL.revokeObjectURL(S.bgUrl); S.bgUrl = null; }
     S.bgImg = null;
     $('#pageNo').textContent = `${i + 1}/${S.nb.pages}`;
+    updateChip();
     $('#prev').disabled = i <= 0;
     $('#next').disabled = i >= S.nb.pages - 1;
     let page, img;
@@ -6888,7 +7423,7 @@
     renderAI();
     updateStatus(S.dirty ? '未保存' : '已保存');
     updateVerChip();
-    updateTargetRow(); // 推送本子里各页可能发往不同的对话：抽屉里那一行写眼前这一页的，翻页跟着变（2026-11-17）
+    if (!S.landing) updateTargetRow(); // 写回相邻页时临时切过去，用户还在原页。
     if (!$('#drawer').hidden) renderThumbs();
     if (!S.landing) processPending();
     ensureNeighbors();
@@ -6907,7 +7442,7 @@
     chip.classList.remove('old');
     const pc = pageChange();
     if (nb && nb.kind === 'book' && !nb.sourceChanged && nb.hiddenMissing && !S.verHidden['src:' + nb.id]) {
-      $('#verText').textContent = `原 PPT 有 ${nb.hiddenMissing} 张隐藏页没转进来`;
+      $('#verText').textContent = `原 PPT 有 ${nb.hiddenMissing} 张隐藏页未导入`;
       act.textContent = '重新转换';
       act.hidden = false;
       chip.dataset.kind = 'source';
@@ -7021,8 +7556,8 @@
   async function renameNotebook(target) {
     const nb = target || S.nb;
     if (!nb || !ownNb(nb)) return;
-    const title = prompt('改成什么名字？', nb.title);
-    if (title === null || !title.trim() || title.trim() === nb.title) return;
+    const title = await askName('本子改名', nb.title, '改名');
+    if (title === null || title === nb.title) return;
     try {
       await flushSave();
       const res = await (await api('/api/notebook/rename', { method: 'POST', body: JSON.stringify({ nb: nb.id, title }),
@@ -7031,7 +7566,7 @@
       if (S.nb && nb.id === S.nb.id) await openNotebook(res.id, S.idx); // 改的是正开着的这本
       toast(`已改名为「${res.title}」`, 2500);
     } catch (e) {
-      toast('没改成：' + e.message, 5000);
+      toast('无法修改：' + e.message, 5000);
     }
   }
 
@@ -7041,24 +7576,27 @@
     const nb = target || S.nb, pad = nb && !nb.id.startsWith('book:');
     if (!nb || !ownNb(nb)) return;
     // 平板上没有找回的入口：电脑上是挪开留着（PDF 进 books/_已删除，笔迹文件夹改成 _deleted 开头），要找回得让 Claude 挪回来
-    if (!confirm(pad ? `从列表里删除「${nb.title}」？\n上面的手写还留在电脑上，要找回就让 Claude 帮你挪回来。`
-      : `从列表里删除《${nb.title}》？\n文件和上面的手写都还留在电脑上，要找回就让 Claude 帮你挪回来。`)) return;
+    if (!(await askLocal({ yes: '删除这本', text: pad ? `删除「${nb.title}」？\n手写内容仍保留在电脑上，需要时可让 AI 找回。`
+      : `删除《${nb.title}》？\n原文件和手写仍保留在电脑上，需要时可让 AI 找回。` }))) return;
     try {
       await flushSave();
       await api('/api/notebook/delete', { method: 'POST', body: JSON.stringify({ nb: nb.id }), headers: { 'Content-Type': 'application/json' } });
       await loadNotebooks();
       if (!S.nb || nb.id === S.nb.id) await openNotebook('scratch', 0); // 删的是正开着的这本：回到草稿本
-      toast(`已删除「${nb.title}」。文件还留在电脑上，要找回就让 Claude 帮你挪回来。`, 5000);
+      toast(`已删除「${nb.title}」`, 5000);
     } catch (e) {
-      toast('没删成：' + e.message, 5000);
+      toast('无法删除：' + e.message, 5000);
     }
   }
 
-  // 存回 PDF：手写和 Claude 的批注作为标准 PDF 批注写进原文件（电脑上先留底，存完能撤回；再存时替换上次写的）
+  // 存回 PDF：手写和 AI 的批注作为标准 PDF 批注写进原文件（电脑上先留底，存完能撤回；再存时替换上次写的）
   async function savePdf() {
     const nb = S.nb;
     if (!nb || !nb.savePdf) return;
-    if (!nb.saved && !confirm(`把这本上的手写和 Claude 的批注写进原文件「${nb.source}」？\n写之前先把原文件留一份底，存完能撤回；以后再存会替换上次写进去的。`)) return;
+    if (!nb.saved) {
+      const text = `把这本上的手写和 AI 的批注写进原文件「${nb.source}」？\n写入前会先备份原文件，存完能撤回；以后再存会替换上次写进去的。`;
+      if (!(await askLocal({ yes: '写进原文件', text })) || S.nb !== nb) return;
+    }
     toast(`正在存回 ${nb.source}…`, 60000);
     try {
       await flushSave();
@@ -7070,19 +7608,19 @@
       else toast(savedMessage(res), 6000);
       refreshBookInfo(); // 抽屉里这本那一行出「撤回上次修改」
     } catch (e) {
-      toast('没存成：' + e.message, 6000);
+      toast('无法保存：' + e.message, 6000);
     }
   }
 
   function savedMessage(r) {
-    const done = [`手写 ${r.ink} 组`];
-    if (r.marks + r.notes) done.push(`Claude 批注 ${r.marks + r.notes} 条`);
+    const done = [`手写 ${r.ink} 处`];
+    if (r.marks + r.notes) done.push(`AI 批注 ${r.marks + r.notes} 条`);
     const skip = [];
-    if (r.outside) skip.push(`页边和加长纸上的 ${r.outside} 组`);
-    if (r.blank) skip.push(`插入空白页上的 ${r.blank} 组`);
-    if (r.outside_ai) skip.push(`Claude 指着页面外的 ${r.outside_ai} 条`);
-    const msg = `已存回 ${r.name}：${done.join('、')}` + (skip.length ? `（${skip.join('、')}没法写进 PDF）` : '');
-    return msg + (r.unplaced ? `。第 ${r.unplaced_pages.join('、')} 页还有 Claude 的 ${r.unplaced} 条回复没落到纸上，没写进去：翻到那几页后再存一次` : '');
+    if (r.outside) skip.push(`页边和加长纸上的 ${r.outside} 处`);
+    if (r.blank) skip.push(`插入空白页上的 ${r.blank} 处`);
+    if (r.outside_ai) skip.push(`AI 指着页面外的 ${r.outside_ai} 条`);
+    const msg = `已存回 ${r.name}：${done.join('、')}` + (skip.length ? `（${skip.join('、')}无法写入 PDF）` : '');
+    return msg + (r.unplaced ? `。第 ${r.unplaced_pages.join('、')} 页还有 AI 的 ${r.unplaced} 条回复尚未显示在纸上，未写入：翻到对应页面后再存一次` : '');
   }
 
   async function updateBook() {
@@ -7098,7 +7636,7 @@
       await openNotebook(res.id || nb.id, S.idx);
       toast(updateMessage(res.title, res.prev, res.text), 8000);
     } catch (e) {
-      toast('没更新成：' + e.message, 6000);
+      toast('无法更新：' + e.message, 6000);
     }
   }
 
@@ -7116,7 +7654,7 @@
       await flushSave();
       u = await (await api(`/api/book/undo?nb=${encodeURIComponent(nb.id)}`)).json();
     } catch (e) {
-      toast('没撤回：' + e.message, 6000);
+      toast('无法撤回：' + e.message, 6000);
       return;
     }
     if (S.nb !== nb) return;
@@ -7134,7 +7672,7 @@
       toast(undoMessage(res), res.ok && !res.warning ? 8000 : 12000);
     } catch (e) {
       S.selfUpdate = null;
-      toast('没撤回：' + e.message, 8000);
+      toast('无法撤回：' + e.message, 8000);
       refreshBookInfo();
     } finally {
       S.undoing = false;
@@ -7145,32 +7683,35 @@
   function undoQuestion(u) {
     if (u.kind === 'saveas') return `撤回对《${u.file}》的另存？平板上这本换回原文件《${u.back}》，另存出来的《${u.file}》留在电脑上，不删。`;
     const head = u.mode === 'savepdf' ? `撤回对《${u.file}》的上一次存回？电脑上的文件会回到存回之前。` : `撤回对《${u.file}》的上一次修改？电脑上的文件会回到修改之前。`;
-    return head + (u.changed ? '\n这个文件在那次修改之后又改过，撤回会连后来的改动一起回退；现在这份会另留一份，要用可以让 Claude 找回。' : '');
+    return head + (u.changed ? '\n这个文件在那次修改之后又改过，撤回会连后来的改动一起回退；会先备份当前版本，要用可以让 AI 找回。' : '');
   }
 
   // 撤回之后的一句话。撤回成了：说回到了哪里、还能不能再往回撤；没成（没有可撤的、那一版的留底用不了、写不回去）：
   // 中文界面照服务说的原话（比如文件正被 Word 开着，关掉再撤），英文界面按是哪一种出一句英文
   const UNDO_FAIL = {
     nothing: '没有可撤回的修改了',
-    skipped: '那一版的留底用不了（可能被手动删了），这条记录已去掉；文件没动，再点撤回会接着撤更早的一次',
-    failed: '没撤回：文件可能正被 Word、PowerPoint 等程序开着，或者没有权限写；关掉后再撤。电脑上的文件没动',
+    skipped: '那一版的备份已失效（可能被手动删了），这条记录已去掉；文件没动，再点撤回会接着撤更早的一次',
+    failed: '无法撤回：文件可能正被 Word、PowerPoint 等程序开着，或者没有权限写；关掉后再撤。电脑上的文件没动',
   };
   function undoMessage(r) {
     const en = window.InkLang && window.InkLang.lang === 'en';
-    if (!r.ok) return en ? (UNDO_FAIL[r.action] || UNDO_FAIL.failed) : (r.message || UNDO_FAIL[r.action] || UNDO_FAIL.failed);
+    if (!r.ok) {
+      if (!en && r.action === 'failed' && r.message) return r.message;
+      return UNDO_FAIL[r.action] || UNDO_FAIL.failed;
+    }
     let msg = r.action === 'switched' ? `已撤回另存：这本换回了《${r.back || ''}》，《${r.file}》留在电脑上`
       : r.mode === 'savepdf' ? `已撤回：《${r.file}》回到了存回之前` : `已撤回：《${r.file}》回到了修改之前`;
-    if (r.aside) msg += '；后来又改过的那份另留了一份';
-    if (r.action !== 'switched') msg += r.left ? `（还能再往回撤 ${r.left} 次）` : '（再往前没有留底了）';
+    if (r.aside) msg += '；后来改过的版本已备份';
+    if (r.action !== 'switched') msg += r.left ? `（还能再往回撤 ${r.left} 次）` : '（已无更早备份）';
     if (r.warning) msg += en ? '' : `。${r.warning}`;
     return msg;
   }
 
-  // 顶上问一句（和问话卡片同一张卡片、同一个位置，排在服务发来的卡片前面）：点「撤回」得 true，点「取消」或在纸上落笔得 false
+  // 顶上问一句（和问话卡片同一张卡片、同一个位置，排在服务发来的卡片前面）：点操作按钮继续，点「取消」或点卡片外面就取消
   function askLocal(o) {
     return new Promise((res) => {
       if (S.qLocal) S.qLocal.done(false);
-      const c = Object.assign({ id: 'local-' + uid(), kind: 'local' }, o);
+      const c = Object.assign({ id: 'local-' + uid(), kind: 'local', head: o.yes }, o);
       c.done = (v) => {
         if (S.qLocal !== c) return;
         S.qLocal = null;
@@ -7209,7 +7750,7 @@
       S.bgUrl = r.url;
       return r.img;
     } catch (e) {
-      toast('背景加载失败：' + e.message);
+      toast('无法加载页面背景：' + e.message);
       return null;
     }
   }
@@ -7250,9 +7791,22 @@
     }
   }
 
-  // 抽屉里「这本发往」那一行：点开选对话（某个项目的专用对话在这里绑一次），或选「不发给 Claude（只在本地）」
+  // 抽屉里「这本发往」那一行：点开选对话（某个项目的专用对话在这里绑一次），或选「不发给 AI（只在本地）」
   function updateTargetRow() {
-    $('#actTarget').textContent = targetRowHead() + targetText() + ' ▾';
+    const normal = targetText(), choice = currentOnce(), target = nbTarget();
+    $('#actTarget').textContent = targetRowHead() + normal + ' ▾';
+    const session = choice && (S.sessions || []).find((s) => s.sid === choice.session.sid);
+    const name = choice ? (session ? sessName(session) : `「${sessName(choice.session)}」（已断开）`)
+      : S.nb?.local ? '只在本地' : target.pick ? '选对话' : normal;
+    const tr = (s) => window.InkLang ? window.InkLang.t(s) : s;
+    const liveName = choice ? session : !S.nb?.local && target.s;
+    const label = (choice ? tr('这一次') + ' ' : '') + (liveName ? name : tr(name));
+    for (const btn of document.querySelectorAll('.target-btn')) {
+      btn.querySelector('.target-name').textContent = clip(label, 22);
+      btn.classList.toggle('once', Boolean(choice));
+      btn.title = tr('发往：') + label;
+      btn.setAttribute('aria-label', btn.title);
+    }
   }
 
   function renderThumbs() {
@@ -7358,15 +7912,15 @@
     try {
       await flushSave();
       if (S.nb !== nb) return;
-      if (S.dirty || [...pendingSaves.values()].some((j) => j.nb === nb.id)) { toast('有字还没存上，等存好了再挪页', 4000); return; }
+      if (S.dirty || [...pendingSaves.values()].some((j) => j.nb === nb.id)) { toast('新写的字还没存好，存完再移动页面', 4000); return; }
       res = await (await api('/api/page/move', { method: 'POST', body: JSON.stringify({ nb: nb.id, from, to, key }),
         headers: { 'Content-Type': 'application/json' } })).json();
-    } catch (e) { toast((undone ? '没挪回去：' : '没挪成：') + e.message, 4000); return; }
+    } catch (e) { toast((undone ? '无法移回：' : '无法移动：') + e.message, 4000); return; }
     if (S.nb !== nb) return;
     relabelPages(res.notebook);
-    if (undone) { toast(`已挪回第 ${res.page + 1} 页`, 2200); return; }
-    toast(`第 ${from + 1} 页挪到了第 ${res.page + 1} 页`, 5000, '撤销', () => {
-      if (!S.nb || S.nb.id !== nb.id) { toast('没挪回去：已经换了本子', 3000); return; }
+    if (undone) { toast(`已移回第 ${res.page + 1} 页`, 2200); return; }
+    toast(`第 ${from + 1} 页已移到第 ${res.page + 1} 页`, 5000, '撤销', () => {
+      if (!S.nb || S.nb.id !== nb.id) { toast('无法移回：已经换了本子', 3000); return; }
       const k = (S.nb.pageInfo || []).findIndex((p) => p.key === key);
       if (k >= 0) movePage(k, Math.min(from, S.nb.pages - 1), true);
     });
@@ -7387,7 +7941,7 @@
   }
 
   // relabelPages 里换本子信息的那一半（不重画）：按「本子#页码」记着的改到新页码，相邻页的缓存丢掉，S.idx 跟着眼前这一页的键走；
-  // 眼前这一页不在新的页序里了（在别处删掉了），S.idx 停在原来的位置上（超出就是最后一页）。手上各页的键按它们自己记着的（keyOfIndex）
+  // 眼前这一页不在新的页序里了（在别处删除了），S.idx 停在原来的位置上（超出就是最后一页）。手上各页的键按它们自己记着的（keyOfIndex）
   function remapOrder(info) {
     const old = S.nb, oldKeys = (old.pageInfo || []).map((p, k) => keyOfIndex(k)), now = new Map((info.pageInfo || []).map((p, k) => [String(p.key), k]));
     const re = (pk) => {
@@ -7410,10 +7964,6 @@
     S.idx = cur === undefined ? Math.min(S.idx, info.pages - 1) : cur;
   }
 
-  function pageHasContent() {
-    return S.page && (S.page.strokes.some((s) => !s.erasedAt) || S.page.ai.some((a) => !a.dismissed));
-  }
-
   async function pageOp(path, body) {
     await flushSave();
     return (await api(path, { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } })).json();
@@ -7431,7 +7981,7 @@
       S.thumbVer = Date.now();
       await openPage(res.page);
       toast(`已在第 ${res.page} 页后加了一张空白页`, 2000);
-    } catch (e) { toast('没加成：' + e.message, 4000); }
+    } catch (e) { toast('无法添加：' + e.message, 4000); }
   }
 
   // 左上角和顶栏上的「加页」：在这一页后面加一张和它同方向的空白页（这一页横着——转过的算转过以后——就加横版，否则竖版），
@@ -7441,7 +7991,7 @@
     addPageAfter(S.baseH < W ? 'landscape' : 'portrait');
   }
 
-  // 旋转这一页：底图、笔迹、Claude 的批注一起转 90°（dir 1 右转，-1 左转），存下来；不进撤销，反向转回去
+  // 旋转这一页：底图、笔迹、AI 的批注一起转 90°（dir 1 右转，-1 左转），存下来；不进撤销，反向转回去
   async function rotatePage(dir) {
     if (!S.page || S.replay) return;
     closeCard();
@@ -7459,30 +8009,48 @@
 
   async function deletePage() {
     if (!S.nb) return;
-    if (S.nb.pages <= 1) { toast('最后一页不能删'); return; }
-    if (pageHasContent() && !confirm('这一页写过字，确定从本子里删掉？\n可以在抽屉的「显示已删的页」里还原。')) return;
-    // key：眼前这一页的键（2026-11-17），页序在别处改过时服务照样删的是这一页；删的时候刚写的几笔会存进删掉的这一页，不再提示（ownDeleted）
-    const key = curKey();
+    if (S.nb.pages <= 1) { toast('无法删除最后一页'); return; }
+    // 先记住正在删的页；提示条和抽屉都按键还原，页序变了也不会还原错。
+    const key = curKey(), nb = S.nb.id, i = S.idx;
     if (key) ownDeleted.add(key);
     try {
-      const res = await pageOp('/api/page/delete', { nb: S.nb.id, i: S.idx, key: key || undefined });
+      const res = await pageOp('/api/page/delete', { nb, i, key: key || undefined });
+      if (S.nb?.id !== nb) return;
       S.nb = res.notebook;
       flowReset(); // 页号变了
       queueSave();
       S.page = null;
       S.thumbVer = Date.now();
       await openPage(Math.min(S.idx, S.nb.pages - 1));
-      toast('已删除这一页（可以还原）', 2500);
-    } catch (e) { if (key) ownDeleted.delete(key); toast('没删成：' + e.message, 4000); }
+      toast(`已删除第 ${i + 1} 页`, 5000, key ? '还原' : '', () => restorePage(nb, key));
+    } catch (e) { if (key) ownDeleted.delete(key); toast('无法删除：' + e.message, 4000); }
+  }
+
+  async function restorePage(nb, key) {
+    try {
+      const res = await pageOp('/api/page/restore', { nb, key });
+      ownDeleted.delete(key);
+      goneTold.delete(key);
+      if (S.nb?.id !== nb) return;
+      S.nb = res.notebook;
+      flowReset();
+      queueSave();
+      S.page = null;
+      S.thumbVer = Date.now();
+      $('#hiddenList').hidden = true;
+      await openPage(res.page);
+    } catch (e) { toast('无法还原：' + e.message, 4000); }
   }
 
   async function showHidden() {
     const box = $('#hiddenList');
     if (!box.hidden) { box.hidden = true; return; }
-    let list = [];
-    try { list = await (await api(`/api/page/hidden?nb=${encodeURIComponent(S.nb.id)}`)).json(); } catch (e) { return; }
+    const nb = S.nb.id;
+    let list;
+    try { list = await (await api(`/api/page/hidden?nb=${encodeURIComponent(nb)}`)).json(); } catch (e) { return; }
+    if (S.nb?.id !== nb) return;
     box.innerHTML = '';
-    if (!list.length) box.textContent = '这本没有删掉的页。';
+    if (!list.length) box.textContent = '这本没有已删除的页。';
     for (const h of list) {
       const row = document.createElement('div');
       row.className = 'hr';
@@ -7490,20 +8058,7 @@
       t.textContent = h.label + (h.ink ? '（写过字）' : '');
       const b = document.createElement('button');
       b.textContent = '还原'; // 2026-11-16 夜以前叫「恢复」：「恢复」现在是撤销旁边那个按钮（重做）
-      b.addEventListener('click', async () => {
-        try {
-          const res = await pageOp('/api/page/restore', { nb: S.nb.id, key: h.key });
-          ownDeleted.delete(h.key); // 还原了：以后在别处再删掉它时照常提示
-          goneTold.delete(h.key);
-          S.nb = res.notebook;
-          flowReset(); // 页号变了
-          queueSave();
-          S.page = null;
-          S.thumbVer = Date.now();
-          box.hidden = true;
-          await openPage(res.page);
-        } catch (e) { toast('没还原成：' + e.message, 4000); }
-      });
+      b.addEventListener('click', () => restorePage(nb, h.key));
       row.append(t, b);
       box.appendChild(row);
     }
@@ -7535,17 +8090,17 @@
       await loadNotebooks();
       await openNotebook(info.id, 0);
       const fname = ((S.folders || []).find((x) => x.id === info.folder) || {}).name;
-      if (!fid) toast(`已建立「${info.title}」`, 2000);
-      else if (fname) toast(`已在「${fname}」里建立「${info.title}」`, 2400);
-      else toast(`已建立「${info.title}」（那个文件夹已经不在了，放在了外面）`, 4000);
-    } catch (e) { toast('没建成：' + e.message, 4000); }
+      if (!fid) toast(`已新建「${info.title}」`, 2000);
+      else if (fname) toast(`已在「${fname}」里新建「${info.title}」`, 2400);
+      else toast(`已新建「${info.title}」（那个文件夹已经不在了，放在了外面）`, 4000);
+    } catch (e) { toast('无法新建：' + e.message, 4000); }
   }
 
   // ------------------------------------------------------------ 复制这本、复制这一页（2026-11-18 用户提的：「还希望保留复制草稿纸的功能，
   // 这样可以更改批注或者留一份有标注一份没标注」；弹窗里定的「整本和单页都能复制，复制时选带什么」）
-  // 一张卡片三选一：全部照样（默认）/ 不带 AI 的蓝字 / 只留黑笔（不带红字和蓝字）；复制在电脑上做（server.py 的 copy_notebook、copy_page）。
+  // 一张卡片三选一：全部照样（默认）/ 不带 AI 的蓝字 / 只留黑笔；复制在电脑上做（server.py 的 copy_notebook、copy_page）。
   // 整本：副本排在原来那本后面、同一个文件夹里，顶上说一句带「打开」，不翻过去。一页：接在这一页后面、翻过去，顶上说一句带「撤销」
-  // （撤销走删页那条路：删掉新的那一页，在「显示已删的页」里还找得回来）。推送本子不能复制；书页、推送的页不能单独复制（底图对不上），
+  // （撤销走删页那条路：删除新的那一页，在「显示已删的页」里还找得回来）。推送本子不能复制；书页、推送的页不能单独复制（底图对不上），
   // 抽屉里那个图标在这些页上灰着，点了说一句为什么
 
   // kind：'nb' 整本（nb 是抽屉列表里那一本）、'page' 眼前这一页
@@ -7582,7 +8137,7 @@
   function pageCopyBlocked() {
     const pi = (S.nb && S.nb.pageInfo || [])[S.idx];
     if (!pi || pi.blank) return '';
-    return S.nb.kind === 'book' ? '书页不能单独复制（可以在这本的「⋯」里复制整本）' : '推送的页不能复制';
+    return S.nb.kind === 'book' ? '导入的文档页无法单独复制（可在「⋯」里复制整本）' : '推送的页不能复制';
   }
 
   async function copyNotebook(nb, mode) {
@@ -7593,7 +8148,7 @@
       const res = await pageOp('/api/notebook/copy', { nb: nb.id, mode, base, suffix: en ? 'copy' : '副本' });
       await loadNotebooks();
       toast(`已复制成《${res.title}》`, 6000, '打开', () => openNotebook(res.id, 0));
-    } catch (e) { toast('没复制成：' + e.message, 5000); }
+    } catch (e) { toast('无法复制：' + e.message, 5000); }
   }
 
   async function copyPage(a, mode) {
@@ -7610,14 +8165,14 @@
       await openPage(res.page);
       const made = ((S.nb.pageInfo || [])[res.page] || {}).key;
       toast('已复制这一页', 6000, '撤销', () => undoCopyPage(a.nbId, made, a.key));
-    } catch (e) { toast('没复制成：' + e.message, 5000); }
+    } catch (e) { toast('无法复制：' + e.message, 5000); }
   }
 
-  // 复制一页后的「撤销」：删掉复制出的那一页（和删页一样能在「显示已删的页」里还原），翻回原来那一页
+  // 复制一页后的「撤销」：删除复制出的那一页（和删页一样能在「显示已删的页」里还原），翻回原来那一页
   async function undoCopyPage(nbId, made, from) {
     if (!S.nb || S.nb.id !== nbId) { toast('已经换了本子', 2500); return; }
     if (!made) return;
-    ownDeleted.add(made); // 删的时候刚写的几笔存进删掉的这一页，不再提示
+    ownDeleted.add(made); // 删的时候刚写的几笔存进删除的这一页，不再提示
     try {
       const res = await pageOp('/api/page/delete', { nb: nbId, i: S.idx, key: made });
       if (!S.nb || S.nb.id !== nbId) return;
@@ -7629,7 +8184,7 @@
       const back = (S.nb.pageInfo || []).findIndex((p) => p.key === from);
       await openPage(back >= 0 ? back : Math.min(S.idx, S.nb.pages - 1));
       toast('已撤销复制', 2000);
-    } catch (e) { ownDeleted.delete(made); toast('没撤销成：' + e.message, 4000); }
+    } catch (e) { ownDeleted.delete(made); toast('无法撤销：' + e.message, 4000); }
   }
 
   // 抽屉里「复制这一页」那个图标：书页、推送的页上灰着（点了说一句为什么，长按照样看说明）
@@ -7645,13 +8200,12 @@
 
   const FILE_ICON = (ext) => (/^\.(pptx?|odp)$/.test(ext) ? '📊' : /^\.(png|jpe?g|svg|gif|webp|bmp|tiff?)$/.test(ext) ? '🖼' : '📄');
 
-  function whenText(ms) {
-    const d = new Date(ms), now = new Date(), p2 = (n) => String(n).padStart(2, '0');
-    const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-    const diff = (day(now) - day(d)) / 86400000;
-    if (diff === 0) return `今天 ${p2(d.getHours())}:${p2(d.getMinutes())}`;
-    if (diff === 1) return '昨天';
-    return `${d.getMonth() + 1}月${d.getDate()}日`;
+  function formatBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes < 0) return '';
+    const units = ['B', 'KB', 'MB', 'GB'];
+    let size = bytes, unit = 0;
+    while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit++; }
+    return `${size.toFixed(unit >= 2 && size < 10 ? 1 : 0)} ${units[unit]}`;
   }
 
   async function openImport() {
@@ -7686,10 +8240,10 @@
     const sid = $('#isSession').value, list = $('#isList'), crumbs = $('#isCrumbs');
     list.innerHTML = '';
     crumbs.innerHTML = '';
-    if (!sid) { list.textContent = '没有连着的 Claude Code 对话。在电脑上的对话里执行一次 /ink，或者从平板上传。'; return; }
+    if (!sid) { list.append(NO_SESSION, ' ', '也可以从平板上传。'); return; }
     let d;
     try { d = await (await api(`/api/files?sid=${encodeURIComponent(sid)}&path=${encodeURIComponent(path)}`)).json(); } catch (e) {
-      list.textContent = '打不开这个文件夹：' + e.message;
+      list.textContent = '无法打开这个文件夹：' + e.message;
       return;
     }
     // 路径：根文件夹 › 子文件夹 …，每一级都能点回去
@@ -7722,23 +8276,24 @@
       return row;
     }
     const small = document.createElement('small');
-    const size = e.size > 1048576 ? (e.size / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(e.size / 1024)) + ' KB';
-    small.textContent = `${whenText(e.mtime)} · ${size}`;
+    for (const part of [window.InkLang.t(whenText(e.mtime)), formatBytes(e.size)]) {
+      if (part) small.appendChild(textSpan(part));
+    }
     nm.appendChild(small);
     if (e.imported) {
       const b = document.createElement('span');
       b.className = 'is-badge' + (e.changed ? ' chg' : '');
-      b.textContent = e.changed ? '原文件改过 · 点一下更新' : '已导入 ›';
+      b.textContent = e.changed ? '有更新 ›' : '已导入 ›';
       row.appendChild(b);
       row.addEventListener('click', () => importFile(e));
     } else if (e.replace) {
-      small.textContent += ` · 像是《${diffNames(e.name.replace(/\.[^.]+$/, ''), e.replace)[1]}》的新版`;
+      small.appendChild(textSpan(window.InkLang.t(`像是《${diffNames(e.name.replace(/\.[^.]+$/, ''), e.replace)[1]}》的新版`)));
       const rep = document.createElement('button');
       rep.textContent = '替换旧版';
       rep.className = 'primary';
       rep.addEventListener('click', (ev) => { ev.stopPropagation(); importFile(e, 'replace'); });
       const add = document.createElement('button');
-      add.textContent = '另加一本';
+      add.textContent = '导入为新本子';
       add.addEventListener('click', (ev) => { ev.stopPropagation(); importFile(e, 'new'); });
       row.append(rep, add);
     } else {
@@ -7760,7 +8315,7 @@
         headers: { 'Content-Type': 'application/json' } })).json();
       await openImported(res);
     } catch (err) {
-      toast('没导入成：' + err.message, 6000);
+      toast('无法导入：' + err.message, 6000);
     }
   }
 
@@ -7778,7 +8333,7 @@
     v = Object.assign({ q: '', coll: '', start: 0 }, v);
     S.zView = v;
     const list = $('#zList'), crumbs = $('#zCrumbs');
-    if (!more) { list.textContent = '正在读 Zotero…'; crumbs.innerHTML = ''; }
+    if (!more) { list.textContent = '正在加载 Zotero…'; crumbs.innerHTML = ''; }
     let d;
     try { d = await (await api(`/api/zotero?q=${encodeURIComponent(v.q)}&coll=${encodeURIComponent(v.coll)}&start=${v.start}`)).json(); } catch (e) {
       if (S.zView === v) list.textContent = e.message;
@@ -7843,13 +8398,16 @@
     nm.className = 'is-name';
     nm.textContent = e.title;
     const small = document.createElement('small');
-    small.textContent = [e.creators, e.year, e.type].filter(Boolean).join(' · ') + (e.pdf ? '' : ' · 没有 PDF');
+    if (e.creators) small.appendChild(textSpan(e.creators, '', true));
+    if (e.year) small.appendChild(textSpan(e.year));
+    if (e.type) small.appendChild(textSpan(window.InkLang.t(e.type)));
+    if (!e.pdf) small.appendChild(textSpan(window.InkLang.t('没有 PDF')));
     nm.appendChild(small);
     row.append(ico, nm);
     if (e.imported) {
       const b = document.createElement('span');
       b.className = 'is-badge' + (e.changed ? ' chg' : '');
-      b.textContent = e.changed ? '原文件改过 · 点一下更新' : '已导入 ›';
+      b.textContent = e.changed ? '有更新 ›' : '已导入 ›';
       row.appendChild(b);
     }
     row.addEventListener('click', () => (e.pdf ? importZotero(e) : toast('这篇在 Zotero 里没有 PDF', 2500)));
@@ -7865,7 +8423,7 @@
         headers: { 'Content-Type': 'application/json' } })).json();
       await openImported(res);
     } catch (err) {
-      toast('没导入成：' + err.message, 6000);
+      toast('无法导入：' + err.message, 6000);
     }
   }
 
@@ -7880,17 +8438,17 @@
       await openNotebook(id, 0);
       toast(`已导入《${S.nb && S.nb.id === id ? S.nb.title : file.name}》`, 3000); // 和别处导入完的说法一样（原来写「已打开」）
     } catch (e) {
-      toast('导入失败：' + e.message, 6000);
+      toast('无法导入：' + e.message, 6000);
     }
   }
 
   // ------------------------------------------------------------ 整本发送、确认字迹
 
-  // 整本交给 Claude：服务器把这本里有新笔迹的页（onlyNew）或写过字的页都画成图，一起投递；各页的 ✓/× 决定由服务器从存好的页面里带上
+  // 整本发给 AI：服务器把这本里有新笔迹的页（onlyNew）或写过字的页都画成图，一起投递；各页的 ✓/× 决定由服务器从存好的页面里带上
   // others：这一页以外有新写的页（点「AI」时已经问过电脑；没给就再问一次）
   async function sendAll(onlyNew, others) {
     if (!S.nb || S.sending || localBlocked() || targetGone(() => sendAll(onlyNew, others))) return;
-    const nbId = S.nb.id;
+    const nbId = S.nb.id, key = curKey(), choice = currentOnce();
     S.sending = true;
     updateCheck();
     try {
@@ -7900,14 +8458,19 @@
       await followupsElsewhere(others || (await newPages()).others);
       await flushSave();
       // key：眼前这一页的键——推送本子里几页一起交，按眼前这一页发往的对话算（2026-11-17）
-      const body = { nb: nbId, target: sendTargetArg(), only_new: onlyNew, key: curKey() || undefined, size: S.size }; // size：回答要多长（2026-11-17）
+      if (S.nb.id !== nbId || curKey() !== key || currentOnce() !== choice) return;
+      const body = { nb: nbId, target: sendTargetArg(), once: choice?.session.sid, only_new: onlyNew, key: key || undefined, size: S.size }; // size：回答要多长（2026-11-17）
       const res = await (await api('/api/send-all', { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } })).json();
-      startRound(res.id, nbId); // 「AI」按钮变成「已交」
-      toast(`已把 ${res.pages} 页交给「${sentName(res)}」`, 3000);
+      finishOnce(choice);
+      startRound(res.id, nbId, res.target); // 「AI」按钮变成「已发送」
+      sentNotice(`已把 ${res.pages} 页发给「${sentName(res)}」`, 3000);
+      catchUpSend(res.id);
     } catch (e) {
-      if (e.status === 410 && (await refreshSessions(), targetGone(() => sendAll(onlyNew)))) return;
-      toast('没发出去：' + e.message, 6000);
+      if (e.data?.onceGone) finishOnce(choice);
+      if (!choice && e.status === 410 && (await refreshSessions(), targetGone(() => sendAll(onlyNew)))) return;
+      sendFailed(e);
     } finally {
+      earlyRoundEvents.length = 0;
       S.sending = false;
       updateCheck();
     }
@@ -7916,14 +8479,24 @@
   // 点「AI」：把上次交过之后写过的页交上去。只有这一页就整页交；别的页也有新写的，就一起交，不再问。
   // 这本只在本地：只提示，不发。上一轮还在走时也能再点（再交一次，按钮上显示新的这一轮）；只是交出去之前的这一小会儿不重复交
   async function check() {
-    lassoOff(); // 套索选中的先取消，再交（交上去的图按数据画，本来就没有虚线框；屏幕上也不留着）
+    const selection = lassoSel();
+    const only = selection && new Set(lassoInk(selection).map((s) => s.id));
+    lassoOff();
     if (!S.page || S.sending || S.checking) return;
     if (localBlocked()) return;
     S.checking = true;
     try {
+      const page = S.page, choice = currentOnce();
+      if (!S.sessions.length) {
+        const refreshed = await refreshSessions();
+        if (page !== S.page || choice !== currentOnce()) return;
+        if (refreshed && !S.sessions.length) { toast(NO_SESSION, 6000); return; }
+      }
+      if (only?.size) return await send(only);
       const d = await newPages();
+      if (page !== S.page || choice !== currentOnce()) return;
       if (d.more) return await sendAll(true, d.others);
-      // 擦掉的（连同「清除本页 Claude 批注」清掉的）蓝字不算这一页上有东西
+      // 擦掉的（连同「清除本页 AI 批注」清掉的）蓝字不算这一页上有东西
       if (!S.page.strokes.some((s) => !s.erasedAt) && !(S.page.ai || []).some((a) => !a.erasedAt)) { toast('这一页还没写字'); return; }
       return await send();
     } finally {
@@ -7951,7 +8524,7 @@
   }
 
   // 队首那一张：展开（卡片）或收着（小条）；换了一张才重新填内容（同一张不重填：写了一半的手写、输入框里的字不冲掉）。
-  // 平板自己要问的一句（撤回修改前的确认，S.qLocal）排在最前面，答了才轮到服务发来的
+  // 平板自己要问的一句（S.qLocal）排在最前面，答了才轮到服务发来的
   function renderQ() {
     const c = S.qLocal || S.cards[0] || null, box = $('#qcard'), bar = $('#qbar');
     if (!c) {
@@ -8030,7 +8603,7 @@
   // 小条上的字：谁在问、问的开头（或结果的开头），还排着几张
   function fillQBar(c) {
     if (c.kind === 'local') { $('#qbarLead').textContent = c.head; $('#qbarText').textContent = ''; $('#qbarMore').textContent = ''; return; }
-    const who = c.label || 'Claude', more = S.cards.length - 1;
+    const who = c.label || 'AI', more = S.cards.length - 1;
     $('#qbarLead').textContent = c.kind === 'confirm' ? `${who} 想确认字迹` : c.kind === 'result' ? `${who} 的结果：` : `${who} 问：`;
     $('#qbarText').textContent = c.kind === 'confirm' ? '' : clip(firstLine(c.kind === 'result' ? c.text : c.question), 20);
     $('#qbarMore').textContent = more > 0 ? `还有 ${more} 张` : '';
@@ -8045,11 +8618,11 @@
     return b;
   }
 
-  // 卡片的内容：问题（问的话、选项、手写那一小块纸）、结果（一段话、「知道了」）、字迹确认（照旧）、平板自己问的一句（撤回前）。
+  // 卡片的内容：问题（问的话、选项、手写那一小块纸）、结果（一段话、「知道了」）、字迹确认（照旧）、平板自己问的一句。
   // 卡片底下左边：问题卡片有「忽略」（不答了，这张消失、不算回答）；排着不止一张时另有「全部忽略（N 张）」。
   // 和右上角的「稍后」（收成小条、卡片还在）分在两头，免得点混（2026-11-14 用户在 iPad 上试过后定）
   function fillQ(c) {
-    const head = $('#qcHead'), body = $('#qcBody'), foot = $('#qcFoot'), who = c.label || 'Claude';
+    const head = $('#qcHead'), body = $('#qcBody'), foot = $('#qcFoot'), who = c.label || 'AI';
     body.textContent = '';
     foot.textContent = '';
     body.scrollTop = 0;
@@ -8070,13 +8643,14 @@
     }
     if (c.kind !== 'local') left.appendChild(all);
     foot.appendChild(left);
-    if (c.kind === 'local') { // 平板自己问的一句：界面的话，照常翻译；「取消」「撤回」
+    if (c.kind === 'local') { // 平板自己问的一句：先整句翻译，再分行显示
       head.textContent = c.head;
       const t = document.createElement('div');
       t.className = 'qc-local';
-      for (const line of String(c.text || '').split('\n')) { const d = document.createElement('div'); d.textContent = line; t.appendChild(d); }
+      const question = window.InkLang ? window.InkLang.t(c.text) : c.text;
+      for (const line of question.split('\n')) { const d = document.createElement('div'); d.textContent = line; t.appendChild(d); }
       body.appendChild(t);
-      foot.append(qButton('取消', 'qcNo', () => c.done(false)), qButton(c.yes || '好', 'qcYes', () => c.done(true), true));
+      foot.append(qButton('取消', 'qcNo', () => c.done(false)), qButton(c.yes, 'qcYes', () => c.done(true), true));
       return;
     }
     if (c.kind === 'confirm') { head.textContent = `${who} 想确认字迹`; fillConfirm(c, body, foot); return; }
@@ -8121,7 +8695,7 @@
       for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) pad.addEventListener(t, padUp);
       pad.addEventListener('touchmove', (e) => { if (e.cancelable) e.preventDefault(); }, { passive: false });
       body.append(hint, pad);
-      foot.append(qButton('重写', 'qcRedo', () => { S.qPad = []; S.qInk = null; drawPad(); }), qButton('提交回答', 'qcSend', sendPad, true));
+      foot.append(qButton('重写', 'qcRedo', () => { S.qPad = []; S.qInk = null; drawPad(); }), qButton('发送回答', 'qcSend', sendPad, true));
       updatePadBtns();
     }
   }
@@ -8137,7 +8711,7 @@
         api('/api/ask-answer', { method: 'POST', body: JSON.stringify(Object.assign({ id: c.id }, extra)), headers: { 'Content-Type': 'application/json' } }),
         new Promise((r) => setTimeout(r, extra.choice !== undefined ? 220 : 0)), // 点的那个选项亮一下再走
       ]);
-      if (c.kind === 'question' && !S.cards.some((x) => x.id !== c.id)) toast('已告诉 Claude', 1500); // 后面还有卡片落下来时不说（提示条会压在它上面）
+      if (c.kind === 'question' && !S.cards.some((x) => x.id !== c.id)) toast('已告诉 AI', 1500); // 后面还有卡片落下来时不说（提示条会压在它上面）
     } catch (e) {
       toast(e.message, 3000);
       gone = e.status === 404;
@@ -8172,7 +8746,7 @@
 
   // 卡片和小条的上沿：左上角那一排（全屏）、顶栏（退出全屏）、右上角的提示条、出问题时那一句、挪到屏幕上部的右下角那一条，都让开，排在它们下面；
   // 卡片最低到右下角那一条（左右和卡片有重叠时）上面为止，多了在卡片里滑。全屏时屏幕最顶上那一条归 Safari，不放东西（TOP_SAFE）
-  // 屏幕上方「Claude 生成了某某文件」那一条（阶段 D2）也在顶上：它先摆，卡片和小条排在它下面。
+  // 屏幕上方「AI 生成了某某文件」那一条（阶段 D2）也在顶上：它先摆，卡片和小条排在它下面。
   // 手写回答正写到一半（S.qInk）时卡片不挪（挪了那一笔就断了），抬笔后再摆
   function placeQ() {
     placeOfferBar();
@@ -8212,7 +8786,7 @@
     if (pad.width !== w || pad.height !== h) { pad.width = w; pad.height = h; }
     drawPad();
   }
-  // 交给 Claude 的那张 PNG 照旧用原来的画法（发给 Claude 的图画法不变）；平板上显示用纸上同一种笔触（drawPad）
+  // 发给 AI 的那张 PNG 照旧用原来的画法（发给 Claude 的图画法不变）；平板上显示用纸上同一种笔触（drawPad）
   function padStrokes(x, list) {
     x.strokeStyle = INK;
     x.fillStyle = INK;
@@ -8364,7 +8938,7 @@
     S.qBusy = true;
     try {
       await api('/api/confirm-answer', { method: 'POST', body: JSON.stringify({ id: c.id, answers }), headers: { 'Content-Type': 'application/json' } });
-      if (!S.cards.some((x) => x.id !== c.id)) toast('已告诉 Claude', 1500); // 后面还有卡片落下来时不说
+      if (!S.cards.some((x) => x.id !== c.id)) toast('已告诉 AI', 1500); // 后面还有卡片落下来时不说
     } catch (e) {
       toast(e.message, 3000);
       if (e.status !== 404) return; // 交不上（连不上电脑）：卡片留着可以再交；别处答过、过期了就收走
@@ -8388,11 +8962,11 @@
     }
   }
 
-  // ------------------------------------------------------------ Claude 读到了什么（阶段 D2，《产品定义》第 3 节）
+  // ------------------------------------------------------------ AI 读到了什么（阶段 D2，《产品定义》第 3 节）
   // Claude 每次回都交红笔那几组和这次回应到的那几组的读法（ink_reply 的 read，anchor 填组号）。组会随用户接着写而变，笔迹 id 不变：
   // 平板落下时按那组的笔迹 id 记下这条读法属于哪几笔，page.reads 里一条是 { req, t, text, anchor, ids }。
   // 没带 anchor 的（以前的都是）、anchor 对不上这一页笔迹的：照旧存着，不显示。
-  // 在「⋯」菜单里（全屏时在抽屉最下面）打开「Claude 读到了什么」后，每条读法用小号灰色印刷体写在它那几笔的下面（下面挤着别的字就放到上面、
+  // 在「⋯」菜单里（全屏时在抽屉最下面）打开「AI 读到了什么」后，每条读法用小号灰色印刷体写在它那几笔的下面（下面挤着别的字就放到上面、
   // 再不行放右边），再点一次关掉；开关记在这台设备上。那几笔都擦掉了的不写；同一笔后来又交了新的读法，只写新的；读法跟着它那几笔走，
   // 不跟着变了的组走（接着在旁边写的字不算进去）。小灰字画在批注层上：点不着，不挡写字、不挡点圈号；是 Claude 读到的原样，不翻译
   const READ_FS = 18, READ_LH = 22, READ_GAP = 5; // 字号、行高、离那几笔多远（页面单位）
@@ -8438,7 +9012,7 @@
       picked.push({ k, r, box: boxOf(live) });
     }
     if (!picked.length) return [];
-    // 让开没擦掉的笔迹和 Claude 画在纸上的东西（和 Claude 的批注找空白时让开的一样，见 roomObstacles），也让开先排好的小灰字
+    // 让开没擦掉的笔迹和 Claude 画在纸上的东西（和 AI 的批注找空白时让开的一样，见 roomObstacles），也让开先排好的小灰字
     const obs = roomObstacles(page), placed = [], out = [];
     measure.font = `${READ_FS}px ${READ_FAMILY}`;
     for (const p of picked.sort((a, b) => a.box[1] - b.box[1] || a.box[0] - b.box[0])) {
@@ -8491,14 +9065,14 @@
     }
   }
 
-  // 开、关「Claude 读到了什么」（「⋯」菜单和抽屉最下面的两个勾选框是同一个开关）
+  // 开、关「AI 读到了什么」（「⋯」菜单和抽屉最下面的两个勾选框是同一个开关）
   function setReads(on) {
     S.readsOn = Boolean(on);
     store.set('reads', S.readsOn);
     for (const id of ['#optReads', '#drReads']) $(id).checked = S.readsOn;
     drawReads();
     if (S.readsOn && S.page && !readLabels(S.page).length && !flowStrip().some((n) => readLabels(n.ent.page).length)) {
-      toast('这一页还没有 Claude 读过的字', 2600);
+      toast('这一页还没有 AI 读过的字', 2600);
     }
   }
 
@@ -8509,7 +9083,7 @@
   // 标签贴着当时真在屏幕上的按钮：全屏时是左上角那一排和右下角那一条（拖到哪儿跟到哪儿），退出全屏时是顶栏和左侧工具栏；
   // 开着时每 0.4 秒量一次，按钮挪了、出来了、收起了就重排
   const GUIDE_TEXT = { menu: '本子和页面', turn: '翻页', pair: '单页 / 连续', add: '加一页', more: '更多', grip: '按住拖动', bars: '显示工具栏',
-    full: '只留纸', pen: '黑笔', red: '红笔', eraser: '橡皮', lasso: '套索', undo: '撤销', check: '交给 Claude' };
+    full: '只留纸', pen: '黑笔', red: '红笔', eraser: '橡皮', lasso: '套索', undo: '撤销', redo: '恢复', size: '回答长短', target: '发往', check: '发给 AI' };
   const GUIDE_GAP = 10, GUIDE_ROW = 6, GUIDE_IN = 14; // 标签离按钮那一排多远、两排标签之间、标签从按钮中线往回伸进来多少
 
   // 当时在屏幕上的几组按钮：side 是标签放在哪边（top：顶上那一排的下面；tools：右下角那一条的上面或下面；rail：左侧工具栏的右边）
@@ -8517,12 +9091,12 @@
     if (S.collapsed) return [
       { side: 'top', panel: '#chipRow', items: [['menu', '#nbChip .chip-menu'], ['turn', '#chipPrev, #chipNext'], ['pair', '#chipPair'], ['add', '#chipAdd']] },
       { side: 'tools', panel: '#tools', items: [['grip', '#toolsGrip'], ['bars', '#toolsBars'], ['pen', '#tools [data-tool=pen]'], ['red', '#tools [data-tool=red]'],
-        ['eraser', '#tools [data-tool=eraser]'], ['lasso', '#tools [data-tool=lasso]'], ['undo', '#toolsUndo'], ['check', '#check']] },
+        ['eraser', '#tools [data-tool=eraser]'], ['lasso', '#tools [data-tool=lasso]'], ['undo', '#toolsUndo'], ['redo', '#toolsRedo'], ['size', '#sizeBtn'], ['target', '#targetBtn'], ['check', '#check']] },
     ];
     return [
       { side: 'rail', panel: '#rail', items: [['pen', '#rail [data-tool=pen]'], ['red', '#rail [data-tool=red]'], ['eraser', '#rail [data-tool=eraser]'],
-        ['lasso', '#rail [data-tool=lasso]'], ['undo', '#undo'], ['full', '#fsBtn']] },
-      { side: 'top', panel: '#bar', items: [['menu', '#drawerBtn'], ['turn', '#prev, #next'], ['pair', '#barPair'], ['add', '#barAdd'], ['check', '#barCheck'], ['more', '#menuBtn']] },
+        ['lasso', '#rail [data-tool=lasso]'], ['undo', '#undo'], ['redo', '#redo'], ['full', '#fsBtn']] },
+      { side: 'top', panel: '#bar', items: [['menu', '#drawerBtn'], ['turn', '#prev, #next'], ['pair', '#barPair'], ['add', '#barAdd'], ['size', '#barSize'], ['target', '#barTarget'], ['check', '#barCheck'], ['more', '#menuBtn']] },
     ];
   }
 
@@ -8660,11 +9234,11 @@
 
   // ------------------------------------------------------------ 新文件提示（阶段 D2，《产品定义》第 7 节第 5 条）
   // 插件在对话每轮结束时把对话文件夹里新生成的文件报给电脑（/bridge/offer），电脑记在 data/offers.json，有新的就发 offers 事件（带文件名）。
-  // 平板上：屏幕上方出一条「Claude 生成了某某 [加入] [忽略]」，约 8 秒后自己收起；一次来了几个合成一条（「Claude 生成了某某 等 N 个文件」
+  // 平板上：屏幕上方出一条「AI 生成了某某 [导入] [忽略]」，约 8 秒后自己收起；一次来了几个合成一条（「AI 生成了某某 等 N 个文件」
   // [在抽屉里看] [忽略这 N 个]），还开着时又来了也并进这一条、重新计时，不叠好几条。抽屉开着时不出这一条（抽屉最上面就是那一组）。
   // 没处理的列在抽屉最上面的「新文件」一组（条数多时这一组限高、在里面滑，不把下面那两组开关挤下去），☰ 上带一个小圆点。
   // 电脑说它是某本的原文件改过了（update）或像某本的新版本（replace）时，按钮写清做什么、去哪：「更新《某本》」「替换《某本》」「另加一本」。
-  // 加入：电脑把它导入成一本（图片、单页 PDF 也自己成一本），平板打开它；没成就说一句属实的话。这一条出现、收起都不碰纸上正在写的那一笔
+  // 导入：电脑把它导入成一本（图片、单页 PDF 也自己成一本），平板打开它；没成就说一句属实的话。这一条出现、收起都不碰纸上正在写的那一笔
   // （那一笔在落笔时就把笔「抓」在纸上了，之后条出来、收起都只是挪别的东西；顶上的问话卡片里手写回答写到一半时卡片不挪，写完再挪）
   const offerKey = (o) => `${o.id}@${o.mtime || 0}`; // 同一个文件又生成了一次（电脑那边还是那一条、时间变了）：算新来的
 
@@ -8686,11 +9260,11 @@
     if (news.length) showOfferBar(news);
   }
 
-  // 一条新文件的几个做法：原文件改过了的只有「更新《那本》」；像某本新版本的「替换《那本》」或「另加一本」；别的「加入」
+  // 一条新文件的几个做法：原文件改过了的只有「更新《那本》」；像某本新版本的「替换《那本》」或「另加一本」；别的「导入」
   function offerActions(o) {
     if (o.update) return [{ label: `更新《${o.update}》`, mode: 'update' }];
-    if (o.replace) return [{ label: `替换《${o.replace}》`, mode: 'replace' }, { label: '另加一本', mode: 'new' }];
-    return [{ label: '加入', mode: null }];
+    if (o.replace) return [{ label: `替换《${o.replace}》`, mode: 'replace' }, { label: '导入为新本子', mode: 'new' }];
+    return [{ label: '导入', mode: null }];
   }
 
   function offerButton(label, primary, fn, cls) {
@@ -8729,7 +9303,9 @@
       // 哪个对话生成的（对话所在的文件夹名，不翻译）：英文界面用英文的引号，不带中文的「」
       const en = window.InkLang && window.InkLang.lang === 'en';
       if (o.label) meta.append(textSpan('来自'), textSpan(en ? `“${o.label}”` : `「${o.label}」`, '', true));
-      if (o.t) meta.append(textSpan(whenText(o.t)));
+      const when = whenText(o.t), size = formatBytes(o.size);
+      if (when) meta.append(textSpan(when));
+      if (size) meta.append(textSpan(size));
       acts.className = 'of-acts';
       offerActions(o).forEach((a, k) => acts.appendChild(offerButton(a.label, k === 0, () => acceptOffer(o, a.mode))));
       acts.appendChild(offerButton('忽略', false, () => dismissOffers([o.id]), 'of-no'));
@@ -8754,13 +9330,13 @@
     const items = S.offerBar.items, o = items[0], n = items.length, text = $('#obText'), btns = $('#obBtns');
     text.textContent = '';
     btns.textContent = '';
-    text.append(textSpan('Claude 生成了', 'ob-lead'), textSpan(o.name, 'ob-name', true));
+    text.append(textSpan('AI 生成了', 'ob-lead'), textSpan(o.name, 'ob-name', true));
     if (n > 1) text.append(textSpan(`等 ${n} 个文件`, 'ob-more'));
     if (n === 1) {
       const a = offerActions(o)[0];
       btns.append(offerButton(a.label, true, () => acceptOffer(o, a.mode)), offerButton('忽略', false, () => { hideOfferBar(); dismissOffers([o.id]); }));
     } else {
-      btns.append(offerButton('在抽屉里看', true, () => { hideOfferBar(); toggleDrawer(true); $('#offerList').scrollTop = 0; }),
+      btns.append(offerButton('在侧边栏查看', true, () => { hideOfferBar(); toggleDrawer(true); $('#offerList').scrollTop = 0; }),
         offerButton(`忽略这 ${n} 个`, false, () => { const ids = items.map((x) => x.id); hideOfferBar(); dismissOffers(ids); }));
     }
   }
@@ -8796,12 +9372,12 @@
     return hit ? hit.id : `book:${stem}.pdf`;
   }
 
-  // 加入：mode 为 update（原地更新那本）、replace（替换那本）、new（另加一本），不给是加成一本。成了打开它（更新、替换的打开有改动的那一页）
+  // 导入：mode 为 update（原地更新那本）、replace（替换那本）、new（另加一本），不给是加成一本。成了打开它（更新、替换的打开有改动的那一页）
   async function acceptOffer(o, mode) {
     if (S.offerBusy) return;
     S.offerBusy = true;
     if (S.offerBar && S.offerBar.items.some((x) => x.id === o.id)) hideOfferBar();
-    toast(`正在加入 ${o.name}…` + (needsConvert(o.name) ? '（要先转换，稍等）' : ''), 180000);
+    toast(importingText(o.name), 180000);
     const target = mode === 'update' || mode === 'replace' ? bookIdOf(o[mode]) : null;
     if (target) S.selfUpdate = target; // 电脑同时发来的「已更新」事件由这里处理，不重复打开
     try {
@@ -8811,10 +9387,10 @@
       await loadNotebooks();
       toggleDrawer(false);
       await openNotebook(res.nb, res.page || 0);
-      toast(res.updated ? updateMessage(res.title, res.prev, res.summary) : `已加入《${res.title}》`, 4000);
+      toast(res.updated ? updateMessage(res.title, res.prev, res.summary) : `已导入《${res.title}》`, 4000);
     } catch (e) {
       if (target && S.selfUpdate === target) S.selfUpdate = null;
-      toast('没加成：' + e.message, 6000);
+      toast('无法导入：' + e.message, 6000);
     } finally {
       S.offerBusy = false;
       loadOffers(false);
@@ -8829,7 +9405,7 @@
         await api('/api/offer-dismiss', { method: 'POST', body: JSON.stringify(all ? { all: true } : { id }), headers: { 'Content-Type': 'application/json' } });
       } catch (e) { if (e.status !== 404) bad = e; } // 404：别处已经处理过了
     }
-    if (bad) toast('没忽略成：' + bad.message, 4000);
+    if (bad) toast('无法忽略：' + bad.message, 4000);
     await loadOffers(false);
   }
 
@@ -8870,6 +9446,7 @@
   function hideMenu() { $('#menu').hidden = true; }
 
   function showLocked() {
+    $('#pairUrl').textContent = 'http://127.0.0.1' + (location.port ? ':' + location.port : '') + '/qr';
     $('#locked').hidden = false;
     $('#codeInput').value = CODE || '';
   }
@@ -8918,12 +9495,9 @@
     $('#pjInput').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); goPageJump(); } else if (e.key === 'Escape') closePageJump();
     });
-    $('#pjInput').addEventListener('input', (e) => { // 只收数字（键盘上打了别的字就去掉）
-      const v = e.target.value.replace(/[^0-9]/g, '');
-      if (v !== e.target.value) e.target.value = v;
-      $('#pjErr').hidden = true;
-    });
+    $('#pjInput').addEventListener('input', () => { $('#pjErr').hidden = true; });
     $('#pjBack').addEventListener('click', () => { const i = jumpBackIndex(); closePageJump(); if (i >= 0) jumpTo(i); });
+    for (const btn of document.querySelectorAll('.target-btn')) btn.addEventListener('click', (e) => { e.stopPropagation(); openTargetPick(); });
     $('#actTarget').addEventListener('click', (e) => { e.stopPropagation(); openTargetPick(); });
     $('#targetPickCancel').addEventListener('click', () => { $('#targetPick').hidden = true; });
     $('#prev').addEventListener('click', () => S.idx > 0 && openPage(S.idx - 1));
@@ -8949,6 +9523,7 @@
     $('#actHidden').addEventListener('click', showHidden);
     $('#actNewNb').addEventListener('click', () => openNewNotebook(null));
     $('#actNewFolder').addEventListener('click', () => newFolder(null));
+    $('#nameAsk').addEventListener('click', (e) => { if (e.target === e.currentTarget) answerName(false); });
     $('#nameAskCancel').addEventListener('click', () => answerName(false));
     $('#nameAskOk').addEventListener('click', () => answerName(true));
     $('#nameAskInput').addEventListener('keydown', (e) => {
@@ -8965,7 +9540,7 @@
     };
     opt('#optAi', 'aiv', 'aiVisible', renderAI);
     opt('#optFinger', 'finger', 'fingerDraw');
-    // 「Claude 读到了什么」：「⋯」菜单里一个勾选框，抽屉最下面一个（全屏时没有「⋯」），同一个开关
+    // 「AI 读到了什么」：「⋯」菜单里一个勾选框，抽屉最下面一个（全屏时没有「⋯」），同一个开关
     for (const id of ['#optReads', '#drReads']) {
       $(id).checked = S.readsOn;
       $(id).addEventListener('change', (e) => setReads(e.target.checked));
@@ -9013,13 +9588,13 @@
     });
     $('#actReplay').addEventListener('click', () => { hideMenu(); replay(); });
     $('#actFit').addEventListener('click', () => { hideMenu(); fit(S.fitMode === 'width' ? 'page' : 'width'); });
-    // 清除本页 Claude 批注：和橡皮擦蓝字同一个做法——每条记下 erasedAt、当作划掉，数据留着；整页一起记成撤销里的一步（t: 'erase'），
+    // 清除本页 AI 批注：和橡皮擦蓝字同一个做法——每条记下 erasedAt、当作划掉，数据留着；整页一起记成撤销里的一步（t: 'erase'），
     // 撤销一次整页原样回来（看过没看过、采纳、✓ × 这些都没动过）。擦掉的圈号照旧占着号，之后再来的回答接着往下编
     $('#actClearAi').addEventListener('click', () => {
       hideMenu();
-      const list = S.page ? S.page.ai.filter((a) => !a.erasedAt) : [];
-      if (!list.length) return;
-      if (!confirm('清除本页所有 Claude 批注？（笔迹不受影响）')) return;
+      const page = S.page;
+      if (!page || !page.ai.some((a) => !a.erasedAt)) return;
+      const list = page.ai.filter((a) => !a.erasedAt);
       closeCard();
       const now = Date.now(), rec = { t: 'erase', ids: [], ai: [] };
       for (const a of list) {
@@ -9030,7 +9605,19 @@
       pushUndo(rec);
       renderAI();
       markDirty();
-      toast('已清除本页 Claude 批注（点撤销能找回）', 3000);
+      const nb = S.nb.id, key = curKey();
+      toast('已清除本页 AI 批注', 5000, '撤销', async () => {
+        if (S.nb?.id !== nb) { toast('已经换了本子'); return; }
+        if (curKey() !== key && indexOfKey(key) >= 0) await openPage(indexOfKey(key));
+        if (!S.page || curKey() !== key || S.nb?.id !== nb) return;
+        // 提示还在时可能又写了一笔，只撤掉这次清除。已被普通撤销找回的批注不再动。
+        const ai = rec.ai.filter((x) => S.page.ai.some((a) => a.id === x.id && a.erasedAt === now));
+        if (!ai.length) return;
+        const i = S.undo.indexOf(rec);
+        if (i >= 0) S.undo.splice(i, 1);
+        lassoOff();
+        undoRecord({ ...rec, ai });
+      });
     });
     $('#actUpload').addEventListener('click', openImport);
     $('#isUpload').addEventListener('click', () => { $('#importSheet').hidden = true; $('#pdfFile').click(); });
@@ -9044,8 +9631,15 @@
     $('#isSession').addEventListener('change', () => browseTo(''));
 
     $('#pdfFile').addEventListener('change', (e) => { uploadPdf(e.target.files[0]); e.target.value = ''; });
+    $('#codeInput').addEventListener('input', () => { $('#codeErr').hidden = true; });
     $('#codeOk').addEventListener('click', () => {
-      CODE = $('#codeInput').value.trim();
+      const code = $('#codeInput').value.trim();
+      if (!code) {
+        $('#codeErr').hidden = false;
+        $('#codeInput').focus();
+        return;
+      }
+      CODE = code;
       store.set('k', CODE);
       store.set('device', ''); // 用新输入的访问码重新配对
       const u = new URL(location.href); // 地址里带着旧访问码（比如主屏幕图标的地址）：换成新的，免得刷新后又用旧的
@@ -9072,7 +9666,15 @@
       });
     }
     // 卡片底下一排（2026-11-17）：「摊在纸上」/「收起」、「再短点」「展开讲」。手掌、手环碰到不算（和上面两个同几条）
-    for (const [id, fn] of [['#acSpread', cardSpreadAct], ['#acShorter', () => askRedo(cardItem(), 'brief')], ['#acLonger', () => askRedo(cardItem(), 'full')]]) {
+    const backFull = () => visitFullLink(S.nb.pageInfo?.[S.idx]?.fullOrigin);
+    const fullAct = () => {
+      const a = cardItem();
+      if (a?.moved) visitFullLink(a.moved, a); else if (a) placeFullAnswer(a, true);
+    };
+    for (const [id, fn] of [
+      ['#acFull', fullAct], ['#chipBackFull', backFull], ['#barBackFull', backFull], ['#acSpread', cardSpreadAct],
+      ['#acShorter', () => askRedo(cardItem(), 'brief')], ['#acLonger', () => askRedo(cardItem(), 'full')],
+    ]) {
       const b = $(id);
       b.addEventListener('pointerdown', (e) => { b._palm = e.pointerType === 'touch' && (bigTouch(e) || penJustUsed() || Boolean(S.cardInk || S.cardErase)); });
       b.addEventListener('pointerup', (e) => { if (e.pointerType === 'touch' && bigTouch(e)) b._palm = true; });
@@ -9083,6 +9685,9 @@
         if (!palm && !b.disabled) fn();
       });
     }
+    document.addEventListener('pointerdown', (e) => {
+      if (S.qLocal && !$('#qcard').contains(e.target)) S.qLocal.done(false);
+    }, true);
     document.addEventListener('pointerdown', (e) => {
       // 长回答的卡片开着，这一下落在卡片外：笔（电脑上是鼠标）落下就收起，那一笔照常写在纸上。
       // 手指落在纸上不马上收：干净的一下轻点（touchUp）或明确地挪纸、缩放（touchMove 里的 firmMove）时才收——搭在纸上的手掌、手环
@@ -9095,10 +9700,8 @@
       }
       // 顶上的卡片展开着，笔（电脑上是鼠标；「手指也能书写」时也算手指）落在纸上：卡片缩成顶上一小条，这一笔照常写上。
       // 挪纸的手指、搭着的手掌和手环不算
-      // 平板自己问的一句（撤回前的确认）开着时在纸上落笔：当作「取消」
       if (stage.contains(e.target) && (e.pointerType !== 'touch' || S.fingerDraw)) {
-        if (S.qLocal) S.qLocal.done(false);
-        else if (S.cards.length && !S.qMin) minQ();
+        if (S.cards.length && !S.qMin) minQ();
       }
       if (!$('#menu').contains(e.target) && e.target !== $('#menuBtn')) hideMenu();
       // 回答长短的小单子：点外面收起（点的是那两个钮时由它自己开、关）
@@ -9116,7 +9719,7 @@
       if (!$('#drawer').hidden && !$('#drawer').contains(e.target)
         && e.target !== $('#drawerBtn') && e.target !== $('#nbTitle') && !$('#nbChip').contains(e.target)
         && !$('#targetPick').contains(e.target) && !$('#folderPick').contains(e.target) && !$('#nbMenu').contains(e.target)
-        && !$('#nameAsk').contains(e.target) && !$('#copyAsk').contains(e.target) && !$('#toast').contains(e.target)) toggleDrawer(false);
+        && !(S.qLocal && $('#qcard').contains(e.target)) && !$('#nameAsk').contains(e.target) && !$('#copyAsk').contains(e.target) && !$('#toast').contains(e.target)) toggleDrawer(false);
     });
     document.addEventListener('keydown', (e) => {
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
@@ -9142,7 +9745,16 @@
     });
     window.addEventListener('resize', () => { closeCard(); resize(); if (S.guide) { S.guide.sig = null; layoutGuide(); } }); // 转动 iPad、窗口变化：卡片收起，重新量、重新摆（引导的标签也重排）
     // 输入页码的小框、「几页有新回答」的单子开着时转动 iPad：不收起（输入框里可能已经打了字），跟着页码、记号挪到它们新的位置下面
-    window.addEventListener('resize', () => { if (!$('#pageJump').hidden) placePageJump(); if (!$('#newAnsList').hidden) placeNewAnsList(); placeSizePick(); });
+    window.addEventListener('resize', () => {
+      if (!$('#pageJump').hidden) placePageJump();
+      if (!$('#newAnsList').hidden) placeNewAnsList();
+      placeSizePick();
+      for (const box of [$('#nbMenu'), $('#folderPick')]) {
+        if (box.hidden) continue;
+        const anchor = document.querySelector(`.nb-item[data-nb="${CSS.escape(box.dataset.nb)}"] .nb-more`);
+        if (anchor) placeNotebookMenu(box, anchor);
+      }
+    });
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') { resetInput(); flushSave(); return; }
       processPending();
@@ -9176,14 +9788,14 @@
         store.set('k', ''); // 访问码不留在平板上：断开这台设备后，它就进不来了
         CODE = '';
       } catch (e) {
-        if (e.message !== '访问码不对') toast('连不上电脑上的服务：' + e.message, 8000);
+        if (e.message !== '访问码不对') toast('无法连接电脑：' + e.message, 8000);
         return;
       }
     }
     try {
       S.cfg = await (await api('/api/config')).json();
     } catch (e) {
-      if (e.message !== '访问码不对') toast('连不上电脑上的服务：' + e.message, 8000);
+      if (e.message !== '访问码不对') toast('无法连接电脑：' + e.message, 8000);
       return;
     }
     $('#actUpload').hidden = !S.cfg.pdf;
@@ -9203,7 +9815,7 @@
   // 方便自动化测试
   window.__ink = { S, check, send, sendAll, computeGroups, openPage, openNotebook, replay, processPending, loadCards, tapAiItem, inkStrokes, flowStrip, toggleFlow, setVerdict, undo, renderAI,
     openCard, closeCard, neighborOnScreen, loadNotebooks, cardItem, isDot, noteTextBox, roomObstacles, writeOnZones,
-    readLabels, setReads, openGuide, closeGuide, loadOffers, showStraight, isOpen, openBox, openRowBoxes };
+    ago, whenText, startText, formatBytes, toast, readLabels, setReads, openGuide, closeGuide, loadOffers, showStraight, isOpen, openBox, openRowBoxes };
 
   init();
 })();

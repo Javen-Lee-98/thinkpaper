@@ -50,7 +50,7 @@ async function menuOf(nb, act, wait = 500) {
   await tap(rowSel(nb) + ' .nb-more', 300);
   await tap(`#nbMenu [data-act=${act}]`, wait);
 }
-// 起名字的卡片：点名字那一格、全选删掉、打字、点「好」
+// 起名字的卡片：点名字那一格、全选、打字，再点卡片上的操作按钮
 async function typeName(name) {
   await T.waitFor(`!document.querySelector('#nameAsk').hidden`);
   await tap('#nameAskInput', 200);
@@ -58,7 +58,6 @@ async function typeName(name) {
   await T.cdp('Input.insertText', { text: name });
   await tap('#nameAskOk', 800);
 }
-const answer = (kind, val) => js(`window.__asked = []; window.${kind} = (m) => { window.__asked.push(m); return ${JSON.stringify(val)}; }; 1`);
 // 页面上的列表和电脑上记的是不是同一回事：每个文件夹的名字、里面的本子（按列表的顺序）一样
 async function sameAsFile() {
   const L = await list(), f = saved();
@@ -81,8 +80,8 @@ T.ok('还没有文件夹：草稿本在最上面，下面是自己的本子、�
 T.ok('每一本都有「⋯」（草稿本、推送本子也有）', L.filter((r) => r.nb).every((r) => r.more) && L.some((r) => r.nb.startsWith('board:') && r.more), L);
 await tap(rowSel(P1) + ' .nb-more', 300);
 const menu1 = await js(`[...document.querySelectorAll('#nbMenu button')].map((b) => b.dataset.act + ':' + b.textContent)`);
-T.ok('「⋯」点开的菜单：放进文件夹…、上移、下移（2026-11-18）、改名…、复制这本…（2026-11-18）、删除这本…',
-  JSON.stringify(menu1) === JSON.stringify(['folder:放进文件夹…', 'up:上移', 'down:下移', 'rename:改名…', 'copy:复制这本…', 'delete:删除这本…']), menu1);
+T.ok('「⋯」点开的菜单：移入文件夹…、上移、下移（2026-11-18）、改名…、复制这本…（2026-11-18）、删除这本…',
+  JSON.stringify(menu1) === JSON.stringify(['folder:移入文件夹…', 'up:上移', 'down:下移', 'rename:改名…', 'copy:复制这本…', 'delete:删除这本…']), menu1);
 await tap(rowSel(P1) + ' .nb-more', 300); // 再点一下收起
 T.ok('抽屉底部「＋ 新建本子…」旁边是「＋ 新建文件夹…」（文字按钮）', (await T.text('#actNewFolder')) === '＋ 新建文件夹…'
   && (await js(`document.querySelector('#actNewFolder').parentElement === document.querySelector('#actNewNb').parentElement`)));
@@ -93,10 +92,9 @@ print(hashlib.sha1(b"".join(str(p.relative_to(root)).encode() + p.read_bytes() f
 let before = hashNb();
 
 // 2. 「＋ 新建文件夹…」：起名字的卡片（不是浏览器自带的输入框），建好的文件夹在列表里、是空的
-await answer('prompt', null);
 await tap('#actNewFolder');
 T.ok('点「＋ 新建文件夹…」：弹出起名字的卡片，名字空着；没用浏览器自带的输入框', (await T.visible('#nameAsk')) && (await T.text('#nameAskTitle')) === '新建文件夹'
-  && (await js(`document.querySelector('#nameAskInput').value`)) === '' && (await js(`window.__asked.length`)) === 0);
+  && (await js(`document.querySelector('#nameAskInput').value`)) === '' && (await T.text('#nameAskOk')) === '新建文件夹');
 await typeName('课题');
 const F1 = fidOf('课题');
 L = await list();
@@ -108,7 +106,7 @@ await menuOf(P1, 'folder');
 let pk = await pickItems();
 const near = await js(`(() => { const p = document.querySelector('#folderPick').getBoundingClientRect(), b = document.querySelector(${JSON.stringify(rowSel(P1) + ' .nb-more')}).getBoundingClientRect();
   return { gap: Math.round(p.top - b.bottom), inScreen: p.left >= 0 && p.right <= innerWidth && p.bottom <= innerHeight, aboveDrawer: Number(getComputedStyle(document.querySelector('#folderPick')).zIndex) > Number(getComputedStyle(document.querySelector('#drawer')).zIndex) }; })()`);
-T.ok('点「放进文件夹…」：紧挨着「⋯」弹出小列表——「课题」、分隔线、「新建文件夹…」（不在文件夹里，没有「移出文件夹」）；菜单收起', (await T.visible('#folderPick'))
+T.ok('点「移入文件夹…」：紧挨着「⋯」弹出小列表——「课题」、分隔线、「新建文件夹…」（不在文件夹里，没有「移出文件夹」）；菜单收起', (await T.visible('#folderPick'))
   && !(await T.visible('#nbMenu')) && pk.map((r) => r.fid ? r.text : r.id || r.text).join('|') === `课题||fpNew` && !pk.some((r) => r.on), pk);
 T.ok('小列表紧挨着「⋯」、整个在屏幕里、在抽屉上面', near.gap >= 0 && near.gap <= 8 && near.inScreen && near.aboveDrawer, near);
 await tap('#folderPickList [data-fid]');
@@ -182,13 +180,14 @@ T.ok('改名了：抽屉里和电脑上都是新名字，里面的本子不变',
   && JSON.stringify(saved().folders.find((f) => f.id === F1).items) === JSON.stringify([P1, BOOK]), saved());
 
 // 9. 删文件夹「旧的」：先问一句（点取消不删）；删了以后「想法」回到外面，本子本身还在
-await answer('confirm', false);
 await tap(folderSel(F2) + ' [data-icon=trash]', 500);
-const asked9 = await js(`window.__asked`);
-T.ok('删文件夹前问一句，说了里面的本子回到外面、本子本身不动；点取消不删', asked9.length === 1 && asked9[0] === '删除文件夹「旧的」？\n里面的 1 本回到外面，本子本身不动。'
+const asked9 = await js("document.querySelector('#qcBody .qc-local').innerText");
+await tap('#qcNo');
+T.ok('删文件夹前问一句，说了里面的本子回到外面、本子本身不动；点取消不删', asked9 === '删除文件夹「旧的」？\n里面的 1 本回到外面，本子本身不动。'
   && Boolean(fidOf('旧的')), asked9);
-await answer('confirm', true);
-await tap(folderSel(F2) + ' [data-icon=trash]', 800);
+await tap(folderSel(F2) + ' [data-icon=trash]', 500);
+T.ok('按钮写着删除文件夹', (await T.text('#qcYes')) === '删除文件夹');
+await tap('#qcYes', 800);
 L = await list();
 T.ok('删了文件夹：「想法」回到外面，本子还在', !L.some((r) => r.f === '旧的') && L.some((r) => r.nb === P2 && !r.nested) && !fidOf('旧的')
   && (await T.apiJson('/api/notebooks')).some((n) => n.id === P2), short(L));
@@ -208,8 +207,8 @@ const no = await T.api('/api/folders/move', { method: 'POST', body: JSON.stringi
 T.ok('草稿本放不进文件夹（服务也拦）', no.status === 400, no.status);
 
 // 11. 删掉文件夹里的一本：文件夹照常显示，少了它；文件里有已经不在的本子：照常显示、不报错
-await answer('confirm', true);
-await menuOf(BOOK, 'delete', 1500);
+await menuOf(BOOK, 'delete');
+await tap('#qcYes', 1500);
 await drawer(true);
 L = await list();
 T.ok('删掉文件夹里的书：「课题二」照常显示，写着 1 本，里面只剩「随笔」', JSON.stringify(short(L).slice(0, 3)) === JSON.stringify(['草稿本', '[课题二 1 本 开]', '· 随笔']), short(L));

@@ -31,13 +31,13 @@ const gapOf = (a, b) => Math.hypot(Math.max(0, a[0] - b[2], b[0] - a[2]), Math.m
 const crosses = (s, b, m = 2) => { for (let i = 1; i < 40; i++) { const x = s[0] + ((s[2] - s[0]) * i) / 40, y = s[1] + ((s[3] - s[1]) * i) / 40; if (x > b[0] + m && x < b[2] - m && y > b[1] + m && y < b[3] - m) return true; } return false; };
 
 const ZH = { menu: '本子和页面', turn: '翻页', pair: '单页 / 连续', add: '加一页', more: '更多', grip: '按住拖动', bars: '显示工具栏', full: '只留纸',
-  pen: '黑笔', red: '红笔', eraser: '橡皮', lasso: '套索', undo: '撤销', check: '交给 Claude' };
-const EN = { menu: 'Notebooks and pages', turn: 'Turn pages', pen: 'Black pen', red: 'Red pen', eraser: 'Eraser', lasso: 'Lasso', undo: 'Undo', check: 'Hand to Claude', bars: 'Show the toolbars' };
+  pen: '黑笔', red: '红笔', eraser: '橡皮', lasso: '套索', undo: '撤销', redo: '恢复', size: '回答长短', target: '发往', check: '发给 AI' };
+const EN = { menu: 'Notebooks and pages', turn: 'Turn pages', pen: 'Black pen', red: 'Red pen', eraser: 'Eraser', lasso: 'Lasso', undo: 'Undo', redo: 'Redo', size: 'Answer length', target: 'Send to', check: 'Send to AI', bars: 'Show the toolbars' };
 // 全屏（左上角那一排、右下角那一条）和退出全屏（顶栏、左侧工具栏）时各有哪些按钮
 const FULL = [['menu', '#nbChip .chip-menu'], ['turn', '#chipPrev, #chipNext'], ['pair', '#chipPair'], ['add', '#chipAdd'], ['grip', '#toolsGrip'], ['bars', '#toolsBars'],
-  ['pen', '#tools [data-tool=pen]'], ['red', '#tools [data-tool=red]'], ['eraser', '#tools [data-tool=eraser]'], ['lasso', '#tools [data-tool=lasso]'], ['undo', '#toolsUndo'], ['check', '#check']];
-const BARS = [['pen', '#rail [data-tool=pen]'], ['red', '#rail [data-tool=red]'], ['eraser', '#rail [data-tool=eraser]'], ['lasso', '#rail [data-tool=lasso]'], ['undo', '#undo'], ['full', '#fsBtn'],
-  ['menu', '#drawerBtn'], ['turn', '#prev, #next'], ['pair', '#barPair'], ['add', '#barAdd'], ['check', '#barCheck'], ['more', '#menuBtn']];
+  ['pen', '#tools [data-tool=pen]'], ['red', '#tools [data-tool=red]'], ['eraser', '#tools [data-tool=eraser]'], ['lasso', '#tools [data-tool=lasso]'], ['undo', '#toolsUndo'], ['redo', '#toolsRedo'], ['size', '#sizeBtn'], ['target', '#targetBtn'], ['check', '#check']];
+const BARS = [['pen', '#rail [data-tool=pen]'], ['red', '#rail [data-tool=red]'], ['eraser', '#rail [data-tool=eraser]'], ['lasso', '#rail [data-tool=lasso]'], ['undo', '#undo'], ['redo', '#redo'], ['full', '#fsBtn'],
+  ['menu', '#drawerBtn'], ['turn', '#prev, #next'], ['pair', '#barPair'], ['add', '#barAdd'], ['size', '#barSize'], ['target', '#barTarget'], ['check', '#barCheck'], ['more', '#menuBtn']];
 const PANELS = { full: ['#chipRow', '#tools'], bars: ['#bar', '#rail'] };
 
 // 量一遍：must 是一定要有标签的按钮；words 是标签上该写的字
@@ -55,7 +55,8 @@ async function checkLayout(label, list, panels, must, words) {
     if (!ln) { bad.push(`${b.key} 没有连线`); continue; }
     if (!inside([ln.s[0], ln.s[1]], b.r)) bad.push(`${b.key} 的连线不从按钮出发 ${JSON.stringify([ln.s, b.r])}`);
     if (!inside([ln.s[2], ln.s[3]], t.b)) bad.push(`${b.key} 的连线没连到标签 ${JSON.stringify([ln.s, t.b])}`);
-    if (gapOf(t.b, b.r) > 180) bad.push(`${b.key} 的标签离按钮 ${Math.round(gapOf(t.b, b.r))}px`);
+    // 标签一级一级往上排（每级约 32）：2026-11-19 工具条多标了「恢复」「回答长短」两项，英文界面最高的一级到 207，限度从 180 放到 220
+    if (gapOf(t.b, b.r) > 220) bad.push(`${b.key} 的标签离按钮 ${Math.round(gapOf(t.b, b.r))}px`);
   }
   for (const t of L.tags) {
     if (t.b[0] < 0 || t.b[1] < 0 || t.b[2] > L.vw || t.b[3] > L.vh) bad.push(`${t.key} 的标签出了屏幕`);
@@ -83,7 +84,7 @@ T.ok('第一次打开：新手引导出来了', (await T.waitFor(`!document.quer
 T.ok('还没点过「知道了」：这台设备上没记「看过了」', (await seen()) === null, await seen());
 const card = await js(`document.querySelector('#guideCard').innerText`);
 T.ok('中间的说明：黑笔、红笔、AI、蓝字和圈号都讲了', ['黑笔', '红笔', 'AI', '蓝字', '圈号', '知道了'].every((w) => card.includes(w)), card);
-await checkLayout('全屏：每个按钮旁一个标签，字对、线连着、离得近、不叠、不压按钮', FULL, PANELS.full, ['menu', 'turn', 'pen', 'red', 'eraser', 'lasso', 'undo', 'check', 'bars'], ZH);
+await checkLayout('全屏：每个按钮旁一个标签，字对、线连着、离得近、不叠、不压按钮', FULL, PANELS.full, ['menu', 'turn', 'pen', 'red', 'eraser', 'lasso', 'undo', 'redo', 'size', 'check', 'bars'], ZH);
 await T.shot('guide-full-zh.png');
 
 // 2. 点「知道了」：消失，记下看过了；刷新后不再出来
@@ -94,7 +95,7 @@ T.ok('刷新后不再出来', !(await shown()), await shown());
 
 // 3. 从抽屉最下面再看一遍；用手指点纸不算；用笔落第一笔：引导消失，那一笔照常写上
 await reopenFromDrawer();
-T.ok('抽屉最下面「再看一遍新手引导」：引导出来，抽屉收起', (await shown()) && !(await T.visible('#drawer')), [await shown(), await T.visible('#drawer')]);
+T.ok('抽屉最下面「新手引导」：引导出来，抽屉收起', (await shown()) && !(await T.visible('#drawer')), [await shown(), await T.visible('#drawer')]);
 const fp = await T.screenOf(500, 700);
 await T.fingerTapAt(fp[0], fp[1]);
 T.ok('手指搭在纸上（没开「手指也能书写」）：引导还在', await shown(), await shown());
@@ -123,7 +124,9 @@ const penTag = Lm.tags.find((t) => t.key === 'pen');
 T.ok('黑笔的标签就在挪过去的那一条旁边', Boolean(penTag) && gapOf(penTag.b, moved) < 120, [penTag, moved]);
 await T.shot('guide-full-moved.png');
 // 开着时那一条又挪了（这里直接改位置，拖把手会先收起引导）：0.4 秒内标签跟过去
-await js(`(() => { const b = document.querySelector('#tools'); b.style.left = '400px'; b.style.top = '700px'; })()`);
+// 2026-11-19：那一条上多了「发往谁」的钮、变宽了，原来摆的 left 400 会让它伸出屏幕右边（手拖是拖不出去的），「AI」的标签被挤回来、
+// 离按钮超过限度。改摆到 left 100，整条都在屏幕里；限度没动
+await js(`(() => { const b = document.querySelector('#tools'); b.style.left = '100px'; b.style.top = '700px'; })()`);
 const moved2 = await rectOf('#tools');
 await checkLayout('开着时那一条挪了：标签跟着重排', FULL, PANELS.full, ['pen', 'red', 'check'], ZH);
 const penTag2 = (await layout()).tags.find((t) => t.key === 'pen');
@@ -137,10 +140,10 @@ await T.reload();
 await T.tap('#toolsBars', 800);
 T.ok('退出全屏了', !(await js(`window.__ink.S.collapsed`)), await js(`window.__ink.S.collapsed`));
 await T.tap('#menuBtn');
-T.ok('「⋯」菜单里有「再看一遍新手引导」', (await T.visible('#actGuide')) && (await T.text('#actGuide')) === '再看一遍新手引导', await T.text('#actGuide'));
+T.ok('「⋯」菜单里有「新手引导」', (await T.visible('#actGuide')) && (await T.text('#actGuide')) === '新手引导', await T.text('#actGuide'));
 await T.tap('#actGuide', 600);
 T.ok('点了：引导出来，菜单收起', (await shown()) && !(await T.visible('#menu')), [await shown(), await T.visible('#menu')]);
-await checkLayout('退出全屏：顶栏和左侧工具栏的按钮旁各一个标签，不叠、不压按钮', BARS, PANELS.bars, ['menu', 'turn', 'pen', 'red', 'eraser', 'lasso', 'undo', 'check', 'full', 'more'], ZH);
+await checkLayout('退出全屏：顶栏和左侧工具栏的按钮旁各一个标签，不叠、不压按钮', BARS, PANELS.bars, ['menu', 'turn', 'pen', 'red', 'eraser', 'lasso', 'undo', 'redo', 'size', 'check', 'full', 'more'], ZH);
 await T.shot('guide-bars-zh.png');
 // 点顶栏的下一页：翻过去了，引导消失
 const idx0 = await js(`window.__ink.S.idx`);

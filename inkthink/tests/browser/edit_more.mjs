@@ -77,13 +77,13 @@ await openDrawer();
 const dr = await js(`(() => { const b = document.querySelector('#actUndoEdit'), row = b && b.closest('.nb-item'), name = row && row.querySelector('.nb-name'), d = document.querySelector('#drawer');
   if (!b) return null; const r = b.getBoundingClientRect(), n = name.getBoundingClientRect(), dd = d.getBoundingClientRect();
   return { text: b.textContent, cur: row.classList.contains('cur'), below: r.top >= n.bottom - 1, inside: r.left >= dd.left && r.right <= dd.right, w: r.width }; })()`);
-T.ok('抽屉里当前这本那一行：名字下面一行「撤回上次修改」，在抽屉里看得全', Boolean(dr) && dr.text === '撤回上次修改' && dr.cur && dr.below && dr.inside, dr);
+T.ok('抽屉里当前这本那一行：名字下面一行「撤回上次修改」，在侧边栏里能看全', Boolean(dr) && dr.text === '撤回上次修改' && dr.cur && dr.below && dr.inside, dr);
 await shot('edit-drawer-undo.png');
 await T.tap('#actUndoEdit', 800);
 const cB = await confirmCard();
 T.ok('点了：抽屉收起，顶上问一句', cB.up && !(await T.visible('#drawer')) && cB.lines[0] === '撤回对《会议纪要.md》的上一次修改？电脑上的文件会回到修改之前。', cB);
 await T.tap('#qcYes');
-await waitToast(/已撤回|没撤回/);
+await waitToast(/已撤回|无法撤回/);
 T.ok('从抽屉撤回了：文件回到改之前', bytes() === minutes(0), bytes());
 
 // C. 连改 7 次：留 5 版；提示条上撤回 5 次，一版版回去；第 6 次没有按钮
@@ -97,7 +97,7 @@ for (let n = 0; n < 5; n++) {
   seen.push(await undoBtn());
   await T.tap('#verUndo', 700);
   await T.tap('#qcYes');
-  await waitToast(/已撤回|没撤回/);
+  await waitToast(/已撤回|无法撤回/);
   T.ok(`第 ${n + 1} 次撤回：文件回到第 ${6 - n} 次改完的样子`, bytes() === minutes(10 + 6 - n), bytes());
 }
 T.ok('按钮先是「撤回这次修改」，之后是「再往回撤一次」', JSON.stringify(seen) === JSON.stringify(['撤回这次修改', '再往回撤一次', '再往回撤一次', '再往回撤一次', '再往回撤一次']), seen);
@@ -121,16 +121,16 @@ await openDrawer();
 await T.tap('#actUndoEdit', 800);
 const cD = await confirmCard();
 T.ok('确认那一句：写明那之后又改过、会连后来的改动一起回退、现在这份另留一份', cD.up && cD.lines.length === 2 && cD.lines[0] === '撤回对《会议纪要.md》的上一次修改？电脑上的文件会回到修改之前。'
-  && cD.lines[1] === '这个文件在那次修改之后又改过，撤回会连后来的改动一起回退；现在这份会另留一份，要用可以让 Claude 找回。', cD);
+  && cD.lines[1] === '这个文件在那次修改之后又改过，撤回会连后来的改动一起回退；会先备份当前版本，要用可以让 AI 找回。', cD);
 await shot('edit-undo-confirm-changed.png');
 await drain();
 await T.tap('#qcYes');
-const tD = await waitToast(/已撤回|没撤回/);
-T.ok('撤回了，提示里说后来改的那份另留了', /已撤回：《会议纪要\.md》回到了修改之前；后来又改过的那份另留了一份/.test(tD), tD);
+const tD = await waitToast(/已撤回|无法撤回/);
+T.ok('撤回了，提示里说后来改的版本已备份', /已撤回：《会议纪要\.md》回到了修改之前；后来改过的版本已备份/.test(tD), tD);
 const kD = kept(MD);
-T.ok('文件回到那次修改之前；后来改的那份另留在留底文件夹里', bytes() === minutes(12) && kD.a.length === 1 && readFileSync(kD.a[0].copy, 'utf8') === mine && kD.a[0].note === '撤回前', [bytes(), kD.a]);
+T.ok('文件回到那次修改之前；后来改的版本保存在备份文件夹里', bytes() === minutes(12) && kD.a.length === 1 && readFileSync(kD.a[0].copy, 'utf8') === mine && kD.a[0].note === '撤回前', [bytes(), kD.a]);
 const toldD = await T.waitSub(sid);
-T.ok('对话收到【草稿纸·撤回】，写着另留在哪', Boolean(toldD) && toldD.text.includes('另留在 ') && toldD.text.includes(basename(kD.a[0].copy)), toldD && toldD.text);
+T.ok('对话收到【草稿纸·撤回】，写着备份存在哪', Boolean(toldD) && toldD.text.includes('已备份到 ') && toldD.text.includes(basename(kD.a[0].copy)), toldD && toldD.text);
 
 // E. 推送页：指着我手写的字的建议画成页边批注（没有 ✓ ×），指着印刷内容的照旧在文档上
 const TXT = join(SRC, '采购单.txt');
@@ -161,8 +161,8 @@ await cardUp(askF.ask);
 const cardF = await js(`({ head: document.querySelector('#qcHead').textContent, q: document.querySelector('#qcBody .qc-q').textContent,
   opts: [...document.querySelectorAll('#qcBody .qc-opts button')].map((b) => b.textContent),
   left: [...document.querySelectorAll('#qcFoot .qc-left button')].filter((b) => !b.hidden).map((b) => b.textContent), later: document.querySelector('#qcLater').textContent })`);
-T.ok('英文：服务问的那句和两个选项跟着翻译，「忽略」「稍后」是英文', cardF.head === 'idea asks you' && cardF.q === 'Edit “会议纪要.md”: overwrite the original file, or save a copy?'
-  && JSON.stringify(cardF.opts) === '["Overwrite","Save as a copy"]' && JSON.stringify(cardF.left) === '["Ignore"]' && cardF.later === 'Later', cardF);
+T.ok('英文：服务问的那句和两个选项跟着翻译，「忽略」「稍后」是英文', cardF.head === 'Question from idea' && cardF.q === 'Edit “会议纪要.md”: overwrite the original file, or save a copy?'
+  && JSON.stringify(cardF.opts) === '["Overwrite","Save a copy"]' && JSON.stringify(cardF.left) === '["Ignore"]' && cardF.later === 'Later', cardF);
 await shot('edit-ask-card-en.png');
 const waitF = T.post('/bridge/edit-wait', { id: askF.ask, wait: 20 });
 await tapOption('Overwrite');
@@ -171,7 +171,7 @@ T.ok('英文界面点「Overwrite」：交上去的是「覆盖」', goF.mode ==
 writeFileSync(MD, minutes(40), 'utf8');
 await T.post('/bridge/import', { sid, path: MD });
 T.ok('英文：提示条上是「Revert this edit」', await T.waitFor(`!document.querySelector('#verUndo').hidden && document.querySelector('#verUndo').textContent === 'Revert this edit'`, 20000), await undoBtn());
-T.ok('英文：提示条那一句和「对比旧版」也是英文', (await T.text('#verText')) === 'This page changed in the update: see the orange boxes' && (await T.text('#verAct')) === 'Compare with the old version',
+T.ok('英文：提示条那一句和「对比旧版」也是英文', (await T.text('#verText')) === 'This page changed in the update: see the orange boxes' && (await T.text('#verAct')) === 'Compare old',
   [await T.text('#verText'), await T.text('#verAct')]);
 await T.sleep(400);
 const enChip = await rect('#verchip'), enRow = await rect('#chipRow'), enBtns = await js(`[...document.querySelectorAll('#verchip button')].filter((b) => !b.hidden).map((b) => b.getBoundingClientRect().height)`);
@@ -182,13 +182,13 @@ T.ok('英文：抽屉里是「Revert the last edit」', (await T.text('#actUndoE
 await T.fingerTapAt(700, 900);
 await T.tap('#verUndo', 800);
 const cF = await confirmCard();
-T.ok('英文：确认的头一行、那一句、两个按钮', cF.up && cF.head === 'Revert an edit' && cF.lines[0] === 'Revert the last edit to “会议纪要.md”? The file on the computer goes back to how it was before the edit.'
+T.ok('英文：确认的头一行、那一句、两个按钮', cF.up && cF.head === 'Revert edit' && cF.lines[0] === 'Revert the last edit to “会议纪要.md”? The file on your computer will be restored to its previous version.'
   && JSON.stringify(cF.btns) === '["Cancel","Revert"]', cF);
 await shot('edit-undo-confirm-en.png');
 await T.tap('#qcYes');
-const tF = await waitToast(/Reverted|Not reverted|Could not/);
+const tF = await waitToast(/Reverted|Couldn’t revert/);
 T.ok('英文：撤回后的提示', /^Reverted: “会议纪要\.md” is back to how it was before the edit/.test(tF), tF);
-T.ok('英文：纸上「已撤回」那几个字也有对照', await js(`window.InkLang.t('已撤回') === 'Reverted' && window.InkLang.t('已改') === 'Done'`));
+T.ok('英文：纸上「已撤回」那几个字也有对照', await js(`window.InkLang.t('已撤回') === 'Reverted' && window.InkLang.t('已修改') === 'Applied'`));
 await T.go('');
 
 // G. 平板不在线：ink_edit 不带 mode 马上得到「在对话里问」，不排卡片

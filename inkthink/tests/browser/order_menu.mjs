@@ -47,7 +47,7 @@ T.ok('准备：课题（想法、草图）、随笔、读书笔记', same(await 
 // 1. 「随笔」的菜单：放进文件夹…、上移、下移、改名…、删除这本…；它上面是文件夹、下面是读书笔记，两项都能点
 await openMenu(P1);
 let m = await menu();
-T.ok('「⋯」菜单：放进文件夹…后面是上移、下移，都能点', m.open && same(m.items, ['folder', 'up', 'down', 'rename', 'copy', 'delete']), m);
+T.ok('「⋯」菜单：移入文件夹…后面是上移、下移，都能点', m.open && same(m.items, ['folder', 'up', 'down', 'rename', 'copy', 'delete']), m);
 T.ok('两项的字是「上移」「下移」', same(await js(`[...document.querySelectorAll('#nbMenu [data-act=up], #nbMenu [data-act=down]')].map((b) => b.textContent)`), ['上移', '下移']));
 await T.shot('3-menu-up-down.png');
 // 最后一本的「下移」灰掉

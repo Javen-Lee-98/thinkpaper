@@ -51,7 +51,7 @@ async function typeTitle(text) {
 await drawer(true);
 const acts = await js(`[...document.querySelectorAll(${JSON.stringify(folderSel(F1) + ' .nb-acts button')})].map((b) => b.dataset.icon + ':' + b.getAttribute('aria-label') + ':' + Boolean(b.querySelector('svg path')))`);
 T.ok('「课题」那一行右边：「＋」（在这个文件夹里新建本子）、改名、删除', same(acts, ['plus:在这个文件夹里新建本子:true', 'edit:改这个文件夹的名字:true',
-  'trash:删除这个文件夹（里面的本子回到外面，本子本身不动）:true']), acts);
+  'trash:删除文件夹:true']), acts);
 T.ok('每个文件夹都有一个「＋」', (await T.count('#nbList .nf-add')) === 2 && (await T.count(plusOf(F2))) === 1);
 const pr = await reach(plusOf(F1));
 T.ok('「＋」看上去 32 高，点得到的范围 ≥ 44 高、≥ 44 宽', Boolean(pr) && Math.abs(pr.h - 32) < 0.6 && pr.hitH >= 43.5 && pr.hitW >= 43.5, pr);
@@ -82,14 +82,14 @@ T.ok('点「＋」：抽屉收起，弹出「新建本子」的卡片，名字�
   && (await T.visible('#newNbTitle')) && (await T.visible('#newNbPaper')));
 T.ok('卡片上多一行：建好放进文件夹「课题」', (await T.visible('#newNbIn')) && (await T.text('#newNbIn')) === '建好放进文件夹「课题」', await T.text('#newNbIn'));
 await T.shot('4-folder-new-card.png');
-// 4. 写名字、选横版，点「建立」：打开新的这本；电脑上它在「课题」里；抽屉里「课题」展开了，看得到它
+// 4. 写名字、选横版，点「新建」：打开新的这本；电脑上它在「课题」里；抽屉里「课题」展开了，看得到它
 await typeTitle('课题笔记');
 await js(`(() => { const s = document.querySelector('#newNbPaper'); s.value = 'landscape'; s.dispatchEvent(new Event('change')); return 1; })()`);
 await tap('#newNbOk', 300);
 const opened = await T.waitFor(`window.__ink.S.nb && window.__ink.S.nb.title === '课题笔记' && window.__ink.S.page`);
 const said = await toastNow();
 const nbs = await T.apiJson('/api/notebooks'), fresh = nbs.find((n) => n.title === '课题笔记');
-T.ok('点「建立」：建好了、打开了新的这本，屏幕上方说「已在「课题」里建立「课题笔记」」', opened && Boolean(fresh) && nbs.length === before + 1 && said === '已在「课题」里建立「课题笔记」', [opened, said]);
+T.ok('点「新建」：建好了、打开了新的这本，屏幕上方说「已在「课题」里新建「课题笔记」」', opened && Boolean(fresh) && nbs.length === before + 1 && said === '已在「课题」里新建「课题笔记」', [opened, said]);
 T.ok('电脑上：它在「课题」里（文件里记着），不在最外层', Boolean(fresh) && saved().folders.find((f) => f.id === F1).items.includes(fresh.id)
   && !((await T.apiJson('/api/folders')).top || []).includes(fresh.id), saved());
 T.ok('纸张方向照选的（横版）', fresh && (await T.apiJson('/api/notebook?nb=' + encodeURIComponent(fresh.id))).paper === 'landscape');
@@ -108,7 +108,7 @@ await typeTitle('外面的');
 await tap('#newNbOk', 300);
 await T.waitFor(`window.__ink.S.nb && window.__ink.S.nb.title === '外面的'`);
 const outside = (await T.apiJson('/api/notebooks')).find((n) => n.title === '外面的');
-T.ok('建的照旧在文件夹外面，提示照旧「已建立「外面的」」', Boolean(outside) && !saved().folders.some((f) => f.items.includes(outside.id)) && (await toastNow()) === '已建立「外面的」', saved());
+T.ok('建的照旧在文件夹外面，提示照旧「已新建「外面的」」', Boolean(outside) && !saved().folders.some((f) => f.items.includes(outside.id)) && (await toastNow()) === '已新建「外面的」', saved());
 
 // 6. 卡片开着时那个文件夹在别处删了：照样建，放在外面，提示说一句
 await drawer(true);
@@ -118,8 +118,8 @@ await typeTitle('没地方放');
 await tap('#newNbOk', 300);
 await T.waitFor(`window.__ink.S.nb && window.__ink.S.nb.title === '没地方放'`);
 const lost = (await T.apiJson('/api/notebooks')).find((n) => n.title === '没地方放');
-T.ok('那个文件夹已经不在了：照样建好，放在外面，提示「已建立「没地方放」（那个文件夹已经不在了，放在了外面）」', Boolean(lost) && !saved().folders.some((f) => f.items.includes(lost.id))
-  && (await toastNow()) === '已建立「没地方放」（那个文件夹已经不在了，放在了外面）', await toastNow());
+T.ok('那个文件夹已经不在了：照样建好，放在外面，提示「已新建「没地方放」（那个文件夹已经不在了，放在了外面）」', Boolean(lost) && !saved().folders.some((f) => f.items.includes(lost.id))
+  && (await toastNow()) === '已新建「没地方放」（那个文件夹已经不在了，放在了外面）', await toastNow());
 T.ok('页面没有报错', !T.errors.length, T.errors);
 
 // 7. 英文界面：「＋」的说明、卡片上那一行、提示、「⋯」里的上移下移都是英文（你起的名字不翻译）
@@ -138,12 +138,12 @@ await tap('#newNbCancel', 400);
 await drawer(true);
 await tap(`#nbList .nb-item[data-nb=${JSON.stringify(P1)}] .nb-more`, 400);
 const menuEn = await js(`[...document.querySelectorAll('#nbMenu button')].map((b) => b.textContent)`);
-T.ok('英文：「⋯」里是 Move up、Move down', same(menuEn, ['Move to a folder…', 'Move up', 'Move down', 'Rename…', 'Copy this notebook…', 'Delete this notebook…']), menuEn);
+T.ok('英文：「⋯」里是 Move up、Move down', same(menuEn, ['Move to folder…', 'Move up', 'Move down', 'Rename…', 'Copy notebook…', 'Delete notebook…']), menuEn);
 await T.shot('7-en-menu.png');
-const en = await js(`['已调整顺序', '已挪回原处', '已在「课题」里建立「笔记」', '已建立「笔记」（那个文件夹已经不在了，放在了外面）', '草稿本不能挪', '文件夹里不能再放文件夹',
-  '没放成：草稿本不能挪'].map((s) => window.InkLang.t(s))`);
+const en = await js(`['已调整顺序', '已移回原处', '已在「课题」里新建「笔记」', '已新建「笔记」（那个文件夹已经不在了，放在了外面）', '草稿本无法移动', '文件夹里不能再放文件夹',
+  '无法移动：草稿本无法移动'].map((s) => window.InkLang.t(s))`);
 T.ok('英文：拖动、新建的提示和服务拒绝时说的', same(en, ['Order changed', 'Moved back', 'Created “笔记” in “课题”', 'Created “笔记” (that folder is gone, so it is not in any folder)',
-  'The scratchpad cannot be moved', 'A folder cannot go inside another folder', 'Could not move: The scratchpad cannot be moved']), en);
+  'Can’t move Scratchpad', 'A folder cannot go inside another folder', 'Couldn’t move: Can’t move Scratchpad']), en);
 
 T.ok('页面没有报错（英文）', !T.errors.length, T.errors);
 await T.finish();

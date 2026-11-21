@@ -51,7 +51,6 @@ const write = async () => { await T.tool('red'); await T.pen(T.line(120, y, 200)
 const row = () => T.text('#actTarget');
 const nextPage = async () => { await T.tap((await T.visible('#chipNext')) ? '#chipNext' : '#next', 1200); };
 const pickUp = () => T.waitFor(`!document.querySelector('#targetPick').hidden`, 5000);
-const answer = (kind, val) => js(`window.__asked = []; window.${kind} = (m) => { window.__asked.push(m); return ${JSON.stringify(val)}; }; 1`);
 const boards = () => (existsSync(join(NBS, 'boards.json')) ? JSON.parse(readFileSync(join(NBS, 'boards.json'), 'utf8')) : []);
 const show = (sid, path, title) => T.post('/bridge/show', { sid, path, title });
 
@@ -111,12 +110,12 @@ await T.post('/bridge/bye', { sid: 'A1' });
 const left = await T.waitFor(`!window.__ink.S.sessions.some((s) => s.sid === 'A1')`);
 await T.openNotebook(NBP, 0);
 const rowGone = await row();
-T.ok('A1 关了：第 1 页那一行写「这一页发往：「paper」（不在了）」', left && rowGone === '这一页发往：「paper」（不在了） ▾', rowGone);
+T.ok('A1 关了：第 1 页那一行写「这一页发往：「paper」（已断开）」', left && rowGone === '这一页发往：「paper」（已断开） ▾', rowGone);
 await write();
 await T.tap('#check');
 T.ok('点「AI」：先弹单子，不发', await pickUp());
 const head5 = await T.text('#targetPickHead');
-T.ok('单子顶上说的是推这一页的那个对话', head5 === '推这一页的「paper」对话现在不在了。它推的页改发往：', head5);
+T.ok('单子顶上说的是推这一页的那个对话', head5 === '推送此页的对话「paper」已断开，它推送的页改发往：', head5);
 await sleep(800);
 T.ok('没选之前谁都没收到', (await sentToNow()) === '', null);
 await T.tap('#targetPickList button[data-sid=B]', 600);
@@ -139,9 +138,12 @@ T.ok('电脑上：谁推的照旧记着，A1 推的两页另记了改发到 B', 
 
 // ================= 6. 改名（改名后同一个文件夹再推还进这一本）、拖进文件夹
 await drawer(true);
-await answer('prompt', '论文的图');
 await T.tap(`#nbList .nb-item[data-nb=${JSON.stringify(NBP)}] .nb-more`, 400);
-await T.tap('#nbMenu [data-act=rename]', 1200);
+await T.tap('#nbMenu [data-act=rename]');
+await T.tap('#nameAskInput');
+await js("document.querySelector('#nameAskInput').select()");
+await T.cdp('Input.insertText', { text: '论文的图' });
+await T.tap('#nameAskOk', 1200);
 await drawer(true);
 L = await rows();
 T.ok('「⋯」→「改名…」：推送本子改了名', L.some((r) => r.nb === NBP && r.name === '论文的图'), L);
@@ -164,9 +166,9 @@ T.ok('推送本子按住约半秒能抓起，拖到「课题」上松手：放�
   && L.some((r) => r.nb === NBP && r.nested), [lifted, folders6, L]);
 
 // ================= 7. 删掉「推送 · idea」：挪开留着；idea 的对话再推，新开一本
-await answer('confirm', true);
 await T.tap(`#nbList .nb-item[data-nb=${JSON.stringify(NBI)}] .nb-more`, 400);
-await T.tap('#nbMenu [data-act=delete]', 1500);
+await T.tap('#nbMenu [data-act=delete]');
+await T.tap('#qcYes', 1500);
 await drawer(true);
 L = await rows();
 const aside = readdirSync(NBS).filter((n) => n.startsWith('_deleted-') && n.endsWith(NBI.replace(':', '-')));
@@ -195,9 +197,9 @@ await T.tap('#check');
 const got9 = await sentTo();
 T.ok('在旧的推送页上点「AI」：照旧按整本的发往交给 B', got9 === 'B', [got9, await toastNow(), await js('window.__ink.S.page.strokes.length')]);
 await drawer(true);
-await answer('confirm', true);
 await T.tap('#nbList .nb-item[data-nb="board"] .nb-more', 400);
-await T.tap('#nbMenu [data-act=delete]', 1500);
+await T.tap('#nbMenu [data-act=delete]');
+await T.tap('#qcYes', 1500);
 await drawer(true);
 L = await rows();
 T.ok('以前那本也能删：从列表里拿掉了，目录挪开留着', !L.some((r) => r.nb === 'board') && !existsSync(OLD) && readdirSync(NBS).some((n) => n.startsWith('_deleted-') && n.endsWith('-board')), L);
@@ -208,12 +210,12 @@ await T.go('&lang=en');
 await T.openNotebook(NBP, 1);
 await drawer(true);
 const en = { row: await row(), names: (await rows()).map((r) => r.name || r.f) };
-T.ok('英文界面：那一行写「This page sends to: …」；没改过名的推送本子叫「Pushed · idea」', en.row === 'This page sends to: paper ▾'
+T.ok('英文界面：那一行写「Send this page to: …」；没改过名的推送本子叫「Pushed · idea」', en.row === 'Send this page to: paper ▾'
   && en.names.includes('Pushed · idea') && en.names.includes('论文的图'), en);
 await drawer(false);
 await show('A2', IMG[6], 'fig 7');
 const tEn = await toastFor('fig 7');
-T.ok('英文界面：推页面的提示是英文', tEn === 'A session in “paper” pushed a page: fig 7', tEn);
+T.ok('英文界面：推页面的提示是英文', tEn === 'A conversation in “paper” pushed a page: fig 7', tEn);
 
 T.ok('页面没有报错', !T.errors.length, T.errors);
 await T.finish();

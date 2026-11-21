@@ -1,5 +1,5 @@
-// 「AI」按钮上的进度（《产品定义》第 2 节：AI → 已交 → Claude 在看 → 在改文件，回完变回「AI」；2026-11-14 以前叫「检查」）和只在本地的本子：
-// 点了交上去变「已交」；插件报排队、进了对话、读了图、改文件、写回、结束，按钮上的字依次跟着变，只往前走不往回退，结束变回「AI」；
+// 「AI」按钮上的进度（《产品定义》第 2 节：AI → 已发送 → Claude 在看 → 处理中，回完变回「AI」）和只在本地的本子：
+// 点了交上去变「已发送」；插件报排队、进了对话、读了图、改文件、写回、结束，按钮上的字依次跟着变，只往前走不往回退，结束变回「AI」；
 // 进度只写在按钮上：纸上不再出现「已发给……」那一块；
 // 进行中再点照样能交，按钮显示新的那一轮、旧的那一轮的进展不再写上来；交不出去（没有连着的对话、网断了）立刻是「AI」；
 // 一直没有下一步，到时间变回「AI」（等待时间在测试里调短），之后再来下一步接着显示；换本子、换页、退出全屏 / 全屏、
@@ -39,8 +39,8 @@ const toastText = () => js(`document.querySelector('#toast').hidden ? '' : docum
 let y = 140;
 const write = async () => { await T.pen(T.line(120, y, 260)); y = y > 1200 ? 160 : y + 70; };
 const minWOf = (sel) => js(`parseFloat(document.querySelector(${JSON.stringify(sel)}).style.minWidth) || 0`); // 页面给按钮算好的最小宽度
-// 写一笔、点「AI」，等它变成「已交」（交上去了），返回这一轮的编号
-const checkNow = async (want = '已交') => { await write(); await T.tap('#check'); const ok = await waitText(want); return ok ? roundId() : null; };
+// 写一笔、点「AI」，等它变成「已发送」（交上去了），返回这一轮的编号
+const checkNow = async (want = '已发送') => { await write(); await T.tap('#check'); const ok = await waitText(want); return ok ? roundId() : null; };
 // 纸上有没有发出去后的那块提示（2026-11-14 删了：进度只写在按钮上）：#aiRoot 里的临时块、写着「已发给」「排队中」的字
 const paperNote = () => js(`(() => { const r = document.querySelector('#aiRoot'); return { temp: r.querySelectorAll('.ai-temp').length,
   said: /已发给|排队中|已送达|已写回/.test(r.textContent), waiting: 'waiting' in window.__ink.S }; })()`);
@@ -78,16 +78,16 @@ const IDLE = L;
 await note();
 await shotTools('1-idle.png');
 
-// ================= 2. 点「AI」：交上去变「已交」，浅蓝底蓝框；插件报的几步依次写上来，结束变回「AI」
+// ================= 2. 点「AI」：交上去变「已发送」，浅蓝底蓝框；插件报的几步依次写上来，结束变回「AI」
 const n0 = subs();
 const id1 = await checkNow();
 L = await look();
-T.ok('点了「AI」、服务收下：按钮变「已交」，进行中的样子', Boolean(id1) && L.text === '已交' && L.stage === 'sent' && L.busy && subs() === n0 + 1, [id1, L]);
+T.ok('点了「AI」、服务收下：按钮变「已发送」，进行中的样子', Boolean(id1) && L.text === '已发送' && L.stage === 'sent' && L.busy && subs() === n0 + 1, [id1, L]);
 T.ok('进行中的样子：浅蓝底深蓝字、蓝框，和平时的蓝底分得出，字看得清', L.bg !== IDLE.bg && L.border === 'rgb(47, 95, 174)' && contrast(L.bg, L.fg) >= 4.5
   && contrast(L.bg, 'rgb(255, 253, 248)') < 1.5, [L.bg, L.fg, L.border, contrast(L.bg, L.fg)]);
 let P = await paperNote();
 T.ok('交上去以后纸上不出现「已发给……」那一块（进度只写在按钮上）', noPaperNote(P), P);
-T.ok('屏幕上方照旧有一句「已交给「idea」」', await T.waitFor(`document.querySelector('#toast').textContent === '已交给「idea」'`, 2000), await T.text('#toast'));
+T.ok('屏幕上方照旧有一句「已发给「idea」」', await T.waitFor(`document.querySelector('#toast').textContent === '已发给「idea」。回答通常要一两分钟，这期间可以接着写'`, 2000), await T.text('#toast'));
 await note();
 await shotTools('2-sent.png');
 
@@ -101,7 +101,7 @@ await note();
 await shotTools('3-queued.png');
 
 const dl = await deliver(id1);
-T.ok('进了对话（插件确认收到）：按钮回到「已交」', dl.ok === true && (await waitText('已交')), [dl, await text()]);
+T.ok('进了对话（插件确认收到）：按钮回到「已发送」', dl.ok === true && (await waitText('已发送')), [dl, await text()]);
 await note();
 
 await report(id1, 'reading');
@@ -110,14 +110,14 @@ await note();
 await shotTools('4-reading.png');
 
 await report(id1, 'working');
-T.ok('Claude 在改文件：按钮写「在改文件」', await waitText('在改文件'), await text());
+T.ok('Claude 处理中：按钮写「处理中」', await waitText('处理中'), await text());
 await note();
 await shotTools('5-working.png');
 
 const rp = await replyNote(id1);
 T.ok('Claude 写回一条批注：落到纸上', rp.ok === true && (await T.waitFor(`window.__ink.S.page.ai.some((a) => a.text === '短批注')`)), rp);
 await sleep(600);
-T.ok('写回之后这一轮还没完：按钮还是「在改文件」（不退回「Claude 在看」，也不提前变回「AI」）', (await text()) === '在改文件', await text());
+T.ok('写回之后这一轮还没完：按钮还是「处理中」（不退回「Claude 在看」，也不提前变回「AI」）', (await text()) === '处理中', await text());
 P = await paperNote();
 T.ok('写回、改文件的时候纸上也没有进展的字（只有写回的那条批注）', noPaperNote(P), P);
 
@@ -127,7 +127,7 @@ L = await look();
 T.ok('变回平时的样子（蓝底白字）', !L.busy && L.stage === 'idle' && L.bg === IDLE.bg && L.fg === IDLE.fg, L);
 await note();
 const wSpread = Math.max(...widths) - Math.min(...widths);
-T.ok('AI / 已交 / 排队中 / Claude 在看 / 在改文件：按钮宽度一样（差不超过 1 像素）', wSpread <= 1, widths);
+T.ok('AI / 已发送 / 排队中 / Claude 在看 / 处理中：按钮宽度一样（差不超过 1 像素）', wSpread <= 1, widths);
 T.ok('右下角那一条在各阶段都没挪、没变宽', new Set(boxes).size === 1, boxes);
 
 // ================= 3. 只往前走：先写回（没报读图）也至少是「Claude 在看」；之后再报读图不变
@@ -135,10 +135,10 @@ const id2 = await checkNow();
 await replyNote(id2);
 T.ok('没报「读了图」就写回了：按钮写「Claude 在看」（写回了就是看过了）', await waitText('Claude 在看'), await text());
 await report(id2, 'working');
-T.ok('之后改文件：「在改文件」', await waitText('在改文件'), await text());
+T.ok('之后改文件：「处理中」', await waitText('处理中'), await text());
 await report(id2, 'reading');
 await sleep(800);
-T.ok('改过文件后才报「读了图」：还是「在改文件」，不往回退', (await text()) === '在改文件', await text());
+T.ok('改过文件后才报「读了图」：还是「处理中」，不往回退', (await text()) === '处理中', await text());
 await report(id2, 'done');
 T.ok('结束：「AI」', await waitText('AI'), await text());
 
@@ -150,11 +150,11 @@ L = await look();
 T.ok('进行中按钮没有锁死：能点', !L.disabled && L.aria === null && L.busy, L);
 const n4 = subs();
 const id4 = await checkNow();
-T.ok('进行中又写了一笔、再点「AI」：又交了一次，按钮显示新的这一轮「已交」', Boolean(id4) && id4 !== id3 && subs() === n4 + 1 && (await text()) === '已交', [id3, id4, subs() - n4, await text()]);
+T.ok('进行中又写了一笔、再点「AI」：又交了一次，按钮显示新的这一轮「已发送」', Boolean(id4) && id4 !== id3 && subs() === n4 + 1 && (await text()) === '已发送', [id3, id4, subs() - n4, await text()]);
 await report(id3, 'working');
 await report(id3, 'done');
 await sleep(900);
-T.ok('旧的那一轮报「在改文件」「结束」：按钮还是新一轮的「已交」', (await text()) === '已交', await text());
+T.ok('旧的那一轮报「处理中」「结束」：按钮还是新一轮的「已发送」', (await text()) === '已发送', await text());
 await report(id4, 'reading');
 T.ok('新的那一轮读了图：「Claude 在看」', await waitText('Claude 在看'), await text());
 await report(id4, 'done');
@@ -163,17 +163,17 @@ P = await paperNote();
 T.ok('交了两轮、都没往这一页写回：纸上也没有留下发出去的提示', noPaperNote(P), P);
 
 // ================= 5. 交不出去：立刻是「AI」，原来的提示照旧
-// 5a. 没有连着的对话（服务回错）
+// 5a. 没有连着的对话
 T.stopHello();
 await T.post('/bridge/bye', { sid: 'S1' });
 await T.waitFor(`window.__ink.S.sessions.length === 0`);
 await write();
 const n5 = subs();
 await T.tap('#check');
-await T.waitFor(`!document.querySelector('#toast').hidden && document.querySelector('#toast').textContent.startsWith('没发出去')`);
+await T.waitFor(`!document.querySelector('#toast').hidden && document.querySelector('#toast').textContent.startsWith('还没有连上的对话')`);
 L = await look();
 const tip5 = await toastText();
-T.ok('没有连着的对话：提示「没发出去：没有连上的……」，按钮立刻是「AI」、不是进行中，什么都没交', tip5.startsWith('没发出去：没有连上的 Claude Code 对话') && L.text === 'AI' && !L.busy && subs() === n5,
+T.ok('没有连着的对话：提示到电脑输入 /ink，按钮立刻是「AI」、不是进行中，什么都没交', tip5 === '还没有连上的对话：在电脑上的 Claude Code 对话里输入 /ink' && L.text === 'AI' && !L.busy && subs() === n5,
   [tip5, L.text, L.busy, subs() - n5]);
 await T.hello();
 const keep = setInterval(() => T.hello().catch(() => {}), 5000);
@@ -185,7 +185,7 @@ await write();
 await T.tap('#check', 1200);
 const off = { toast: await toastText(), btn: await look() };
 await T.cdp('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
-T.ok('网断了点「AI」：提示「没发出去」，按钮是「AI」、不是进行中', off.toast.startsWith('没发出去') && off.btn.text === 'AI' && !off.btn.busy, off);
+T.ok('网断了点「AI」：提示「无法发送」，按钮是「AI」、不是进行中', off.toast.startsWith('无法发送') && off.btn.text === 'AI' && !off.btn.busy, off);
 await T.waitFor(`window.__ink.S.online && !window.__ink.S.dirty && !window.__ink.S.saveTryAt`, 15000);
 // 5c. 这本上一轮还在走时再交、没交出去：按钮还是上一轮的那一步（上一轮确实还在走）
 const id5 = await checkNow();
@@ -196,7 +196,7 @@ await write();
 await T.tap('#check', 1200);
 const off2 = { toast: await toastText(), btn: await look() };
 await T.cdp('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
-T.ok('上一轮还在走时再交、没交出去：提示「没发出去」，按钮还是上一轮的「Claude 在看」', off2.toast.startsWith('没发出去') && off2.btn.text === 'Claude 在看' && off2.btn.busy, off2);
+T.ok('上一轮还在走时再交、没交出去：提示「无法发送」，按钮还是上一轮的「Claude 在看」', off2.toast.startsWith('无法发送') && off2.btn.text === 'Claude 在看' && off2.btn.busy, off2);
 await T.waitFor(`window.__ink.S.online && !window.__ink.S.dirty && !window.__ink.S.saveTryAt`, 15000);
 await report(id5, 'done');
 T.ok('那一轮结束：「AI」', await waitText('AI', 10000), await text());
@@ -206,7 +206,7 @@ T.ok('等待时间平时是 10 分钟', (await js(`window.__ink.S.roundWait`)) =
 await js(`window.__ink.S.roundWait = 2500`);
 const id6 = await checkNow();
 await sleep(1500);
-T.ok('交上去 1.5 秒：还是「已交」', (await text()) === '已交', await text());
+T.ok('交上去 1.5 秒：还是「已发送」', (await text()) === '已发送', await text());
 await report(id6, 'queued');
 await waitText('排队中');
 await sleep(1600);
@@ -215,7 +215,7 @@ T.ok('一直没有下一步：到时间变回「AI」，不是进行中的样子
 P = await paperNote();
 T.ok('等过头收回去时纸上也没有要收起的东西', noPaperNote(P), P);
 await deliver(id6);
-T.ok('后来终于进了对话：按钮接着显示「已交」', await waitText('已交'), await text());
+T.ok('后来终于进了对话：按钮接着显示「已发送」', await waitText('已发送'), await text());
 await report(id6, 'done');
 T.ok('结束：「AI」', await waitText('AI'), await text());
 await js(`window.__ink.S.roundWait = 600000`);
@@ -246,22 +246,22 @@ L = await look();
 T.ok('换到「读书笔记」（这本没交过）：按钮写「AI」、不是进行中', (await js(`window.__ink.S.nb.id`)) === pad.id && L.text === 'AI' && !L.busy, [await js(`window.__ink.S.nb.id`), L]);
 y = 140;
 const id7b = await checkNow();
-T.ok('在「读书笔记」上点「AI」：这本的「已交」', Boolean(id7b) && (await roundId(pad.id)) === id7b, id7b);
+T.ok('在「读书笔记」上点「AI」：这本的「已发送」', Boolean(id7b) && (await roundId(pad.id)) === id7b, id7b);
 await report(id7, 'working');
 await sleep(900);
-T.ok('草稿本那一轮在改文件：「读书笔记」上还是它自己的「已交」', (await text()) === '已交', await text());
+T.ok('草稿本那一轮处理中：「读书笔记」上还是它自己的「已发送」', (await text()) === '已发送', await text());
 await T.openNotebook('scratch');
-T.ok('回到草稿本：按钮写草稿本那一轮的「在改文件」', (await text()) === '在改文件', await text());
+T.ok('回到草稿本：按钮写草稿本那一轮的「处理中」', (await text()) === '处理中', await text());
 await T.openNotebook(pad.id);
-T.ok('再到「读书笔记」：「已交」', (await text()) === '已交', await text());
+T.ok('再到「读书笔记」：「已发送」', (await text()) === '已发送', await text());
 await report(id7b, 'done');
 await waitText('AI');
 await T.openNotebook('scratch');
-T.ok('回到草稿本：还是「在改文件」（这本那一轮还没完）', (await text()) === '在改文件', await text());
+T.ok('回到草稿本：还是「处理中」（这本那一轮还没完）', (await text()) === '处理中', await text());
 
 // ================= 8. 刷新页面：没走完的那一轮接着显示；刷新那会儿错过的几步补上；结束了的不再显示
 await T.reload();
-T.ok('刷新后：按钮还是这一轮的「在改文件」', (await text()) === '在改文件' && (await look()).busy, await look());
+T.ok('刷新后：按钮还是这一轮的「处理中」', (await text()) === '处理中' && (await look()).busy, await look());
 await T.cdp('Page.navigate', { url: 'about:blank' }); // 页面关着（比如 iPad 把它放在后台）的时候，这一轮结束了
 await sleep(500);
 await report(id7, 'done');
@@ -274,7 +274,7 @@ await T.cdp('Page.navigate', { url: 'about:blank' });
 await sleep(500);
 await report(id8, 'working');
 await T.go();
-T.ok('页面关着时 Claude 开始改文件：再打开是「在改文件」', await waitText('在改文件', 5000), await text());
+T.ok('页面关着时 Claude 开始改文件：再打开是「处理中」', await waitText('处理中', 5000), await text());
 await report(id8, 'done');
 T.ok('结束：「AI」；再刷新还是「AI」', (await waitText('AI')) && (await T.reload(), (await text()) === 'AI'), await text());
 
@@ -293,13 +293,13 @@ await write();
 await T.saved();
 await T.tap('#check', 800);
 const tip9 = await toastText();
-T.ok('点「只在本地」：提示这本不发给 Claude、要发到抽屉里「这本发往」选一个对话；什么都没交，按钮还是「只在本地」',
-  tip9 === '《读书笔记》设为「只在本地」，不发给 Claude。要发的话，在抽屉里点「这本发往」选一个对话。' && subs() === n9 && (await text()) === '只在本地', [tip9, subs() - n9]);
+T.ok('点「只在本地」：提示这本不发给 AI、要发到抽屉里「这本发往」选一个对话；什么都没交，按钮还是「只在本地」',
+  tip9 === '《读书笔记》当前只在本地；要发给 AI，请在侧边栏点「这本发往」选择对话' && subs() === n9 && (await text()) === '只在本地', [tip9, subs() - n9]);
 await T.tap('#toolsBars', 800);
 L = await look('#barCheck');
 T.ok('退出全屏：顶栏上的也是「只在本地」带锁，宽度不变', L.shown && L.text === '只在本地' && L.locked && L.lock && Math.abs(L.w - barMin) <= 1, [L, barMin]);
 await T.tap('#barCheck', 800);
-T.ok('点顶栏上的「只在本地」：同样只提示、不发', (await toastText()).startsWith('《读书笔记》设为「只在本地」') && subs() === n9, [await toastText(), subs() - n9]);
+T.ok('点顶栏上的「只在本地」：同样只提示、不发', (await toastText()).startsWith('《读书笔记》当前只在本地') && subs() === n9, [await toastText(), subs() - n9]);
 await T.tap('#fsBtn', 800);
 await T.openNotebook('scratch');
 L = await look();
@@ -329,13 +329,13 @@ const idE = await (async () => { await write(); await T.tap('#check'); return (a
 T.ok('英文：交上去是 Sent', Boolean(idE), await text());
 wEn.push((await look()).w);
 const seen = [];
-for (const [stage, want] of [['queued', 'Queued'], ['reading', 'Reading'], ['working', 'Editing files']]) {
+for (const [stage, want] of [['queued', 'Queued'], ['reading', 'Reading'], ['working', 'Working…']]) {
   await report(idE, stage);
   const ok = await waitText(want);
   seen.push(ok ? want : await text());
   wEn.push((await look()).w);
 }
-T.ok('英文：Queued → Reading → Editing files', seen.join('|') === 'Queued|Reading|Editing files', seen);
+T.ok('英文：Queued → Reading → Working…', seen.join('|') === 'Queued|Reading|Working…', seen);
 await shotTools('7-en-working.png');
 await report(idE, 'done');
 T.ok('英文：结束变回 AI', await waitText('AI'), await text());

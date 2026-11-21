@@ -6,6 +6,7 @@
 from PIL import Image, ImageDraw, ImageFont
 
 import pages
+import prompt
 
 CHAR_H = 48      # 每组缩放到一个字大约这么高（像素）
 CELL_MAX_W = 1100
@@ -105,9 +106,9 @@ def sheet(cells):
 
 
 def pick(groups, page):
-    """要上字帖的组：圈选范围内的和红笔的，没全擦掉，和服务器上存的这一页对得上的（pages.sent_groups）。
+    """要上字帖的组：选中的和这次还要回答的红笔，没全擦掉，和服务器上存的这一页对得上的（pages.sent_groups）。
     返回 [(编号, 笔迹)]，红笔在前，最多 MAX_GROUPS 组。"""
-    mine = pages.sent_groups([g for g in groups if g.get("inSel") or (g.get("red") and not g.get("answered"))], page)
+    mine = pages.sent_groups([g for g in groups if g.get("inSel") or prompt.asking(g)], page)
     out = []
     for g in groups:
         gid = g.get("id")

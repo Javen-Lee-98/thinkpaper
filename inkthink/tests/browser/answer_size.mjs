@@ -1,9 +1,9 @@
 // 回答要多长的三档开关（2026-11-17 用户定「事先一档」，样子是用户不在时暂定的；《产品定义》第 2 节「蓝字摊在纸上、回答长短怎么控制」）。查：
 // 1. 全屏时右下角那一条上「AI」左边一个钮，写着现在这一档（默认「讲清楚」）和 ▾，看着像菜单；点开在它上面出一张小单子，
 //    三档各一行（名字和一句说明），现在这一档打着勾；点别处、按 Esc 收起；
-// 2. 默认档点「AI」：消息里没有「这次要的长短」那句；选「点一下」：钮上写「点一下」，存在这台设备上，点「AI」的消息里有那一句；
-// 3. 刷新后还是「点一下」；换档时钮不变宽变窄；
-// 4. 退出全屏：顶栏上「AI」左边同一个开关，写着「点一下」；点开在它下面；选「展开讲」两个钮都变；两页都有新写的、点「AI」几页一起交，消息里有「展开讲」那句；
+// 2. 默认档点「AI」：消息里没有「这次要的长短」那句；选「简短」：钮上写「简短」，存在这台设备上，点「AI」的消息里有那一句；
+// 3. 刷新后还是「简短」；换档时钮不变宽变窄；
+// 4. 退出全屏：顶栏上「AI」左边同一个开关，写着「简短」；点开在它下面；选「展开讲」两个钮都变；两页都有新写的、点「AI」几页一起交，消息里有「展开讲」那句；
 // 5. 英文界面：钮上、单子里都是英文，没有中文。
 // 只在无头 Edge 里用合成的输入试过，没在 iPad 上试过。
 // 跑法：node tests/run_browser.mjs <临时目录> --only answer_size；有一项不对退出码 1。
@@ -36,7 +36,8 @@ if (await S('S.flow')) { await js(`window.__ink.toggleFlow()`); await sleep(800)
 
 // ================= 1. 全屏：右下角那一条上，「AI」左边
 const btns = await js(`[...document.querySelectorAll('#tools button')].map((b) => b.dataset.tool || b.id).join()`);
-T.ok('右下角那一条：「AI」左边是这个开关', btns.endsWith('sizeBtn,check'), btns);
+// 2026-11-19 起这个开关和「AI」之间多了「发往谁」的小钮（targetBtn）
+T.ok('右下角那一条：「AI」左边依次是这个开关和「发往」', btns.endsWith('sizeBtn,targetBtn,check'), btns);
 let sb = await rect('#sizeBtn'), ck = await rect('#check');
 T.ok('默认写着「讲清楚」和 ▾，没存过档', Boolean(sb) && sb.text === '讲清楚▾' && (await stored()) === null, [sb, await stored()]);
 T.ok('和「AI」同一行、一样高，在它左边，不叠着', Boolean(sb && ck) && Math.abs(sb.t - ck.t) < 1 && Math.abs(sb.h - ck.h) < 1 && sb.r <= ck.l, [sb, ck]);
@@ -48,11 +49,11 @@ const reach = (sel) => js(`(() => { const e = document.querySelector(${JSON.stri
   return { h: r.height, hitW: go(-1, 0) + go(1, 0), hitH: go(0, -1) + go(0, 1) }; })()`);
 const rs = await reach('#sizeBtn');
 T.ok('点得到的范围：高 ≥ 44（看上去和「AI」一样 40 高）', Boolean(rs) && rs.hitH >= 43.5 && rs.hitW >= 60, rs);
-T.ok('长按说明写着它是做什么的', sb.label === '回答要多长：点开选', sb.label);
+T.ok('长按说明写着它是做什么的', sb.label === '回答长短', sb.label);
 await T.tap('#sizeBtn');
 let P = await pick();
 T.ok('点开：在它上面出一张小单子（右沿对齐、整个在屏幕里），是菜单', Boolean(P) && P.b <= sb.t && Math.abs(P.r - sb.r) < 2 && P.t >= 0 && P.role === 'menu', [P, sb]);
-T.ok('三档各一行：名字和一句说明，每行高至少 44', Boolean(P) && P.rows.map((r) => r.name).join() === '点一下,讲清楚,展开讲' && P.rows.every((r) => r.desc.length > 4 && r.h >= 44 && r.whole), P && P.rows);
+T.ok('三档各一行：名字和一句说明，每行高至少 44', Boolean(P) && P.rows.map((r) => r.name).join() === '简短,讲清楚,展开讲' && P.rows.every((r) => r.desc.length > 4 && r.h >= 44 && r.whole), P && P.rows);
 T.ok('现在这一档（讲清楚）打着勾，别的没有', Boolean(P) && P.rows.map((r) => r.on).join() === 'false,true,false' && P.rows[1].check.includes('✓') && !P.rows[0].check.includes('✓'), P && P.rows);
 await T.shot('a1-pick.png');
 const [ox, oy] = await T.screenOf(700, 900);
@@ -66,32 +67,32 @@ await T.tap('#sizeBtn');
 await T.tap('#sizeBtn');
 T.ok('再点同一个钮：收起', (await pick()) === null);
 
-// ================= 2. 默认档交上去：没有那一句；选「点一下」交上去：有那一句
+// ================= 2. 默认档交上去：没有那一句；选「简短」交上去：有那一句
 let t2 = await send();
 T.ok('默认（讲清楚）交上去：消息里没有「这次要的长短」', t2.length > 0 && !t2.includes('这次要的长短'), t2.slice(-400));
 const w0 = (await rect('#sizeBtn')).w;
 await T.tap('#sizeBtn');
 await pickRow('brief');
 sb = await rect('#sizeBtn');
-T.ok('选「点一下」：小单子收起，钮上写「点一下」，存在这台设备上', (await pick()) === null && sb.text === '点一下▾' && (await stored()) === '"brief"', [sb.text, await stored()]);
+T.ok('选「简短」：小单子收起，钮上写「简短」，存在这台设备上', (await pick()) === null && sb.text === '简短▾' && (await stored()) === '"brief"', [sb.text, await stored()]);
 T.ok('换档时钮不变宽变窄', Math.abs(sb.w - w0) < 0.5, [w0, sb.w]);
 await T.saved();
 t2 = await send();
-T.ok('「点一下」交上去：消息里有那一句', t2.includes(BRIEF), t2.slice(-500));
+T.ok('「简短」交上去：消息里有那一句', t2.includes(BRIEF), t2.slice(-500));
 T.ok('那一句在最后那句（怎么写回）前面，只有一次', t2.split(BRIEF).length === 2 && t2.indexOf(BRIEF) < t2.lastIndexOf('\n\n') + 2, t2.slice(-500));
 await T.shot('a2-brief.png');
 
-// ================= 3. 刷新后还是「点一下」
+// ================= 3. 刷新后还是「简短」
 await T.reload();
 if (await S('S.flow')) { await js(`window.__ink.toggleFlow()`); await sleep(800); }
-T.ok('刷新后还是「点一下」', (await rect('#sizeBtn')).text === '点一下▾' && (await S('S.size')) === 'brief');
+T.ok('刷新后还是「简短」', (await rect('#sizeBtn')).text === '简短▾' && (await S('S.size')) === 'brief');
 
 // ================= 4. 退出全屏：顶栏上同一个开关；选「展开讲」；几页一起交
 await T.tap('#toolsBars');
 const bar = await js(`[...document.querySelectorAll('#bar button')].filter((b) => getComputedStyle(b).display !== 'none' && b.getClientRects().length).map((b) => b.id).join()`);
 let bs = await rect('#barSize');
 const bc = await rect('#barCheck');
-T.ok('退出全屏：顶栏上「AI」左边是同一个开关，写着「点一下」', Boolean(bs && bc) && bs.text === '点一下▾' && bs.r <= bc.l && Math.abs(bs.t - bc.t) < 2 && bar.includes('barSize,barCheck'), [bs, bc, bar]);
+T.ok('退出全屏：顶栏上「AI」左边是同一个开关（中间隔着「发往」），写着「简短」', Boolean(bs && bc) && bs.text === '简短▾' && bs.r <= bc.l && Math.abs(bs.t - bc.t) < 2 && bar.includes('barSize,barTarget,barCheck'), [bs, bc, bar]);
 await T.tap('#barSize');
 P = await pick();
 T.ok('顶栏上的点开：在它下面', Boolean(P) && P.t >= bs.b && P.rows[0].on, [P, bs]);
@@ -138,11 +139,11 @@ if (await S('S.flow')) { await js(`window.__ink.toggleFlow()`); await sleep(800)
 sb = await rect('#sizeBtn');
 await T.tap('#sizeBtn');
 P = await pick();
-T.ok('英文界面：钮上写 In depth（这台设备上存的是展开讲）', Boolean(sb) && sb.text === 'In depth▾' && sb.label === 'Answer length: tap to choose', sb);
-T.ok('英文界面：小单子里三档都是英文、没有中文', Boolean(P) && P.rows.map((r) => r.name).join() === 'Hint,Explain,In depth' && !CJK.test(P.text) && !CJK.test(P.label), P);
+T.ok('英文界面：钮上写 Detailed（这台设备上存的是展开讲）', Boolean(sb) && sb.text === 'Detailed▾' && sb.label === 'Answer length', sb);
+T.ok('英文界面：小单子里三档都是英文、没有中文', Boolean(P) && P.rows.map((r) => r.name).join() === 'Brief,Standard,Detailed' && !CJK.test(P.text) && !CJK.test(P.label), P);
 T.ok('英文界面：每档的说明整句看得见（没截成省略号）', Boolean(P) && P.rows.every((r) => r.whole), P && P.rows);
 await T.shot('a4-english.png');
 await pickRow('clear');
-T.ok('英文界面换成 Explain', (await rect('#sizeBtn')).text === 'Explain▾' && (await stored()) === '"clear"');
+T.ok('英文界面换成 Standard', (await rect('#sizeBtn')).text === 'Standard▾' && (await stored()) === '"clear"');
 
 await T.finish();

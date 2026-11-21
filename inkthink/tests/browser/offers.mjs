@@ -1,5 +1,5 @@
 // 新文件提示（阶段 D2，《产品定义》第 7 节第 5 条）：Claude 在对话里生成了新文件（插件报给电脑：/bridge/offer），
-// 平板屏幕上方出一条「Claude 生成了某某 [加入] [忽略]」，约 8 秒后自己收起；一次来了几个合成一条（[在抽屉里看] [忽略这 N 个]）；
+// 平板屏幕上方出一条「AI 生成了某某 [加入] [忽略]」，约 8 秒后自己收起；一次来了几个合成一条（[在抽屉里看] [忽略这 N 个]）；
 // 没处理的列在抽屉最上面的「新文件」一组，☰ 上带一个小圆点；条数多时这一组限高、在里面滑，不把下面那两组开关挤下去；
 // 按钮写清做什么、去哪（更新《某本》、替换《某本》、另加一本）；加入后打开那一本、提示消失（单张图、单页 PDF 也自己成一本，
 // 不进「Claude 推送」）；文件已经不在了如实说；这一条不压顶上的问话卡片，出现、收起都不打断正在写的一笔。
@@ -71,9 +71,9 @@ await js('window.__ink.S.offerMs = 3000'); // 测试里等 3 秒
 
 // 2. 一张图：上方出一条，写着文件名，[加入] [忽略]；在左上角那一排下面、居中，不挡那一排和右下角那一条
 await offer('周末安排.png');
-T.ok('Claude 生成了一张图：上方出一条', await barUp(), null);
+T.ok('AI 生成了一张图：上方出一条', await barUp(), null);
 await sleep(400);
-T.ok('写着「Claude 生成了 周末安排.png」，按钮是「加入」「忽略」', (await barText()) === 'Claude 生成了周末安排.png' && JSON.stringify(await barBtns()) === '["加入","忽略"]', [await barText(), await barBtns()]);
+T.ok('写着「AI 生成了 周末安排.png」，按钮是「导入」「忽略」', (await barText()) === 'AI 生成了周末安排.png' && JSON.stringify(await barBtns()) === '["导入","忽略"]', [await barText(), await barBtns()]);
 const b1 = await rect('#offerBar'), chips = await rect('#chipRow'), tools = await rect('#tools');
 T.ok('在左上角那一排下面、左右居中，不挡那一排和右下角那一条', Boolean(b1) && b1[1] >= chips[3] && Math.abs((b1[0] + b1[2]) / 2 - vw / 2) < 2 && !meet(b1, chips) && !meet(b1, tools) && b1[1] < 140, { b1, chips, tools });
 T.ok('左上角本子名上的 ☰ 带一个小圆点', await js(`!document.querySelector('#nbChip .new-dot').hidden`), await dots());
@@ -82,29 +82,29 @@ await sleep(1500);
 const still = !(await js(`document.querySelector('#offerBar').hidden`));
 T.ok('过一会儿自己收起（没处理的进抽屉）', still && (await T.waitFor(`document.querySelector('#offerBar').hidden`, 4000)), still);
 
-// 3. 抽屉最上面「新文件」一组：一行，文件名、哪个对话生成的、「加入」「忽略」；只有一个时没有「全部忽略」；下面那两组开关还在原处
+// 3. 抽屉最上面「新文件」一组：一行，文件名、哪个对话生成的、「导入」「忽略」；只有一个时没有「全部忽略」；下面那两组开关还在原处
 await openDrawer();
 const r1 = await rows();
-T.ok('抽屉最上面「新文件（1）」：一行，写着文件名、来自哪个对话、「加入」「忽略」', (await T.visible('#offerBox')) && (await T.text('#offerHead')) === '新文件（1）' && r1.length === 1
-  && r1[0].name === '周末安排.png' && /来自「idea」/.test(r1[0].meta) && JSON.stringify(r1[0].btns) === '["加入","忽略"]', r1);
+T.ok('抽屉最上面「新文件（1）」：一行，写着文件名、来自哪个对话、「导入」「忽略」', (await T.visible('#offerBox')) && (await T.text('#offerHead')) === '新文件（1）' && r1.length === 1
+  && r1[0].name === '周末安排.png' && /来自「idea」/.test(r1[0].meta) && JSON.stringify(r1[0].btns) === '["导入","忽略"]', r1);
 T.ok('只有一个时没有「全部忽略」', !(await T.visible('#offerAll')), null);
 const top1 = await rect('#offerBox'), view1 = await rect('#viewRow');
 T.ok('「新文件」在最上面，连续 / 单页、适配宽度 / 整页那一行在它下面、整个看得见', Boolean(top1 && view1) && top1[3] <= view1[1] + 1 && view1[3] <= (await js('innerHeight')), { top1, view1 });
 await T.shot('offer-drawer-1.png');
-// 点「加入」：成了自己的一本（不放进「Claude 推送」），打开它；提示没了
-await tapButton('#offerList', '加入', 400);
-T.ok('点「加入」：这张图自己成了一本，打开了它的第 1 页', await T.waitFor(`window.__ink.S.nb && window.__ink.S.nb.id === 'book:周末安排.pdf' && window.__ink.S.idx === 0 && window.__ink.S.bgImg`, 15000),
+// 点「导入」：成了自己的一本（不放进「Claude 推送」），打开它；提示没了
+await tapButton('#offerList', '导入', 400);
+T.ok('点「导入」：这张图自己成了一本，打开了它的第 1 页', await T.waitFor(`window.__ink.S.nb && window.__ink.S.nb.id === 'book:周末安排.pdf' && window.__ink.S.idx === 0 && window.__ink.S.bgImg`, 15000),
   await js('window.__ink.S.nb && window.__ink.S.nb.id'));
 await sleep(500);
 T.ok('没有放进「Claude 推送」', !(await js(`window.__ink.S.nbList.some((n) => n.id.startsWith('board'))`)), await js(`window.__ink.S.nbList.map((n) => n.id)`));
 T.ok('提示没了：抽屉那一组、小圆点都不出', (await pending()).length === 0 && (await js(`document.querySelector('#offerBox').hidden`)) && (await dots()).every((d) => !d), [await pending(), await dots()]);
-T.ok('说了一句「已加入《周末安排》」', (await toasts()).includes('已加入《周末安排》'), await toasts());
+T.ok('说了一句「已导入《周末安排》」', (await toasts()).includes('已导入《周末安排》'), await toasts());
 
-// 4. 一页的 PDF：在上方那一条上点「加入」，也自己成一本
+// 4. 一页的 PDF：在上方那一条上点「导入」，也自己成一本
 await offer('一页说明.pdf');
 await barUp();
-await tapButton('#obBtns', '加入', 400);
-T.ok('一页的 PDF：在上方那一条上点「加入」，自己成了一本（一页），打开了它', await T.waitFor(`window.__ink.S.nb && window.__ink.S.nb.id === 'book:一页说明.pdf' && window.__ink.S.nb.pages === 1`, 15000),
+await tapButton('#obBtns', '导入', 400);
+T.ok('一页的 PDF：在上方那一条上点「导入」，自己成了一本（一页），打开了它', await T.waitFor(`window.__ink.S.nb && window.__ink.S.nb.id === 'book:一页说明.pdf' && window.__ink.S.nb.pages === 1`, 15000),
   await js('window.__ink.S.nb && [window.__ink.S.nb.id, window.__ink.S.nb.pages]'));
 T.ok('上方那一条收起了，也没进「Claude 推送」', (await js(`document.querySelector('#offerBar').hidden`)) && !(await js(`window.__ink.S.nbList.some((n) => n.id.startsWith('board'))`)), null);
 
@@ -124,7 +124,7 @@ await barUp();
 await sleep(500);
 const bq = await rect('#offerBar'), q1 = await rect('#qcard');
 T.ok('有问话卡片时：这一条在上面，卡片挪到它下面，不叠', Boolean(bq && q1) && !meet(bq, q1) && q1[1] >= bq[3], { bq, q1 });
-await js(`document.querySelector('#toast').hidden = true`); // 截图里不要上一步「已加入」那一句
+await js(`document.querySelector('#toast').hidden = true`); // 截图里不要上一步「已导入」那一句
 await T.shot('offer-bar-with-card.png');
 await T.waitFor(`document.querySelector('#offerBar').hidden`, 5000);
 await sleep(300);
@@ -158,13 +158,13 @@ await offer('晚饭.png', '水果.png', '零食.png');
 await barUp();
 await sleep(300);
 const t3 = await barText();
-T.ok('一次来了三个：一条，「Claude 生成了 某个 等 3 个文件」，按钮「在抽屉里看」「忽略这 3 个」', /^Claude 生成了.+等 3 个文件$/.test(t3) && JSON.stringify(await barBtns()) === '["在抽屉里看","忽略这 3 个"]', [t3, await barBtns()]);
+T.ok('一次来了三个：一条，「AI 生成了 某个 等 3 个文件」，按钮「在侧边栏查看」「忽略这 3 个」', /^AI 生成了.+等 3 个文件$/.test(t3) && JSON.stringify(await barBtns()) === '["在侧边栏查看","忽略这 3 个"]', [t3, await barBtns()]);
 T.ok('只有一条（不叠好几条）', (await T.count('#offerBar')) === 1, null);
 await offer('饮料.png');
 await sleep(300);
-T.ok('还开着时又来一个：并进这一条，写「等 4 个文件」，文件名换成最新的那个', (await barText()) === 'Claude 生成了饮料.png等 4 个文件' && JSON.stringify(await barBtns()) === '["在抽屉里看","忽略这 4 个"]', [await barText(), await barBtns()]);
-await tapButton('#obBtns', '在抽屉里看');
-T.ok('点「在抽屉里看」：这一条收起，抽屉打开，「新文件」一组四行，有「全部忽略」', (await js(`document.querySelector('#offerBar').hidden`)) && (await T.visible('#drawer')) && (await rows()).length === 4 && (await T.visible('#offerAll')),
+T.ok('还开着时又来一个：并进这一条，写「等 4 个文件」，文件名换成最新的那个', (await barText()) === 'AI 生成了饮料.png等 4 个文件' && JSON.stringify(await barBtns()) === '["在侧边栏查看","忽略这 4 个"]', [await barText(), await barBtns()]);
+await tapButton('#obBtns', '在侧边栏查看');
+T.ok('点「在侧边栏查看」：这一条收起，抽屉打开，「新文件」一组四行，有「全部忽略」', (await js(`document.querySelector('#offerBar').hidden`)) && (await T.visible('#drawer')) && (await rows()).length === 4 && (await T.visible('#offerAll')),
   [await rows(), await T.visible('#offerAll')]);
 // 抽屉开着时又来了：不另出一条，抽屉里多一行
 await offer('调料.png');
@@ -190,12 +190,12 @@ doc=fitz.open(); p=doc.new_page(width=595,height=842); p.insert_text((72,100),"M
 await offer('例会纪要.pdf');
 await openDrawer();
 const r10 = await rows(), rv = r10.find((r) => r.name === '旅行计划_v2.pdf'), ru = r10.find((r) => r.name === '例会纪要.pdf');
-T.ok('抽屉里：新版本那行「替换《旅行计划_v1》」「另加一本」「忽略」', Boolean(rv) && JSON.stringify(rv.btns) === '["替换《旅行计划_v1》","另加一本","忽略"]', r10);
+T.ok('抽屉里：新版本那行「替换《旅行计划_v1》」「导入为新本子」「忽略」', Boolean(rv) && JSON.stringify(rv.btns) === '["替换《旅行计划_v1》","导入为新本子","忽略"]', r10);
 T.ok('抽屉里：原文件改过了那行「更新《例会纪要》」「忽略」', Boolean(ru) && JSON.stringify(ru.btns) === '["更新《例会纪要》","忽略"]', r10);
 await tapButton('#offerList', '更新《例会纪要》', 400);
 T.ok('点「更新《例会纪要》」：那本原地更新，打开它', await T.waitFor(`window.__ink.S.nb && window.__ink.S.nb.id === 'book:例会纪要.pdf'`, 15000), await js('window.__ink.S.nb && window.__ink.S.nb.id'));
 await sleep(800);
-T.ok('没说没加成', !(await toasts()).some((t) => t.startsWith('没加成')), await toasts());
+T.ok('没说无法导入', !(await toasts()).some((t) => t.startsWith('无法导入')), await toasts());
 await openDrawer();
 await tapButton('#offerList', '替换《旅行计划_v1》', 400);
 T.ok('点「替换《旅行计划_v1》」：换成了新版本，打开它', await T.waitFor(`window.__ink.S.nb && /旅行计划/.test(window.__ink.S.nb.id) && window.__ink.S.bgImg`, 15000), await js('window.__ink.S.nb && window.__ink.S.nb.id'));
@@ -216,13 +216,13 @@ await T.shot('offer-drawer-8.png');
 await tapButton('#offerBox', '全部忽略');
 await closeDrawer();
 
-// 12. 文件提示出来以后文件被删了：点「加入」如实说，提示收掉
+// 12. 文件提示出来以后文件被删了：点「导入」如实说，提示收掉
 await offer('临时.png');
 await barUp();
 unlinkSync(join(SRC, '临时.png'));
-await tapButton('#obBtns', '加入', 1500);
-const tg = (await toasts()).find((t) => t.startsWith('没加成'));
-T.ok('文件已经不在了：说「没加成：「临时.png」已经不在电脑上了…」，提示收掉了', Boolean(tg) && tg.includes('「临时.png」已经不在电脑上了') && (await pending()).length === 0, [tg, await pending()]);
+await tapButton('#obBtns', '导入', 1500);
+const tg = (await toasts()).find((t) => t.startsWith('无法导入'));
+T.ok('文件已经不在了：说「无法导入：「临时.png」已经不在电脑上了…」，提示收掉了', Boolean(tg) && tg.includes('「临时.png」已经不在电脑上了') && (await pending()).length === 0, [tg, await pending()]);
 
 // 13. 退出全屏后：这一条在顶栏下面，☰ 上带小圆点
 await T.tap('#toolsBars', 800);

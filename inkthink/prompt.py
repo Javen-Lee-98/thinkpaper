@@ -40,8 +40,8 @@ def fmt_box(b):
 
 
 def asking(g):
-    """还要回答的红笔问题：红笔、之前几轮没有回应指着它（平板发来 answered）。"""
-    return bool(g.get("red")) and not g.get("answered")
+    """还要回答的红笔问题：这一组红笔还没全部回答过。"""
+    return bool(g.get("red")) and not g.get("answered") and not g.get("aside")
 
 
 def red_label(g):
@@ -52,6 +52,8 @@ def red_label(g):
         return ""
     if g.get("answered"):
         return "｜红笔（回答过：别的对话答的）" if g.get("answered_by") == "other" else "｜红笔（回答过）"
+    if g.get("aside"):
+        return "｜红笔（这次没圈，不用答）"
     on = " ".join(str(g.get("note_on") or "").split())
     if on:
         return f"｜红笔（问题，写在蓝字批注「{on[:NOTE_ON_HEAD]}{'…' if len(on) > NOTE_ON_HEAD else ''}」上）"
@@ -87,8 +89,10 @@ def build_timeline(groups, now_ms, include_process, star=None):
     page_t0 = groups[0]["t0"]
     wrote = lambda g: g.get("tw") or g["t1"]  # noqa: E731 - 这组写完的时刻（回头补的笔画不算，见 pages.compute_groups）
     prev_t1 = {g["id"]: (wrote(groups[i - 1]) if i else None) for i, g in enumerate(groups)}
+    legend = None
     if star:
         shown = [g for g in groups if g.get("inSel")]
+        legend = star if shown else None
         rest = [g for g in groups if not g.get("inSel")]
         # 不带 ★ 的：还要回答的红笔问题总要列出来；其余（回答过的红笔也算）只列最近写的几组
         others = [g for g in rest if asking(g)] + [g for g in rest if not asking(g)][-MAX_OTHER_GROUPS:]
@@ -105,14 +109,14 @@ def build_timeline(groups, now_ms, include_process, star=None):
         listed = [g for g in groups if g["id"] in shown_ids and g.get("n", 0) > g.get("erased", 0)]
         for g in listed:
             lines.append(f"{mark(g)}{g['id']}｜{fmt_box(g['bbox'])}{red_label(g)}{fmt_reco(g)}")
-        if star:
-            lines.append(f"★ 表示{star}。")
+        if legend:
+            lines.append(f"★ 表示{legend}。")
         # 这里不写「分 N 行」（fmt_rows 只在书写过程里写），分行那句也就不带
         return "\n".join(lines + timeline_hints([dict(g, lines=0) for g in listed]))
 
     last_t1 = max(g["t1"] for g in groups)
     lines = [
-        f"书写过程（时间从这一页第一笔算起{'；★ 表示' + star if star else ''}）。这一页共 {len(groups)} 组笔迹，"
+        f"书写过程（时间从这一页第一笔算起{'；★ 表示' + legend if legend else ''}）。这一页共 {len(groups)} 组笔迹，"
         f"最近一笔在 {fmt_span(now_ms - last_t1)}前。"
     ]
     if omitted > 0:
@@ -121,7 +125,9 @@ def build_timeline(groups, now_ms, include_process, star=None):
     gone = [g for g in groups if g["id"] in shown_ids and g.get("n", 0) and g.get("erased", 0) >= g["n"]]
     if gone:
         mine = [g["id"] for g in gone if g.get("inSel") or not star]
-        bits = ([f"{'★ ' if star else ''}{'、'.join(mine)}"] if mine else []) + ([f"不带 ★ 的 {len(gone) - len(mine)} 组"] if len(gone) > len(mine) else [])
+        bits = [f"{'★ ' if star else ''}{'、'.join(mine)}"] if mine else []
+        if len(gone) > len(mine):
+            bits.append(f"{'不带 ★ 的 ' if legend else ''}{len(gone) - len(mine)} 组")
         lines.append(f"已经全部擦掉的（{'；'.join(bits)}，共 {sum(g['n'] for g in gone)} 笔）不逐条列出。")
         shown_ids -= {g["id"] for g in gone}
     listed = [g for g in groups if g["id"] in shown_ids]
@@ -183,7 +189,7 @@ def fmt_reco(g):
 
 RECO_HINT = (
     "「电脑识别」是本机的手写识别：Windows 按笔画顺序认，PP-OCR 看字帖里那一块；都常把相邻的字拆错、认成形近字，公式基本认不了，"
-    "只当旁证，以图为准，结合上下文判断。括号里写着 Windows 按中文还是英文认的（中英混写的按中文认）。识别结果和你的读法一致时不要问。"
+    "只当旁证，以图为准，结合上下文判断。括号里写着 Windows 按中文还是英文认的（中英混写的按中文认）。"
     "「你以前读错过的」是我在确认卡片上更正过的读法，「领域词表」是这本和项目里的常用术语，认字时参考。"
 )
 
@@ -211,9 +217,9 @@ EDIT_RULE = (
 
 PAGE_FACTS = {
     "blank": "这一页是空白纸，上面是我写的内容。",
-    "zotero": "这一页是 Zotero 文献的书页（只读资料）。",
+    "zotero": "这一页是 Zotero 文献的文档页（只读资料）。",
     # 2026-11-16 用户定留着（一本 PDF 可能是自己的稿子也可能是文献，服务分不出来）
-    "pdf": "这一页是 PDF 的书页：看内容判断是我的稿子还是参考资料。",
+    "pdf": "这一页是 PDF 的文档页：看内容判断是我的稿子还是参考资料。",
     "board": "这一页是你推送到平板的东西。",
     # 推送页按页记着是谁推的（2026-11-17）：推它的对话不在了、或用户改发到你这里时，这一页是别的对话推的
     "board_other": "这一页是另一个对话推送到平板的东西，你没有它推这一页时的上下文，当成纸上已有的内容看。",
@@ -223,8 +229,12 @@ PAGE_FACTS = {
 def role_facts(meta):
     """「这次：」那句：这一页是谁的内容，这次交上来的笔迹（整本消息里是新写的和还没回答的红笔）写在什么上面。"""
     r = meta.get("role") or {}
-    if r.get("page") == "editable":
-        page = f"这一页是文档的书页，原文件是 {r.get('src')}（要改它，先调 mcp__inkpad__ink_edit，见「改文件」那一条）。"
+    if origin := r.get("fullOrigin"):
+        who = "另一个对话" if r.get("page") == "board_other" else "你自己"
+        q = f'「{origin["q"]}」' if origin.get("q") else f'圈号 {origin.get("n")} 的问题'
+        page = f'这一页是{who}对《{origin["title"]}》第 {origin["page"]} 页{q}的回答全文，我在上面批注。'
+    elif r.get("page") == "editable":
+        page = f"这一页是导入的文档页，原文件是 {r.get('src')}（要改它，先调 mcp__inkpad__ink_edit，见「改文件」那一条）。"
     elif r.get("page") == "board_other" and r.get("by"):
         page = f"这一页是另一个对话（「{r['by']}」文件夹里的）推送到平板的东西，你没有它推这一页时的上下文，当成纸上已有的内容看。"
     else:
@@ -233,7 +243,7 @@ def role_facts(meta):
     bits = [page]
     ids = [g["id"] for g in chosen if g.get("on") == "doc"]
     if ids:
-        bits.append("、".join(ids) + " 写在书页的印刷内容上。")
+        bits.append("、".join(ids) + " 写在文档页的印刷内容上。")
     text = "".join(b for b in bits if b)
     return "这次：" + text if text else ""
 
@@ -326,7 +336,7 @@ def verdict_block(vs):
     tail = []
     if edits:
         tail.append(("修改里" if maps else "") + "同意的照改：在文档上的，动手前先调 mcp__inkpad__ink_edit（path 填原文件，不带 mode："
-                    "它在平板上问我覆盖还是另存，并先留底），按它返回的路径改，改完用 mcp__inkpad__ink_import 导入改好的那个文件；"
+                    "它在平板上问我覆盖还是另存，并先备份），按它返回的路径改，改完用 mcp__inkpad__ink_import 导入改好的那个文件；"
                     "要改两个文件就调两次 ink_edit。在我写的内容上的，我自己改，你不用动。不同意的别改；旁边写了字的，先看我写了什么。")
     if maps:
         tail.append("关系词、概念、连线、分组：采纳的在平板上已变成实线，算进我的图里；不采纳的已变淡，别再提；旁边写了字的，先看我写了什么。")
@@ -521,10 +531,17 @@ def build_message(meta, paths, page_label, book_text, sub_id, snapshot=False, sr
     src：(PDF 路径, 页码)，整页原文在哪。"""
     include_process = bool(meta.get("include_process", True))
     groups = meta.get("groups") or []
+    star = None
     if snapshot:
         head = ["【草稿纸·快照】这是我平板草稿纸当前这一页（你调用 ink_snapshot 取来的）。"]
     else:
         head = ["【草稿纸】我在平板上写了一些东西发给你。"]
+        if meta.get("only"):
+            ids = [g["id"] for g in groups if g.get("inSel") and g.get("n", 0) > g.get("erased", 0)]
+            head.append(f"这次我用套索只圈出了 {'、'.join(ids)} 交给你：只回应这{count_zh(len(ids))}组——问的就答，不是问题的看有没有错和漏。"
+                        "页面上别的笔迹和批注是背景，只用来看上下文，不用回应；没圈的红笔这次不用答，也不用交读法。"
+                        "圈中的红笔即使标着「回答过」，也是我要你再看一遍的。")
+            star = "我这次用套索圈出来的"
     facts = role_facts(meta)
     if facts:
         head.append(facts)
@@ -542,7 +559,7 @@ def build_message(meta, paths, page_label, book_text, sub_id, snapshot=False, sr
     lines = head + [f"先用 Read 看这{count_zh(len(imgs))}张图：\n" + "\n".join(imgs)]
     lines.append(f"页面：{page_label}。")
     lines += text_block(book_text, src)
-    lines.append(build_timeline(groups, meta.get("now") or 0, include_process))
+    lines.append(build_timeline(groups, meta.get("now") or 0, include_process, star=star))
     lines += memory_lines(meta)
     if isinstance(meta.get("others"), dict) and meta["others"].get("n"):  # 这一页上有别的对话写的蓝字（2026-11-17）
         lines.append(others_line(meta["others"]))
@@ -587,7 +604,7 @@ WRITE_HINT = (
     "否则标一个圈号，我点开才看到全文，不占纸面（想放哪、要收着，用 ink_reply 的 place、fold）。"
     "红笔是指令（标出、圈出、排序、整理……）时，可以只用标记回应，再用 tick 标在那条红笔上（anchor 填它的编号），表示处理过了。"
     "每次回都给红笔那几组和回应到的那几组各交一条 read（照写的原样转写）。"
-    "标记用来代替大段的话，不是越多越好，只标要紧的：对我写的东西（或书页上的字）直接标在上面，各种批改符号怎么用见 ink_reply 的说明。"
+    "标记用来代替大段的话，不是越多越好，只标要紧的：对我写的东西（或文档页上的字）直接标在上面，各种批改符号怎么用见 ink_reply 的说明。"
     "只有非得用话说的才写成短批注或 write。"
     "对话里只用半句话说写了什么；代码、文件改动这类纸上放不下的照常在对话里做。"
 )
@@ -615,7 +632,7 @@ ASK_IGNORED = ("用户忽略了这个问题，没有回答。不要再问同一�
 
 # 修改建议：页面只把指着书页（或推送页）上印刷内容的 suggest 画成带 ✓ × 的虚线框；空白本子上、指着用户手写的字的，画成普通短批注
 SUGGEST_HINT = (
-    "suggest 只用在改文档：书页（或推送到平板的页）上印刷的内容，按改动规则第④条，一处一条，anchor 或 box 指着要改的那块，"
+    "suggest 只用在改文档：文档页（或推送到平板的页）上印刷的内容，按改动规则第④条，一处一条，anchor 或 box 指着要改的那块，"
     "text 写改成什么（如「改为：……」「删去这句」）。我自己写的字有错，用批改符号（strike 写改成什么、insert、cross 写理由），不用 suggest："
     "指着手写的字或写在空白本子上的 suggest，草稿纸只当一条短批注画，没有 ✓ ×。"
     "我在平板上点建议框旁的 ✓ / ×，决定随我下一次交上来的消息带给你，照那里说的做。"
@@ -627,7 +644,7 @@ SUGGEST_HINT = (
 # 一次只办一个文件、留底在哪）在插件 ink_edit 的说明和它的返回里（edit_go、EDIT_PENDING、EDIT_IGNORED、edit_offline），这里只留
 # 什么时候要先调它；「从留底拿旧版回来盖掉现在这份也算改文件」是 2026-11-16 用户定的那一句，缩进括号里留着
 FILE_HINT = (
-    "改文件：要改一份已导入草稿纸的文档（我交上来的书页对应的原文件、我在对话里点名的；从留底拿旧版回来盖掉现在这份也算），"
+    "改文件：要改一份已导入草稿纸的文档（我交上来的文档页对应的原文件、我在对话里点名的；从备份拿旧版回来盖掉现在这份也算），"
     "动手前先调 mcp__inkpad__ink_edit，照它的说明和返回做。"
 )
 
@@ -635,9 +652,9 @@ FILE_HINT = (
 EDIT_PENDING = ("用户还没选（卡片留在平板顶上）。这一轮就停在这里等着：不要替用户选，也不要先动这个文件；"
                 "用户选了，会作为一条新消息（【草稿纸·回答】）送来，到时按消息里说的带上 mode 再调一次 ink_edit。")
 EDIT_WITHDRAWN = "这张卡片已经撤下了：这个文件刚才已经带着 mode 调过 ink_edit、办好了，照那一次的返回做。"
-EDIT_IGNORED = ("用户忽略了，这次不要改这个文件（没有留底，也没有建新文件，原文件没动）。不要再问同一个问题；"
+EDIT_IGNORED = ("用户忽略了，这次不要改这个文件（没有备份，也没有建新文件，原文件没动）。不要再问同一个问题；"
                 "需要的话在对话里说明这次没改。")
-IMPORT_REMIND = ("提醒：这个文件在上次导入之后改过，留底里却没有那之后的记录。如果是你改的，说明改之前没先调 mcp__inkpad__ink_edit，"
+IMPORT_REMIND = ("提醒：这个文件在上次导入之后改过，备份里却没有那之后的记录。如果是你改的，说明改之前没先调 mcp__inkpad__ink_edit，"
                  "用户在平板上撤不回这次修改；下次改已导入的文档，动手前先调它。是用户自己改的就不用管。")
 
 
@@ -668,14 +685,14 @@ def edit_go(mode, original, target, title, local=False):
     """ink_edit 办好之后给 Claude 的话：该改哪个文件，改完怎么做。title：平板上对应的本子名（没导入过是 None）。
     local：对应的那本设成了「只在本地」（2026-11-16）：不说它叫什么，告诉 Claude 改完别导入（导入会被拦下）。"""
     if mode == "overwrite":
-        head = f"可以改了：改 {original} 本身（覆盖原文件；改之前的样子已经留底，用户在平板上能撤回）。"
+        head = f"可以改了：改 {original} 本身（覆盖原文件；改之前的样子已经备份，用户在平板上能撤回）。"
     else:
         head = f"已经另存了一份：{target}（和原文件一模一样）。改这个新文件，原文件 {original} 不要动。"
     if local:
         return head + ("这个文件在平板上对应的那本设成了只在本地：改完不要用 mcp__inkpad__ink_import 导入（会被拒绝），平板上那本不跟着换；"
-                       "要换，请用户在平板抽屉里点「这本发往」选一个对话（就取消了只在本地）。")
+                       "要换，请用户在平板侧边栏里点「这本发往」选一个对话（就取消了只在本地）。")
     if not title:
-        return head + ("这个文件没有导入过草稿纸，平板上没有对应的本子（留底照样做了）；要放到平板上，改完用 mcp__inkpad__ink_import 导入"
+        return head + ("这个文件没有导入过草稿纸，平板上没有对应的本子（已照常备份）；要放到平板上，改完用 mcp__inkpad__ink_import 导入"
                        + (" " + target if mode == "saveas" else "它") + "。")
     switch = "，以后再改，改的是这个新文件" if mode == "saveas" else ""
     return head + (f"改完用 mcp__inkpad__ink_import 导入 {target}，平板上的《{title}》原地换成新版{switch}；"
@@ -685,7 +702,7 @@ def edit_go(mode, original, target, title, local=False):
 def build_undo_message(u):
     """用户在平板上撤回了一次修改：告诉改它的那个对话（存回 PDF 的告诉这本发往的对话），不用回复。
     u 是 server.undo_book 的结果：{action, mode, path, saved_as, file, t, aside, left, warning}。"""
-    when = f"（{str(u.get('t') or '').replace('T', ' ')} 留的底）" if u.get("t") else ""
+    when = f"（{str(u.get('t') or '').replace('T', ' ')} 的备份）" if u.get("t") else ""
     if u.get("action") == "switched":
         body = (f"我在平板上撤回了那次另存：平板上那本换回了原文件 {u.get('path')}；另存出来的 {u.get('saved_as')} 留在电脑上，没删。"
                 "之后再改，改的是原文件（照旧先调 mcp__inkpad__ink_edit）。")
@@ -694,7 +711,7 @@ def build_undo_message(u):
     else:
         body = f"我在平板上撤回了对 {u.get('path')} 的上一次修改：电脑上的文件回到了那次修改之前{when}，平板上那本也换回去了。"
     if u.get("aside"):
-        body += f"那次修改之后这个文件又改过；撤回前，当时那份另留在 {u['aside']}，要用可以从那里拿回。"
+        body += f"那次修改之后这个文件又改过；撤回前，当时那份已备份到 {u['aside']}，要用可以从那里拿回。"
     if u.get("warning"):
         body += f"（{u['warning']}）"
     return "【草稿纸·撤回】" + body + "这条只是告诉你，不用回复，也不用动手。"
@@ -742,14 +759,15 @@ SKETCH_HINT = ("讲不清的画出来：方框图、流程用 sketch，要准确
                "怎么给见 mcp__inkpad__ink_reply 的说明。")
 
 # 确认字迹：插件连着等 25 + 20 秒（register.tsx 的 waitConfirm）；等多久、等不到怎么办写在等不到时的返回里（插件的 CONFIRM_LATE，
-# 2026-11-16 规则瘦身 C 组从这里挪过去），这里只留「读不准不要猜、先问」
+# 2026-11-16 规则瘦身 C 组从这里挪过去），这里只说明看图时什么情况要问
 CONFIRM_HINT = (
-    "读不准、或和电脑识别不一致又关系到意思的字迹（字、符号、下标、数字）不要猜：先用 mcp__inkpad__ink_confirm 在平板上问我，"
-    "拿到回答再往下写。"
+    "图里本身读不准、且关系到意思的字迹（字、符号、下标、数字）不要猜：先用 mcp__inkpad__ink_confirm 在平板上问我，"
+    "拿到回答再往下写；图里清晰可辨时直接以图为准，不必因电脑识别拆错或形近字误识而犹豫。"
 )
 
 
-def build_scan_message(title, infos, sub_id, origin="claude", only_new=False, skipped_old=0, truncated=0, owed=None, size=None):
+def build_scan_message(title, infos, sub_id, origin="claude", only_new=False, skipped_old=0, truncated=0,
+                       owed=None, size=None, memory=None):
     """整本检测：一本里写过字的每一页各一张图，附各页的书写过程（固定说明在对话的系统提示里，这里不附）。
 
     infos: [{no, image, label, scale, h, groups, now, first, clip, pdf?}]，groups 里 inSel 表示上次之后新写的。
@@ -763,12 +781,12 @@ def build_scan_message(title, infos, sub_id, origin="claude", only_new=False, sk
                 f"共 {len(infos)} 页）。")
     lines = [head]
     if not infos:
-        lines.append("没有符合条件的页。" + (f"（{skipped_old} 页的笔迹你之前都看过了）" if skipped_old else ""))
+        lines.append("没有符合条件的页。" + (f"（{skipped_old} 页没有新笔迹）" if skipped_old else ""))
         return "\n\n".join(lines)
-    lines.append(
-        "每页一张图，用 Read 逐页看。图里笔迹旁的灰色编号 g1、g2…… 是这一页的笔迹分组（编号每页各自从 g1 起）。"
-        "★ 是你上次看过之后我新写或擦改的，先看这些。"
-    )
+    guide = "每页一张图，用 Read 逐页看。图里笔迹旁的灰色编号 g1、g2…… 是这一页的笔迹分组（编号每页各自从 g1 起）。"
+    if any(g.get("inSel") for p in infos for g in p["groups"]):
+        guide += "★ 是新写或擦改的笔迹，先看这些。你看过的页，从你上次看过时算起。"
+    lines.append(guide)
     notes = []
     if skipped_old:
         notes.append(f"另有 {skipped_old} 页没有新笔迹，没附上")
@@ -776,6 +794,7 @@ def build_scan_message(title, infos, sub_id, origin="claude", only_new=False, sk
         notes.append(f"页数太多，后面还有 {truncated} 页没附上（用 ink_scan 的 pages 指定页码再取）")
     if notes:
         lines.append("；".join(notes) + "。")
+    lines += memory_lines(memory or {})
     for p in infos:
         new = sum(1 for g in p["groups"] if g.get("inSel"))
         bits = [f"── 第 {p['no']} 页：{p['label']}"]
@@ -790,8 +809,10 @@ def build_scan_message(title, infos, sub_id, origin="claude", only_new=False, sk
             img += (f"（这一页很长，图缩小到 {p['scale']:.2f} 倍；看不清时用 ink_scan 的 region=[y0,y1] 放大某一段，"
                     f"页面 y 坐标 = 图里像素 ÷ {p['scale']:.2f}{off}）")
         bits.append(img)
+        if p.get("sheet"):
+            bits.append(f"字帖：{p['sheet']}（每组笔迹裁出来、统一字高，左边是编号；认字时看这张）")
         if p.get("pdf"):
-            bits.append(f"书页原文在 {p['pdf']} 第 {p.get('pdf_page', p['no'])} 页（要核对印刷内容时再读）")
+            bits.append(f"文档页原文在 {p['pdf']} 第 {p.get('pdf_page', p['no'])} 页（要核对印刷内容时再读）")
         if p.get("unplaced"):
             k = p.get("unplaced_other") or 0  # 其中别的对话写的（2026-11-17）：不全算在收消息的这个对话头上
             if k:
@@ -799,7 +820,10 @@ def build_scan_message(title, infos, sub_id, origin="claude", only_new=False, sk
                             "平板打开这一页时才会落下，图里还看不到；别重复写。")
             else:
                 bits.append(f"你之前写回这一页的 {p['unplaced']} 条批注还在排队，平板打开这一页时才会落下，图里还看不到；别重复写。")
-        if p.get("first"):
+        if p.get("first") == "other":
+            bits.append("这一页你第一次看，别的对话看过一部分：★ 是那之后新写或擦改的，先看这些；其余是纸上已有的内容，不用重新回答。"
+                        if new else "这一页你第一次看，别的对话看过；上面没有那之后新写的。")
+        elif p.get("first"):
             bits.append("这一页你第一次看，全部笔迹都算新写的。")
         elif not new:
             bits.append("这一页上次之后没有新写的。")

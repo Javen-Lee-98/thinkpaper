@@ -112,8 +112,8 @@ await crumbsAre('Zotero');
 const r1 = await rows();
 T.ok('点「Zotero」：列出最近添加的两篇和分类，没有 PDF 的那篇是灰的', (await T.visible('#isZotero')) && !(await T.visible('#isFolder')) && (await T.visible('#zq'))
   && same(r1, ['— 最近添加', TITLE, '无 PDF 的专利 [灰]', '— 分类', '数学']), r1);
-const small = await js(`[...document.querySelectorAll('#zList .is-item small')].map((x) => x.textContent)`);
-T.ok('每篇下面写着作者、年份、类型', same(small, ['Li 等 · 2022 · 期刊文章', '王 · 2020 · 专利 · 没有 PDF']), small);
+const small = await js(`[...document.querySelectorAll('#zList .is-item small')].map((x) => [...x.children].map((part) => part.textContent))`);
+T.ok('每篇下面写着作者、年份、类型', same(small, [['Li 等', '2022', '期刊文章'], ['王', '2020', '专利', '没有 PDF']]), small);
 T.ok('服务问的是假接口：按添加时间取最近的、取顶层分类', asked('/items/top').length === 1 && asked('/items/top')[0].sort === 'dateAdded' && !asked('/items/top')[0].q && asked('/collections/top').length === 1, zseen);
 await toasts();
 await tapRow('无 PDF 的专利');

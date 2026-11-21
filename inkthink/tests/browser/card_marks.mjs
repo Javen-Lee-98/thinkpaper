@@ -22,7 +22,7 @@ const T = await boot({ name: 'card-marks', pages: 2 });
 const js = T.evalJS;
 const S = (expr) => js(`(() => { const S = window.__ink.S; return ${expr}; })()`);
 const waitPen = () => sleep(1150); // 笔刚用过的一秒内手指不算（手掌）
-const PORTRAIT = { width: 834, height: 1194, deviceScaleFactor: 1, mobile: true }, LANDSCAPE = { width: 1194, height: 834, deviceScaleFactor: 1, mobile: true };
+const PORTRAIT = { width: 834, height: 1194, deviceScaleFactor: 1, mobile: true }, NARROW = { width: 430, height: 932, deviceScaleFactor: 1, mobile: true };
 
 // ---- 小工具
 // 用笔在屏幕坐标上画一笔（pointerType 为 pen 的鼠标事件）
@@ -225,15 +225,16 @@ C = await openBadge(w1.id);
 L1 = await rectOf('#acBody .ac-line');
 T.ok('刷新后打开卡片：红字画出来了，相对那一行字的位置和写的时候一样', Boolean(C) && C.marks.length === 1 && near(relTo(C.marks[0], L1, C.k), relA), [relA, C && relTo(C.marks[0], L1, C.k)]);
 
-// ================= 6. 换一个屏幕大小（横过来）：卡片按固定宽度排版、整体放大，红字还对着原来那一行
-await T.cdp('Emulation.setDeviceMetricsOverride', LANDSCAPE);
+// ================= 6. 换一个屏幕大小（窄屏）：卡片按固定宽度排版、整体缩小，红字还对着原来那一行
+// （2026-11-21 起 900 以下的屏幕上卡片放宽到 460，834 的竖屏和横屏一样宽，换成窄屏才看得出缩放）
+await T.cdp('Emulation.setDeviceMetricsOverride', NARROW);
 await sleep(1200);
 C = await openBadge(w1.id);
 L1 = await rectOf('#acBody .ac-line');
 const relL = C && relTo(C.marks[0], L1, C.k);
-T.ok('横屏：卡片宽了、整体放大了（缩放倍数变了）', Boolean(C) && Math.abs(C.k - k0) > 0.05 && C.w > 440, [k0, C && C.k, C && C.w]);
-T.ok('横屏：红字相对它压着的那一行字的位置不变（固定宽度下的单位）', near(relL, relA), [relA, relL]);
-const SHOT4 = await T.shot('4-card-landscape.png');
+T.ok('窄屏：卡片窄了、整体缩小了（缩放倍数变了）', Boolean(C) && Math.abs(C.k - k0) > 0.05 && C.w < 440, [k0, C && C.k, C && C.w]);
+T.ok('窄屏：红字相对它压着的那一行字的位置不变（固定宽度下的单位）', near(relL, relA), [relA, relL]);
+const SHOT4 = await T.shot('4-card-narrow.png');
 await T.cdp('Emulation.setDeviceMetricsOverride', PORTRAIT);
 await sleep(1200);
 [px, py] = await T.screenOf(150, 900);

@@ -1,11 +1,11 @@
 // 卡片上的「再短点」「展开讲」（2026-11-17 用户定「事后一键」，细节是用户不在时暂定的；《产品定义》第 2 节「蓝字摊在纸上、回答长短怎么控制」）。查：
-// 1. 收着的长回答（圈号 2，A 写的）：卡片底下有「再短点」「展开讲」；点「再短点」——上方说一句，那个钮写「已交」、两个钮都先不能点，
+// 1. 收着的长回答（圈号 2，A 写的）：卡片底下有「再短点」「展开讲」；点「再短点」——上方说一句，那个钮写「已发送」、两个钮都先不能点，
 //    写它的对话 A 收到一次投递（只一次）：说点了圈号 2 的「再短点」、原来的回答、怎么写回（card 填 2）；B 什么都没收到；
-//    刷新后再打开还是「已交」；
+//    刷新后再打开还是「已发送」；
 // 2. A 照说的回（write + card）：接在卡片下面（记着是「再短点」、是 A 写的），不出新的圈号；两个钮恢复；
 // 3. 摊开的长回答（圈号 1）：点开卡片点「展开讲」；A 回的时候没写 card（服务按这次投递补上）：接在卡片下面，纸上摊的换成新的那一段；
-// 3b.（2026-11-18 外部审查后补）「已交」：连点两下只交一份；到点（这里把十分钟调成 2.5 秒）卡片开着也恢复；
-//    恢复后再点一次（新请求），旧请求的回应先到不清掉新请求的「已交」，新请求的回应到了才清；交的时候翻了页，「已交」记在原来那一页上；
+// 3b.（2026-11-18 外部审查后补）「已发送」：连点两下只交一份；到点（这里把十分钟调成 2.5 秒）卡片开着也恢复；
+//    恢复后再点一次（新请求），旧请求的回应先到不清掉新请求的「已发送」，新请求的回应到了才清；交的时候翻了页，「已发送」记在原来那一页上；
 // 3c. 卡片上的红字随一次「AI」交出去了，又点了「再短点」：重写的回应先到，不算回应了那些红字（on 是空的），那次「AI」的回应到了才算；
 // 4. 写它的对话不在了（C 写的圈号 3，C 已经 20 秒没来）：这本原来发往 C，点「再短点」先弹出选对话的单子；选了 B，B 收到，
 //    消息里说这条是「old」的对话写的（不是你）。
@@ -71,7 +71,7 @@ T.ok('（前提）圈号 2 的卡片：底下有「再短点」「展开讲」�
 await T.tap('#acShorter');
 C = await cardUp();
 T.ok('点了「再短点」：上方说请 A 写短一点', (await toasts()).includes('已请「paper」把圈号 2 写短一点'), await toasts());
-T.ok('那个钮写「已交」（浅蓝），两个钮都先不能点', Boolean(C) && C.shorter.text === '已交' && C.shorter.sent && C.shorter.disabled && C.longer.disabled && C.longer.text === '展开讲', C);
+T.ok('那个钮写「已发送」（浅蓝），两个钮都先不能点', Boolean(C) && C.shorter.text === '已发送' && C.shorter.sent && C.shorter.disabled && C.longer.disabled && C.longer.text === '展开讲', C);
 await T.shot('c1-sent.png');
 const r1 = await T.waitSub('A', 40);
 await sleep(800); // 多等一会儿：要是交了两份，第二份这时也到了
@@ -89,7 +89,7 @@ await T.reload();
 await noFlow();
 await watchToasts();
 C = await openBadge(w2.id);
-T.ok('刷新后再打开：还是「已交」', Boolean(C) && C.shorter.text === '已交' && C.shorter.disabled, C);
+T.ok('刷新后再打开：还是「已发送」', Boolean(C) && C.shorter.text === '已发送' && C.shorter.disabled, C);
 
 // ================= 2. A 照说的回：接在卡片下面，不出新的圈号，钮恢复
 const rep2 = await T.post('/bridge/reply', { sid: 'A', submission: r1.id, items: [{ type: 'write', card: 2, q: '再短点', text: '因为单价不变。' }] });
@@ -101,7 +101,7 @@ T.ok('接的那一段：新写的回答，记着是「再短点」、是 A 写�
   && seg2.author && seg2.author.sid === 'A', seg2);
 T.ok('不出新的圈号', (await writes()) === 2);
 C = await cardUp();
-T.ok('卡片里看得到那一段，前面写「按「再短点」重写：」（不是「红字：」），钮恢复成「再短点」「展开讲」', Boolean(C) && C.segs.some((s) => s.text.includes('因为单价不变。') && s.mq === '按「再短点」重写：')
+T.ok('卡片里看得到那一段，前面写「已改短：」（不是「红字：」），钮恢复成「再短点」「展开讲」', Boolean(C) && C.segs.some((s) => s.text.includes('因为单价不变。') && s.mq === '已改短：')
   && !C.body.includes('红字') && C.shorter.text === '再短点' && !C.shorter.disabled && !C.longer.disabled && !('ask' in a2), [C, a2.ask]);
 await T.shot('c2-reply.png');
 await js(`window.__ink.closeCard()`);
@@ -118,7 +118,7 @@ const r3 = await T.waitSub('A', 40), t3 = r3 ? r3.text : '';
 T.ok('点「展开讲」：A 收到，说是圈号 1 的「展开讲」（不带「这次要的长短」）', t3.startsWith('【草稿纸·重写】我在平板上点了圈号 1 那张卡片上的「展开讲」：请把这条回答展开讲')
   && !t3.includes('这次要的长短') && t3.includes('一条 write（再短也用 write，不用 note），card 填 1'), t3.slice(0, 300));
 C = await cardUp();
-T.ok('「展开讲」写「已交」', Boolean(C) && C.longer.text === '已交' && C.longer.sent, C);
+T.ok('「展开讲」写「已发送」', Boolean(C) && C.longer.text === '已发送' && C.longer.sent, C);
 const NEW = '九点出门比较稳：\n路上要一个小时，十点前能到；\n回来时避开晚高峰。';
 const rep3 = await T.post('/bridge/reply', { sid: 'A', submission: r3.id, items: [{ type: 'write', q: '展开讲', text: NEW }] });
 T.ok('（前提）收下了', rep3.ok === true, rep3);
@@ -134,7 +134,7 @@ T.ok('不出新的圈号', (await writes()) === 2);
 await T.shot('c3-respread.png');
 await js(`window.__ink.closeCard()`);
 
-// ================= 3b. 「已交」
+// ================= 3b. 「已发送」
 const askOf = async (id) => (await item(id) || {}).ask || null;
 const reply = (sub, text, extra = {}) => T.post('/bridge/reply', { sid: 'A', submission: sub.id, items: [Object.assign({ type: 'write', card: 2, text }, extra)] });
 const segsOf = async (id) => ((await item(id)) || {}).more || [];
@@ -146,7 +146,7 @@ const d1 = await T.waitSub('A', 40);
 await sleep(1200);
 const d1b = await T.poll('A');
 T.ok('连点两下「展开讲」：只交了一份', Boolean(d1) && !d1b, [d1 && d1.id, d1b && d1b.id]);
-T.ok('点下去就写「已交」', ((await cardUp()) || {}).longer && (await cardUp()).longer.text === '已交', await cardUp());
+T.ok('点下去就写「已发送」', ((await cardUp()) || {}).longer && (await cardUp()).longer.text === '已发送', await cardUp());
 await reply(d1, '展开讲的说法。');
 T.ok('（前提）回应接上，钮恢复', await T.waitFor(`!(window.__ink.S.page.ai.find((o) => o.id === ${JSON.stringify(w2.id)}) || {}).ask`, 10000));
 // ③ 到点恢复：卡片一直开着，也不用重新打开
@@ -154,25 +154,25 @@ const WAIT0 = await S('S.roundWait');
 await S('(S.roundWait = 2500, 1)');
 await T.tap('#acShorter');
 const d2 = await T.waitSub('A', 40);
-T.ok('（前提）点了「再短点」：已交', Boolean(d2) && (await cardUp()).shorter.text === '已交' && (await cardUp()).longer.disabled);
+T.ok('（前提）点了「再短点」：已发送', Boolean(d2) && (await cardUp()).shorter.text === '已发送' && (await cardUp()).longer.disabled);
 await sleep(3000);
 C = await cardUp();
 T.ok('到点（2.5 秒）没回：开着的卡片上两个钮恢复，能再点', Boolean(C) && C.id === w2.id && C.shorter.text === '再短点' && !C.shorter.disabled && !C.longer.disabled, C);
-// ② 恢复后再点一次（新请求）：旧请求的回应先到，不清掉新请求的「已交」
+// ② 恢复后再点一次（新请求）：旧请求的回应先到，不清掉新请求的「已发送」
 await T.tap('#acShorter');
 const d3 = await T.waitSub('A', 40);
 const ask3 = await askOf(w2.id);
-T.ok('（前提）又交了一份：「已交」记着新请求', Boolean(d3) && Boolean(ask3) && ask3.req === d3.id, [ask3, d3 && d3.id]);
+T.ok('（前提）又交了一份：「已发送」记着新请求', Boolean(d3) && Boolean(ask3) && ask3.req === d3.id, [ask3, d3 && d3.id]);
 await reply(d2, '旧请求的回应。');
 T.ok('（前提）旧请求的回应接上了', await T.waitFor(`(window.__ink.S.page.ai.find((o) => o.id === ${JSON.stringify(w2.id)}).more || []).some((m) => m.text === '旧请求的回应。')`, 10000));
 const ask3b = await askOf(w2.id);
 C = await cardUp();
-T.ok('旧请求的回应先到：新请求的「已交」还在', Boolean(ask3b) && ask3b.req === d3.id && Boolean(C) && C.shorter.text === '已交', [ask3b, C && C.shorter]);
+T.ok('旧请求的回应先到：新请求的「已发送」还在', Boolean(ask3b) && ask3b.req === d3.id && Boolean(C) && C.shorter.text === '已发送', [ask3b, C && C.shorter]);
 await reply(d3, '新请求的回应。');
-T.ok('新请求的回应到了：「已交」清掉', await T.waitFor(`!(window.__ink.S.page.ai.find((o) => o.id === ${JSON.stringify(w2.id)}) || {}).ask`, 10000));
+T.ok('新请求的回应到了：「已发送」清掉', await T.waitFor(`!(window.__ink.S.page.ai.find((o) => o.id === ${JSON.stringify(w2.id)}) || {}).ask`, 10000));
 await S(`(S.roundWait = ${WAIT0}, 1)`);
 await js(`window.__ink.closeCard()`);
-// ④ 交的时候（请求还没回来）翻到第 2 页：「已交」记在原来那一页（第 1 页）上、存回电脑，第 2 页不动
+// ④ 交的时候（请求还没回来）翻到第 2 页：「已发送」记在原来那一页（第 1 页）上、存回电脑，第 2 页不动
 await js(`(() => { const f = window.fetch; window.__slowRedo = true;
   window.fetch = (u, o) => (String(u).includes('/api/redo') && window.__slowRedo ? new Promise((r) => setTimeout(r, 1500)).then(() => f(u, o)) : f(u, o)); return 1; })()`);
 C = await openAns(w2.id);
@@ -183,14 +183,14 @@ await sleep(800);
 await T.saved();
 const f1 = T.pageFile('scratch', 0), f2 = T.pageFile('scratch', 1);
 const onDisk = f1 && f1.ai.find((a) => a.id === w2.id);
-T.ok('交的时候翻了页：第 1 页存回电脑的那一条记着「已交」和这次的请求', Boolean(d4) && Boolean(onDisk) && onDisk.ask && onDisk.ask.want === 'brief' && onDisk.ask.req === d4.id, [d4 && d4.id, onDisk && onDisk.ask]);
+T.ok('交的时候翻了页：第 1 页存回电脑的那一条记着「已发送」和这次的请求', Boolean(d4) && Boolean(onDisk) && onDisk.ask && onDisk.ask.want === 'brief' && onDisk.ask.req === d4.id, [d4 && d4.id, onDisk && onDisk.ask]);
 T.ok('第 2 页没被改动（没有长回答、没多东西）', !f2 || !(f2.ai || []).length, f2 && f2.ai);
 await js(`(window.__slowRedo = false, 1)`);
 await T.openPage(0);
 await noFlow();
-T.ok('翻回第 1 页：还是「已交」', Boolean(await askOf(w2.id)) && (await askOf(w2.id)).req === d4.id);
+T.ok('翻回第 1 页：还是「已发送」', Boolean(await askOf(w2.id)) && (await askOf(w2.id)).req === d4.id);
 await reply(d4, '翻页时交的那份的回应。');
-T.ok('它的回应到了：「已交」清掉', await T.waitFor(`!(window.__ink.S.page.ai.find((o) => o.id === ${JSON.stringify(w2.id)}) || {}).ask`, 10000));
+T.ok('它的回应到了：「已发送」清掉', await T.waitFor(`!(window.__ink.S.page.ai.find((o) => o.id === ${JSON.stringify(w2.id)}) || {}).ask`, 10000));
 
 // ================= 3c. 卡片上的红字随「AI」交出去了，又点了「再短点」：重写的回应先到，不算回应了那些红字
 const penAt = async (pts, wait = 300) => {
@@ -252,13 +252,13 @@ C = await openBadge(w3.id);
 T.ok('（前提）圈号 3 的卡片开了', Boolean(C) && C.id === w3.id, C);
 await T.tap('#acShorter');
 T.ok('写它的对话不在了、这本发往的也不在了：先弹出选对话的单子', await T.visible('#targetPick'), await T.text('#targetPickHead'));
-T.ok('还没交出去（钮没写「已交」）', !(await item(w3.id)).ask);
+T.ok('还没交出去（钮没写「已发送」）', !(await item(w3.id)).ask);
 await T.shot('c4-pick.png');
 await T.tap('#targetPickList button[data-sid=B]', 800);
 const r4 = await T.waitSub('B', 40), t4 = r4 ? r4.text : '';
 T.ok('选了 B：B 收到，说点了圈号 3 的「再短点」', t4.startsWith('【草稿纸·重写】我在平板上点了圈号 3 那张卡片上的「再短点」'), t4.slice(0, 200));
 T.ok('消息里说这条是「old」的对话写的（不是你），附原文', t4.includes('这条回答是「old」的对话写的（不是你）') && t4.includes('原来的回答（问：要带什么？）'), t4.slice(0, 500));
 T.ok('上方说请了 B', (await toasts()).includes('已请「idea」把圈号 3 写短一点'), await toasts());
-T.ok('圈号 3 记着交了（「已交」）', Boolean((await item(w3.id)).ask) && (await item(w3.id)).ask.want === 'brief');
+T.ok('圈号 3 记着交了（「已发送」）', Boolean((await item(w3.id)).ask) && (await item(w3.id)).ask.want === 'brief');
 
 await T.finish();

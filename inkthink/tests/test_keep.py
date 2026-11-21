@@ -165,7 +165,7 @@ class KeepUndoTest(Base):
         self.assertFalse(self.k.root.exists())  # 出错时什么都没建
         r = self.k.undo(p)
         self.assertEqual((r["ok"], r["action"]), (False, "nothing"))
-        self.assertIn("没有留底", r["message"])
+        self.assertIn("没有备份", r["message"])
         self.assertEqual(self.k.history(p), [])
 
     def test_layout_on_disk(self):
@@ -455,7 +455,7 @@ class DamageTest(Base):
                     r = self.k.undo(p)
                 self.assertFalse(r["ok"])
                 self.assertEqual(r["action"], "failed")
-                self.assertIn("留底还在", r["message"])
+                self.assertIn("备份还在", r["message"])
                 self.assertEqual(p.read_bytes(), blob("2"))
                 self.assertEqual(self.k.history(p), before)
                 self.assertTrue(Path(before[0]["copy"]).is_file())

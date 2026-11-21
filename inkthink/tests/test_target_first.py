@@ -49,7 +49,7 @@ class FirstSendPicksTargetTest(unittest.TestCase):
         self.assertTrue(self.app.target_unset("scratch"))
         st, r = self.j("POST", "/api/send", send_payload())
         self.assertEqual((st, r.get("pick")), (410, True), r)
-        self.assertIn("还没选发往哪个对话", r["error"])
+        self.assertIn("还没选发往的对话", r["error"])
         st, r = self.j("POST", "/api/send-all", {"nb": "scratch", "target": "", "only_new": False})
         self.assertEqual((st, r.get("pick")), (410, True), r)
         self.assertEqual(self.queued(), {})                       # 谁都没收到

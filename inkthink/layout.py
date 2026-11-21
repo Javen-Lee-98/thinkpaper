@@ -15,7 +15,7 @@ KEY_RE = re.compile(r"^(p\d{4}|b[0-9a-f]{8})$")
 
 def file_stem(key):
     if not KEY_RE.match(key or ""):
-        raise KeyError(f"页的键不对：{key}")
+        raise KeyError("页面信息已过期，请刷新重试")
     return ("page-" + key[1:]) if key[0] == "p" else ("blank-" + key[1:])
 
 
@@ -102,7 +102,7 @@ class Layout:
 
     def delete(self, i):
         if len(self.pages) <= 1:
-            raise ValueError("最后一页不能删")
+            raise ValueError("无法删除最后一页")
         e = self.entry(i)
         self.hidden.append({"entry": e, "after": self.pages[i - 1]["key"] if i > 0 else None, "t": int(time.time())})
         del self.pages[i]

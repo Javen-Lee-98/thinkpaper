@@ -4,7 +4,7 @@
 // 2. 手指点小蓝点：那条批注在旁边浮出来（一张窄的小卡片，原来那几行字，没有「问：」，和长回答的卡片样子不同），点上带一圈；
 //    手指点别处：收回。笔点小蓝点：浮出来，这一点不留作笔迹；在别处落笔：收回，那一笔照常写上。
 // 3. 红笔写在展开着的第二条上：不收（是批注、追问）。
-// 4. 红笔、黑笔落在浮出的小卡片里都收回。另放入一笔旧版小卡片里的红字，检查它还能照旧交出去。
+// 4. 红笔、黑笔落在浮出的小卡片里都收回。另放入一笔旧版小卡片里的红字，核对它还能照旧交出去。
 // 5. 交稿后旧红字在卡片里不错位；写在第二条上的红字仍在纸上，消息写明批的是哪条蓝字。
 //    第三条仍是蓝点，整页图画出点，消息附上原文。圈号有数字，比蓝点大。
 //    旧卡片还能接着回；再写一笔红字交稿，只交没答过的那笔。
@@ -142,7 +142,7 @@ for (const [tool, name] of [['red', '红笔'], ['pen', '黑笔']]) {
   T.ok(name + '落在小卡片的字上，卡片收回，纸上和卡片里都没多一笔', !(await card()) && n1.isDot && !n1.marks?.length && !n1.red && (await strokes()).length === nS + 1);
 }
 
-// 旧版允许在小卡片上写红字。给第一条放入那时存下的换算和笔迹，保留红点、投递和位置的兼容检查。
+// 旧版允许在小卡片上写红字。给第一条放入那时存下的换算和笔迹，保留红点、投递和位置的兼容核对。
 await js(`(() => { const a = window.__ink.S.page.ai.find((o) => o.id === ${JSON.stringify(n1.id)});
   a.popMap = { x0: a.lay.x - 6, y0: a.lay.y - 6, w: a.lay.w + 12, h: a.lay.h + 46, u: 1 };
   a.marks = [{ id: 'old-red', blk: 'a', c: 'r', w: 2, t0: Date.now(), pts: [[26, 30, .5, 0], [58, 32, .5, 40], [84, 30, .5, 80]] }];
@@ -298,7 +298,7 @@ n4 = await note(N4);
 await js('(window.__toasts = [], 1)');
 await T.pen(line(n4.tb[0] - 6, (n4.tb[1] + n4.tb[3]) / 2, n4.tb[2] - n4.tb[0] + 12, 8));
 const toasts = await js('window.__toasts');
-T.ok('英文界面：收成小蓝点时屏幕上方那句是英文', (await note(N4)).isDot && toasts.includes('A note under your writing folded into a small blue dot. Tap it to read'), toasts);
+T.ok('英文界面：收成小蓝点时屏幕上方那句是英文', (await note(N4)).isDot && toasts.includes('Note collapsed into a blue dot. Tap to view.'), toasts);
 
 console.error('截图：\n' + SHOTS.join('\n'));
 T.ok('页面没有报错', !T.errors.length, T.errors);

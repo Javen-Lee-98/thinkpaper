@@ -97,7 +97,7 @@ def clean_name(name):
     name = "".join(c for c in str(name or "") if c.isprintable())
     name = " ".join(name.split())[:NAME_MAX]
     if not name:
-        raise ValueError("名字是空的")
+        raise ValueError("请输入名称")
     return name
 
 
@@ -169,7 +169,7 @@ def forget(folders, nb):
 def move(folders, nb, fid):
     """把这本放进 fid 那个文件夹（先从别的文件夹里拿出来）；fid 为空就是移出文件夹。"""
     if nb in FIXED:
-        raise ValueError("草稿本不能放进文件夹")
+        raise ValueError("草稿本无法移入文件夹")
     target = find(folders, fid) if fid else None
     forget(folders, nb)
     if target is not None:
@@ -255,7 +255,7 @@ def place(folders, seq, x, into="", after=None, before=None):
     位置见 _insert。本子换了层的顺带放进、移出文件夹（只放进、不挪位置的照旧用 move）。返回 into 那个文件夹（最外层是 None）。
     排出来和原来的顺序一样时不记（见文件开头）。"""
     if x in FIXED:
-        raise ValueError("草稿本不能挪")
+        raise ValueError("草稿本无法移动")
     is_folder = any(f["id"] == x for f in folders)
     if not is_folder and x not in seq:
         raise KeyError(f"没有这个本子：{x}")

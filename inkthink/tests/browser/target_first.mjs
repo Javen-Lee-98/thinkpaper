@@ -32,7 +32,7 @@ await sleep(30);
 await T.post('/bridge/active', { sid: 'P2', hint: '核对参考文献' });
 await sleep(30);
 await T.post('/bridge/active', { sid: 'I', hint: '修草稿纸的存页' });
-// 论文文件夹里的一个对话（P1）报出了这份文件；用户在平板上点「加入」
+// 论文文件夹里的一个对话（P1）报出了这份文件；用户在平板上点「导入」
 await T.post('/bridge/offer', { sid: 'P1', files: [{ path: join(PAPER, '论文稿.pdf') }] });
 const oid = (await T.apiJson('/api/offers'))[0].id;
 const added = await T.apiJson('/api/offer-accept', { method: 'POST', body: JSON.stringify({ id: oid }), headers: { 'Content-Type': 'application/json' } });
@@ -41,7 +41,7 @@ await T.openNotebook(added.nb, 0);
 
 const drawer = async (open) => { if ((await T.visible('#drawer')) !== open) await T.tap('#nbChip'); await sleep(300); };
 const items = () => js(`[...document.querySelectorAll('#targetPickList > *')].map((e) => ({ cls: e.className, sid: e.dataset.sid || '', id: e.id,
-  check: Boolean(e.querySelector('.tp-check')), on: e.classList.contains('on'), text: e.textContent }))`);
+  check: Boolean(e.querySelector('.tp-check')), on: e.classList.contains('on'), text: [...e.children].map((part) => part.textContent).join(' ') }))`);
 const sentToNow = async () => { const got = []; for (const s of SESS) if (await T.poll(s.sid)) got.push(s.sid); return got.join('+'); };
 const sentTo = async () => { for (let i = 0; i < 40; i++) { const got = await sentToNow(); if (got) return got; await sleep(250); } return ''; };
 let y = 200;
@@ -64,10 +64,10 @@ T.ok('顶上写「这本还没选发往哪个对话。发往：」', head === '�
 const L = await items();
 const heads = L.filter((r) => r.cls.split(' ')[0] === 'tp-folder');
 T.ok('文件所在的文件夹（paper）排在最前、标着「文件在这个文件夹里」；别的文件夹（最近打字的 idea）排在后面、不标',
-  heads.length === 2 && heads[0].text === 'paper · 文件在这个文件夹里' && /\bnear\b/.test(heads[0].cls) && heads[1].text === 'idea' && !/\bnear\b/.test(heads[1].cls), heads);
+  heads.length === 2 && heads[0].text === 'paper 文件在这个文件夹里' && /\bnear\b/.test(heads[0].cls) && heads[1].text === 'idea' && !/\bnear\b/.test(heads[1].cls), heads);
 T.ok('每个对话排在自己的文件夹下面（论文文件夹里两个都在，最近打字的 P2 在前）', L.slice(0, 5).map((r) => r.sid || r.cls.split(' ')[0]).join() === 'tp-folder,P2,P1,tp-folder,I', L.map((r) => r.sid || r.cls));
 T.ok('没有哪一行打着 ✓、是选中的样子（不替用户定）', !L.some((r) => r.check || r.on), L.filter((r) => r.check || r.on));
-T.ok('最下面照样有「不发给 Claude（只在本地）」', L[L.length - 1].id === 'tpLocal', L[L.length - 1]);
+T.ok('最下面照样有「不发给 AI（只在本地）」', L[L.length - 1].id === 'tpLocal', L[L.length - 1]);
 await sleep(1200);
 T.ok('这时谁都没收到', (await sentToNow()) === '', null);
 await T.shot('2-first-pick.png');
@@ -102,13 +102,13 @@ await T.go('&lang=en');
 await T.openNotebook(added2.nb, 0);
 await drawer(true);
 const rowEn = await T.text('#actTarget');
-T.ok('英文界面：抽屉里那一行', rowEn === 'Sends to: not chosen yet (you pick when you tap AI) ▾', rowEn);
+T.ok('英文界面：抽屉里那一行', rowEn === 'Send to: Not chosen yet (you pick when you tap AI) ▾', rowEn);
 await drawer(false);
 await write();
 await T.tap('#check');
 T.ok('英文界面：点 AI 也先弹单子', await pickUp());
 const headEn = await T.text('#targetPickHead'), tagEn = await js(`(document.querySelector('#targetPickList .tp-near') || {}).textContent || ''`);
-T.ok('英文界面：单子顶上那句和文件夹后面的标记是英文', headEn === 'No session has been chosen for this notebook yet. Send it to:' && tagEn === 'the file is in this folder', [headEn, tagEn]);
+T.ok('英文界面：单子顶上那句和文件夹后面的标记是英文', headEn === 'No conversation has been chosen for this notebook yet. Send it to:' && tagEn === 'The file is in this folder', [headEn, tagEn]);
 await T.tap('#targetPickList button[data-sid=P2]', 600);
 T.ok('英文界面：选了 P2 就交给 P2', (await sentTo()) === 'P2');
 

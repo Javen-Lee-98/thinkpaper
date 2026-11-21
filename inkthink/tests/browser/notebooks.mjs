@@ -38,13 +38,17 @@ const rowOf = (title) => `#nbList .nb-item:has(.nb-name[title=${JSON.stringify(t
 const cur = () => js(`({ id: window.__ink.S.nb.id, title: window.__ink.S.nb.title, paper: window.__ink.S.nb.paper, h: window.__ink.S.nb.sizes[0].h, baseH: window.__ink.S.baseH,
   chip: document.querySelector('#chipName').textContent, strokes: window.__ink.S.page.strokes.filter((s) => !s.erasedAt).map((s) => s.id) })`);
 const nbIs = (id) => T.waitFor(`window.__ink.S.nb.id === ${JSON.stringify(id)} && window.__ink.S.page`);
-// 浏览器自带的输入框 / 确认框换成自己的：记下问了什么、默认填的什么，照我们给的回答
-const answer = (kind, val) => js(`window.__asked = []; window.${kind} = (m, d) => { window.__asked.push([m, d === undefined ? null : d]); return ${JSON.stringify(val)}; }; 1`);
-const asked = () => js(`window.__asked`);
+async function typeName(title) {
+  await tap('#nameAskInput');
+  await js("document.querySelector('#nameAskInput').select()");
+  await T.cdp('Input.insertText', { text: title });
+  await tap('#nameAskOk');
+}
+const question = () => js("document.querySelector('#qcBody .qc-local').innerText");
 const pads = () => JSON.parse(readFileSync(join(NB, 'pads.json'), 'utf8'));
 const bookDir = (name) => 'book-' + createHash('sha1').update(name).digest('hex').slice(0, 12); // 一本书的笔迹文件夹
 const inkIn = (dir) => { const f = join(NB, dir, 'page-0000.json'); return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')).strokes.filter((s) => !s.erasedAt).length : null; };
-// 新建本子卡片：点名字那一格、打字、选纸、点「建立」
+// 新建本子卡片：点名字那一格、打字、选纸、点「新建」
 async function newNotebook(title, paper) {
   await drawer(true);
   await tap('#actNewNb');
@@ -138,11 +142,12 @@ await nbIs(port.id);
 await drawer(true);
 
 // 4. 给自己的本子改名（当前这本那一行的「⋯」→「改名…」）
-await answer('prompt', '周三例会想法');
 await menu('rename');
+const a4 = await js("document.querySelector('#nameAskInput').value");
+T.ok('改名卡片填着现在的名字', a4 === LONG && (await T.text('#nameAskTitle')) === '本子改名' && (await T.text('#nameAskOk')) === '改名', a4);
+await typeName('周三例会想法');
 await T.waitFor(`document.querySelector('#chipName').textContent === '周三例会想法'`);
-const a4 = await asked(), r4 = await cur();
-T.ok('问「改成什么名字」，默认填着现在的名字', a4.length === 1 && /改成什么名字/.test(a4[0][0]) && a4[0][1] === LONG, a4);
+const r4 = await cur();
 T.ok('自己的本子改了名：还是这一本，左上角和列表里都是新名字', r4.id === port.id && r4.title === '周三例会想法' && r4.chip === '周三例会想法'
   && (await names()).includes('周三例会想法') && !(await names()).includes(LONG), [r4, await names()]);
 T.ok('电脑上的名字也改了', pads().find((p) => 'pad:' + p.id === port.id).title === '周三例会想法', pads());
@@ -154,8 +159,8 @@ await drawer(false);
 await T.pen(T.line(200, 300, 250));
 const ink5 = (await cur()).strokes;
 await drawer(true);
-await answer('prompt', '例会 v47 定稿');
 await menu('rename');
+await typeName('例会 v47 定稿');
 await nbIs('book:例会 v47 定稿.pdf');
 await T.sleep(500);
 const r5 = await cur(), src5 = JSON.parse(readFileSync(join(T.BOOKS, '_sources.json'), 'utf8'));
@@ -177,8 +182,8 @@ const no6 = await T.api('/api/notebook/rename', { method: 'POST', body: JSON.str
 T.ok('直接让服务改草稿本的名字也不行', no6.status === 400 && (await T.apiJson('/api/notebooks'))[0].title === '草稿本', no6.status);
 
 // 7. 在别的一本那一行直接改名、删除；当前本子（草稿本）不变
-await answer('prompt', '例会 v48');
 await menu('rename', rowOf(V48));
+await typeName('例会 v48');
 await T.waitFor(`Boolean(document.querySelector(${JSON.stringify(rowOf('例会 v48'))}))`);
 T.ok('在别的一本那一行改名：列表里换成新名字，当前还是草稿本', (await names()).includes('例会 v48') && !(await names()).includes(V48) && (await cur()).id === 'scratch'
   && existsSync(join(T.BOOKS, '例会 v48.pdf')) && !existsSync(join(T.BOOKS, V48 + '.pdf')), [await names(), (await cur()).id]);
@@ -186,17 +191,17 @@ await tap(rowOf('例会 v48') + ' .nb-more', 300);
 const trashLabel = await js(`(document.querySelector('#nbMenu [data-act=delete]') || {}).textContent`);
 T.ok('菜单里删除那一项写着「删除这本…」（不说「可以找回」）；别的那本的菜单里没有「存回 PDF」', trashLabel === '删除这本…' && (await T.count('#nbMenu [data-act=save]')) === 0, trashLabel);
 await tap(rowOf('例会 v48') + ' .nb-more', 300); // 收起
-await answer('confirm', false);
 await menu('delete', rowOf('例会 v48'));
-const a7 = await asked();
-T.ok('删除前问一句：说了是哪本、PDF 和手写都还留在电脑上、要找回让 Claude 挪回来；点取消就不删', a7.length === 1
-  && a7[0][0] === '从列表里删除《例会 v48》？\n文件和上面的手写都还留在电脑上，要找回就让 Claude 帮你挪回来。'
+const a7 = await question();
+await tap('#qcNo');
+T.ok('删除前问一句：说了是哪本、PDF 和手写都还留在电脑上、要找回让 AI 挪回来；点取消就不删', a7 === '删除《例会 v48》？\n原文件和手写仍保留在电脑上，需要时可让 AI 找回。'
   && (await names()).includes('例会 v48') && existsSync(join(T.BOOKS, '例会 v48.pdf')), a7);
-await answer('confirm', true);
 await menu('delete', rowOf('例会 v48'));
+T.ok('按钮写着删除这本', (await T.text('#qcYes')) === '删除这本');
+await tap('#qcYes');
 await T.waitFor(`!document.querySelector(${JSON.stringify(rowOf('例会 v48'))})`);
 const toast7 = await js(`document.querySelector('#toast').hidden ? '' : document.querySelector('#toast').textContent`);
-T.ok('删完的提示也说文件还留在电脑上、要找回让 Claude 挪回来', toast7 === '已删除「例会 v48」。文件还留在电脑上，要找回就让 Claude 帮你挪回来。', toast7);
+T.ok('删除成功后只提示本子名', toast7 === '已删除「例会 v48」', toast7);
 const list7 = (await T.apiJson('/api/notebooks')).map((n) => n.title);
 T.ok('在别的一本那一行删除：列表里真的没了，当前还是草稿本', !(await names()).includes('例会 v48') && !list7.includes('例会 v48') && (await cur()).id === 'scratch', [await names(), list7]);
 const trash7 = existsSync(join(T.BOOKS, '_已删除')) ? readdirSync(join(T.BOOKS, '_已删除')) : [];
@@ -210,13 +215,12 @@ await drawer(false);
 await T.pen(T.line(150, 300, 300));
 T.ok('在要删的本子上写了一笔并存上', (await T.strokes()) === 1 && (await T.saved()) && inkIn('pad-' + port.id.slice(4)) === 1, inkIn('pad-' + port.id.slice(4)));
 await drawer(true);
-await answer('confirm', true);
 await menu('delete');
+const a8 = await question();
+await tap('#qcYes');
 await nbIs('scratch');
 await T.sleep(500);
-const a8 = await asked();
-T.ok('删自己的本子前也问一句：手写还留在电脑上、要找回让 Claude 挪回来', a8.length === 1
-  && a8[0][0] === '从列表里删除「周三例会想法」？\n上面的手写还留在电脑上，要找回就让 Claude 帮你挪回来。', a8);
+T.ok('删自己的本子前也问一句：手写还留在电脑上、要找回让 AI 挪回来', a8 === '删除「周三例会想法」？\n手写内容仍保留在电脑上，需要时可让 AI 找回。', a8);
 T.ok('删除正开着的本子：回到草稿本，列表里没了', (await cur()).id === 'scratch' && !(await names()).includes('周三例会想法') && (await names()).includes('横着画的图')
   && !pads().some((p) => 'pad:' + p.id === port.id), [await names(), pads()]);
 const gone8 = readdirSync(NB).find((d) => d.startsWith('_deleted-') && d.endsWith('pad-' + port.id.slice(4)));

@@ -1,7 +1,7 @@
 // 点按范围至少 44（2026-11-17 用户定，《产品定义》第 2 节「设计参考里的两样」；DESIGN.md 的 touch-target）。查：
 // 按钮看上去的大小没变（右下角那一条 40、左上角那一排和顶栏 36），能点到的范围往外伸到了 44 高；紧挨着的按钮之间只隔 2–6，
 // 横向各让一半，至少 42；伸出去的部分不盖住旁边按钮看得见的地方，也不多吞纸（离按钮 8 像素的地方照样能写字）；
-// 点在按钮外面那一圈上真的算点了它（翻页、撤销）。新文件一组里的「加入」「忽略」到 42（样式规则用一个临时放上去的按钮量）。
+// 点在按钮外面那一圈上真的算点了它（翻页、撤销）。新文件一组里的「导入」「忽略」到 42（样式规则用一个临时放上去的按钮量）。
 // 只在无头 Edge 里用合成的点按量过：手指、笔在 iPad 上实际好不好点，这里测不到。
 // 跑法：node tests/run_browser.mjs <临时目录> --only hit_targets；有一项不对退出码 1。
 import { boot, sleep } from '../browser_lib.mjs';
@@ -61,9 +61,9 @@ const undo = await reach('#toolsUndo');
 await T.tapAt(undo.cx, undo.top - 1.5, 500);
 T.ok('点在「撤销」上沿外 1.5 像素：刚写的那一笔撤掉了（以前那里是这一条的留白）', (await T.strokes()) === n0, [n0, await T.strokes()]);
 
-// ================= 4. 新文件一组里的「加入」「忽略」：点得到 42 高（样式规则用一个临时放上去的按钮量）
+// ================= 4. 新文件一组里的「导入」「忽略」：点得到 42 高（样式规则用一个临时放上去的按钮量）
 await js(`(() => { const d = document.createElement('div'); d.className = 'of-acts'; d.id = 'probeActs'; d.style.cssText = 'position:fixed;left:300px;top:260px;z-index:99';
-  d.innerHTML = '<button id="probeBtn">加入</button>'; document.body.appendChild(d); return 1; })()`);
+  d.innerHTML = '<button id="probeBtn">导入</button>'; document.body.appendChild(d); return 1; })()`);
 const probe = await reach('#probeBtn');
 T.ok('新文件一组里的按钮：看上去还是 30 高，点得到 ≥ 42 高', Boolean(probe) && near(probe.h, 30) && probe.hitH >= 41.5, probe);
 await js(`document.querySelector('#probeActs').remove()`);

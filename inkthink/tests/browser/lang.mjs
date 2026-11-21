@@ -57,7 +57,7 @@ await T.shot('1-en-page.png');
 //     长按出的说明也是英文；翻页按钮的说明也是英文
 const iconLbl = (sel) => js(`(() => { const b = document.querySelector('${sel}'); return b ? (b.querySelector('svg') ? 'svg' : 'no svg') + '|' + b.textContent.trim() + '|' + b.getAttribute('aria-label') : ''; })()`);
 const onOf = (sel) => js(`[...document.querySelectorAll('${sel} button.on')].map((b) => b.dataset.v).join(',')`);
-const enSingle = 'svg||Single page: one page at a time', enCont = 'svg||Continuous: pages joined top to bottom', enAdd = 'svg||Add a blank page after this one';
+const enSingle = 'svg||Single page: one page at a time', enCont = 'svg||Continuous: scroll vertically between pages', enAdd = 'svg||Add a blank page after this one';
 const lbls = async (ids) => { const out = []; for (const q of ids) out.push(await iconLbl(q)); return out; };
 let got = await lbls(['#chipSingle', '#chipCont', '#barSingle', '#barCont']);
 T.ok('英文：左上角和顶栏上的「单页」「连续」是没有字的图标，说明是英文', JSON.stringify(got) === JSON.stringify([enSingle, enCont, enSingle, enCont]), got);
@@ -88,7 +88,7 @@ T.ok('英文：左上角和顶栏上的加页图标没有字，说明是英文',
 
 // 2. 抽屉、选对话
 await T.tap('#nbChip');
-T.ok('英文：抽屉里「这本发往」', (await T.visible('#actTarget')) && (await T.text('#actTarget')).startsWith('Sends to:'), await T.text('#actTarget'));
+T.ok('英文：抽屉里「这本发往」', (await T.visible('#actTarget')) && (await T.text('#actTarget')).startsWith('Send to:'), await T.text('#actTarget'));
 T.ok('英文：页数', /^\(3 pages\)$/.test((await T.text('#thumbCount')).trim()), await T.text('#thumbCount'));
 left = await leftover(false);
 T.ok('英文：抽屉里看得见的都是英文', (await T.visible('#drawer')) && left.length === 0, left);
@@ -97,15 +97,15 @@ await T.tap('#actTarget');
 left = await leftover(false);
 T.ok('英文：选对话的面板', (await T.visible('#targetPick')) && left.length === 0 && (await T.text('#targetPickList')).includes('MY_PAPER'), [left, await T.text('#targetPickList')]);
 const pickEn = await js(`[...document.querySelectorAll('#targetPickList .tp-l1, #targetPickList .tp-l2')].map((e) => e.textContent)`);
-T.ok('英文：每个对话下面的小字、还没打过字、只在本地那一项都是英文', pickEn.includes('Nothing typed there yet') && pickEn.includes('Do not send to Claude (local only)')
-  && pickEn.some((s) => /^active (just now|\d+ min ago)$/.test(s)), pickEn);
+T.ok('英文：每个对话下面的小字、还没发过消息、只在本地那一项都是英文', pickEn.includes('No messages yet') && pickEn.includes('Don’t send to AI (local only)')
+  && pickEn.some((s) => /^Active (just now|\d+min ago)$/.test(s)), pickEn);
 await T.tap('#targetPickList button[data-sid="S2"]');
 await T.sleep(500);
-T.ok('英文：选了以后那一行跟着变', (await T.text('#actTarget')).includes('MY_PAPER') && (await T.text('#actTarget')).startsWith('Sends to:'), await T.text('#actTarget'));
+T.ok('英文：选了以后那一行跟着变', (await T.text('#actTarget')).includes('MY_PAPER') && (await T.text('#actTarget')).startsWith('Send to:'), await T.text('#actTarget'));
 // 只在本地：那一行、名字后面的小字、按钮都是英文；再选回 MY_PAPER
 await T.tap('#actTarget');
 await T.tap('#tpLocal', 800);
-T.ok('英文：选了只在本地，那一行是 Local only (not sent to Claude)', (await T.text('#actTarget')) === 'Sends to: Local only (not sent to Claude) ▾'
+T.ok('英文：选了只在本地，那一行是 Local only (not sent to AI)', (await T.text('#actTarget')) === 'Send to: Local only (not sent to AI) ▾'
   && (await T.text('#nbList .nb-local')) === 'Local only' && (await T.text('#check')) === 'Local only', [await T.text('#actTarget'), await T.text('#nbList .nb-local')]);
 left = await leftover(false);
 T.ok('英文：只在本地时抽屉里看得见的都是英文', left.length === 0, left);
@@ -149,7 +149,7 @@ pix=fitz.Pixmap(fitz.csRGB, fitz.IRect(0,0,60,40), 0); pix.save(os.path.join(sys
   await T.tap('#nbChip');
   await T.sleep(600);
   const tags = await js(`[...document.querySelectorAll('#thumbs .th > span')].map((s) => [s.textContent, getComputedStyle(s, '::after').content])`);
-  T.ok('英文：缩略图上「空白」「隐藏页」是英文（写在页面里，不靠 CSS 的 content）', JSON.stringify(tags.map((x) => x[0])) === JSON.stringify(['1', '2 blank', '3 hidden slide'])
+  T.ok('英文：缩略图上「空白」「隐藏页」是英文（写在页面里，不靠 CSS 的 content）', JSON.stringify(tags.map((x) => x[0])) === JSON.stringify(['1', '2 Blank', '3 Hidden slide'])
     && tags.every((x) => x[1] === 'none' || x[1] === 'normal'), tags);
   const from = await js(`[...document.querySelectorAll('#offerList .of-meta')].map((m) => m.textContent)`);
   T.ok('英文：新文件那一行写「From “idea”」，不带中文的「」', from.length === 1 && from[0].startsWith('From“idea”') && !/[「」]/.test(from[0]), from);
@@ -169,7 +169,7 @@ await T.pen(T.line(120, 260, 300));
 await T.sleep(1100);
 await T.tap('#check');
 const sub = await T.waitSub('S2');
-T.ok('英文：交上去了，提示是英文', Boolean(sub) && /^Handed to “MY_PAPER”$/.test(await T.text('#toast')), await T.text('#toast'));
+T.ok('英文：交上去了，提示是英文', Boolean(sub) && /^Sent to “MY_PAPER”\. Replies usually take a minute or two\. You can keep writing\.$/.test(await T.text('#toast')), await T.text('#toast'));
 T.ok('英文：「AI」按钮上的进度是 Sent', (await T.text('#check')) === 'Sent', await T.text('#check'));
 T.ok('交给 Claude 的消息不受页面语言影响', Boolean(sub) && sub.text.startsWith('【草稿纸】'), sub && sub.text.slice(0, 30));
 T.ok('纸上不出现发出去的提示（进度只写在按钮上）', (await T.count('#aiRoot .ai-temp')) === 0 && (await js(`document.querySelector('#aiRoot').textContent`)) === '',
@@ -188,7 +188,7 @@ await js(`(() => { const S = window.__ink.S;
   window.__ink.renderAI(); })()`);
 const vb = await js(`(() => { const c = document.querySelector('#aiRoot .vbtn.yes circle'); return c ? [Number(c.getAttribute('cx')), Number(c.getAttribute('cy'))] : null; })()`);
 if (vb) await T.pen([[vb[0], vb[1]], [vb[0] + 2, vb[1] + 1]]);
-T.ok('英文：采纳的提示（说的是下次点 AI）', Boolean(vb) && (await T.text('#toast')) === 'Adopted (goes to Claude the next time you tap AI; Undo takes it back)', [vb, await T.text('#toast')]);
+T.ok('英文：采纳的提示（说的是下次点 AI）', Boolean(vb) && (await T.text('#toast')) === 'Adopted — will send next time you tap AI', [vb, await T.text('#toast')]);
 T.ok('Claude 写的字原样留着', (await js(`document.querySelector('#aiRoot').textContent`)).includes('这一步符号反了'), (await js(`document.querySelector('#aiRoot').textContent`)).slice(0, 80));
 T.ok('英文：写回了，按钮上是 Reading', (await T.text('#check')) === 'Reading', await T.text('#check'));
 await T.shot('5-en-reply.png');
@@ -203,22 +203,22 @@ await T.tap('#newNbTitle', 200);
 await T.cdp('Input.insertText', { text: '连续' });
 await T.tap('#newNbOk', 1500);
 T.ok('自己起的本子名「连续」不被换成 Continuous', (await T.text('#chipName')) === '连续' && (await js(`window.__ink.S.nb.kind`)) !== 'scratch', await T.text('#chipName'));
-const half = await js(`['买菜 · 下一步', '连续 · 番茄炒蛋', '连续 · 撤销', '检查'].map((s) => window.InkLang.t(s))`);
-T.ok('只认识一半的话不换，两半都认识的才换；「检查」不再是界面上的词，不换', half[0] === '买菜 · 下一步' && half[1] === '连续 · 番茄炒蛋' && half[2] === 'Continuous · Undo'
-  && half[3] === '检查', half);
-const folderSaid = await js(`['删除文件夹「课题」？\\n里面的 3 本回到外面，本子本身不动。', '已放进「课题」', '已删除文件夹「课题」', '已建立文件夹「课题」', '1 本',
-  '今天 09:05 开的 · 2 分钟前活跃 · 执行过 /ink', '这本发往：idea（昨天 21:30 开的） ▾'].map((s) => window.InkLang.t(s))`);
+const half = await js(`['买菜 · 下一步', '连续 · 番茄炒蛋', '连续 · 撤销', '读书'].map((s) => window.InkLang.t(s))`);
+T.ok('只认识一半的话不换，两半都认识的才换；普通词原样保留', half[0] === '买菜 · 下一步' && half[1] === '连续 · 番茄炒蛋' && half[2] === 'Continuous · Undo'
+  && half[3] === '读书', half);
+const folderSaid = await js(`['删除文件夹「课题」？\\n里面的 3 本回到外面，本子本身不动。', '已移入「课题」', '已删除文件夹「课题」', '已新建文件夹「课题」', '1 本',
+  '今天 09:05 开的', '2 分钟前活跃', '执行过 /ink', '这本发往：idea（昨天 21:30 开的） ▾'].map((s) => window.InkLang.t(s))`);
 T.ok('英文：文件夹和「这本发往」列表里的几句', JSON.stringify(folderSaid) === JSON.stringify(['Delete the folder “课题”?\nIts 3 notebooks move back out; the notebooks themselves are untouched.',
-  'Moved into “课题”', 'Deleted the folder “课题”', 'Created the folder “课题”', '1 notebook', 'opened today 09:05 · active 2 min ago · ran /ink',
-  'Sends to: idea (opened yesterday 21:30) ▾']), folderSaid);
+  'Moved to “课题”', 'Deleted folder “课题”', 'Created folder “课题”', '1 notebook', 'Opened today at 09:05', 'Active 2min ago', 'Ran /ink',
+  'Send to: idea (Opened yesterday at 21:30) ▾']), folderSaid);
 // 拖本子进文件夹、拖缩略图换页序之后的提示和出错（2026-11-16）
-const dragSaid = await js(`['已放回「课题」', '已放回文件夹外面', '第 1 页挪到了第 3 页', '已挪回第 1 页', '有字还没存上，等存好了再挪页',
-  '没挪成：页的先后在别处改过了：重新打开这本再挪', '没挪回去：已经换了本子'].map((s) => window.InkLang.t(s))`);
-T.ok('英文：拖进文件夹、拖缩略图换页序的提示', JSON.stringify(dragSaid) === JSON.stringify(['Moved back into “课题”', 'Moved back out of the folder', 'Moved page 1 to page 3',
-  'Moved it back to page 1', 'Some ink is not saved yet. Move the page once it is saved',
-  'Could not move the page: The page order was changed elsewhere: reopen this notebook and try again', 'Could not move the page back: You have switched to another notebook']), dragSaid);
-const clearSaid = await js(`window.InkLang.t('已清除本页 Claude 批注（点撤销能找回）')`); // 清除本页 Claude 批注之后的提示（2026-11-16 起能撤销）
-T.ok('英文：清除本页批注之后的提示', clearSaid === "Cleared Claude's annotations on this page (Undo brings them back)", clearSaid);
+const dragSaid = await js(`['已移回「课题」', '已移回文件夹外', '第 1 页已移到第 3 页', '已移回第 1 页', '新写的字还没存好，存完再移动页面',
+  '无法移动：页面顺序已在别处改动，重新打开后再移动', '无法移回：已经换了本子'].map((s) => window.InkLang.t(s))`);
+T.ok('英文：拖进文件夹、拖缩略图换页序的提示', JSON.stringify(dragSaid) === JSON.stringify(['Moved back to “课题”', 'Moved back out of folder', 'Moved page 1 to page 3',
+  'Moved back to page 1', 'Some ink isn’t saved yet. Wait a moment before moving pages.',
+  'Couldn’t move: Page order changed on another device. Reopen this notebook and try again.', 'Couldn’t move the page back: You have switched to another notebook']), dragSaid);
+const clearSaid = await js(`window.InkLang.t('已清除本页 AI 批注')`); // 清除本页 AI 批注之后的提示（2026-11-16 起能撤销）
+T.ok('英文：清除本页批注之后的提示', clearSaid === "Cleared AI annotations on this page", clearSaid);
 
 // 5c. 抽屉里的文件夹：新建按钮、起名字的卡片、文件夹那一行、本子旁边的文件夹图标和点开的小列表
 //     （你起的名字——本子「连续」、文件夹「课题」——不翻译，单独露出来或夹在英文提示里都不算漏翻）
@@ -240,7 +240,7 @@ await T.tap(OWN_MORE, 400);
 left = mine(await leftover(false));
 const menuEn = await js(`[...document.querySelectorAll('#nbMenu button')].map((b) => b.textContent)`);
 T.ok('英文：「⋯」点开的菜单', (await T.visible('#nbMenu')) && left.length === 0
-  && JSON.stringify(menuEn) === JSON.stringify(['Move to a folder…', 'Move up', 'Move down', 'Rename…', 'Copy this notebook…', 'Delete this notebook…']), [left, menuEn]);
+  && JSON.stringify(menuEn) === JSON.stringify(['Move to folder…', 'Move up', 'Move down', 'Rename…', 'Copy notebook…', 'Delete notebook…']), [left, menuEn]);
 await T.tap('#nbMenu [data-act=folder]', 500);
 left = mine(await leftover(false));
 T.ok('英文：点开的小列表', (await T.visible('#folderPick')) && left.length === 0 && (await T.text('#folderPickList')).includes('课题'), [left, await T.text('#folderPickList')]);
@@ -252,29 +252,29 @@ T.ok('英文：有文件夹时抽屉里看得见的都是英文', left.length ==
 await T.tap('#nbChip');
 // 导入、删除本子的提示（2026-11-13 改过说法）都有英文
 const said = await js(`['正在导入 a.pdf…', '正在导入 talk.pptx…（要先转换，稍等）', '正在打开 a.pdf…',
-  '从列表里删除「ideas」？\\n上面的手写还留在电脑上，要找回就让 Claude 帮你挪回来。',
-  '从列表里删除《Meeting》？\\n文件和上面的手写都还留在电脑上，要找回就让 Claude 帮你挪回来。',
-  '已删除「ideas」。文件还留在电脑上，要找回就让 Claude 帮你挪回来。', '删除这本（文件还留在电脑上）'].map((s) => window.InkLang.t(s))`);
+  '删除「ideas」？\\n手写内容仍保留在电脑上，需要时可让 AI 找回。',
+  '删除《Meeting》？\\n原文件和手写仍保留在电脑上，需要时可让 AI 找回。',
+  '已删除「ideas」', '删除这本'].map((s) => window.InkLang.t(s))`);
 T.ok('英文：导入、删除本子的提示', JSON.stringify(said) === JSON.stringify(['Importing a.pdf…', 'Importing talk.pptx… (converting it first; this takes a moment)', 'Opening a.pdf…',
-  'Remove “ideas” from the list?\nThe handwriting stays on the computer. To get it back, ask Claude to move it back.',
-  'Remove “Meeting” from the list?\nThe file and the handwriting stay on the computer. To get them back, ask Claude to move them back.',
-  'Deleted “ideas”. The files stay on the computer. To get them back, ask Claude to move them back.', 'Delete this notebook (the files stay on the computer)']), said);
+  'Delete “ideas”?\nYour handwriting stays on your computer — ask AI if you need it back.',
+  'Delete “Meeting”?\nYour file and handwriting stay on your computer — ask AI if you need them back.',
+  'Deleted “ideas”', 'Delete notebook']), said);
 // 阶段 E 补进对照表的：存回 PDF 那几句、文档换了新版的提示、Zotero 的出错提示和文献类型、能导入哪几种
 const said2 = await js(`['正在存回 周末安排.pdf…',
-  '已存回 周末安排.pdf：手写 3 组、Claude 批注 2 条（页边和加长纸上的 1 组、Claude 指着页面外的 1 条没法写进 PDF）。第 2、4 页还有 Claude 的 3 条回复没落到纸上，没写进去：翻到那几页后再存一次',
-  '已存回 a.pdf：手写 1 组', '《周末安排》已更新：第 2、3 页有改动；新增第 5 页；删掉了旧版第 4 页（上面的手写另存了）', '已换成新版（v47 → v48）：内容没有变化',
-  'Zotero 没开本机接口：设置 → 高级 → 勾选「允许此计算机上的其他应用程序与 Zotero 通信」', '没导入成：连不上 Zotero：先在电脑上打开 Zotero', 'Zotero 返回了错误（500）',
-  'Zotero 里没有这一项', 'Zotero 条目编号不对', '没导入成：Zotero 里这篇的 PDF 文件找不到了', 'Smith · 2020 · 期刊文章 · 没有 PDF',
-  '没导入成：可以导入 PDF、PPT、Word、EPUB、图片、Markdown 和纯文本', '这里没有能导入的文件（PDF、PPT、Word、EPUB、图片、Markdown 和纯文本）。'].map((s) => window.InkLang.t(s))`);
-T.ok('英文：存回 PDF、文档换了新版、Zotero 出错、能导入哪几种的提示', JSON.stringify(said2) === JSON.stringify(['Saving back to 周末安排.pdf…',
-  "Saved back to 周末安排.pdf: 3 groups of ink, 2 of Claude's annotations (1 group in the margin or on added paper, 1 of Claude's annotations pointing outside the page could not be written into the PDF)."
-    + " Pages 2, 4 still have 3 of Claude's replies not yet on the paper, so they were not written: turn to those pages and save again",
-  'Saved back to a.pdf: 1 group of ink', '“周末安排” updated: Changes on pages 2, 3; New page 5; Removed page 4 of the old version (the handwriting on them was kept separately)',
+  '已存回 周末安排.pdf：手写 3 处、AI 批注 2 条（页边和加长纸上的 1 处、AI 指着页面外的 1 条无法写入 PDF）。第 2、4 页还有 AI 的 3 条回复尚未显示在纸上，未写入：翻到对应页面后再存一次',
+  '已存回 a.pdf：手写 1 处', '《周末安排》已更新：第 2、3 页有改动；新增第 5 页；删除了旧版第 4 页（上面的手写另存了）', '已换成新版（v47 → v48）：内容没有变化',
+  'Zotero 没开本机接口：设置 → 高级 → 勾选「允许此计算机上的其他应用程序与 Zotero 通信」', '无法导入：连不上 Zotero：先在电脑上打开 Zotero', 'Zotero 返回了错误（500）',
+  'Zotero 里没有这一项', 'Zotero 条目编号不对', '无法导入：Zotero 里这篇的 PDF 文件找不到了', '期刊文章', '没有 PDF',
+  '无法导入：仅支持 PDF、PPT、Word、EPUB、图片、Markdown 和纯文本', '这里没有能导入的文件（PDF、PPT、Word、EPUB、图片、Markdown 和纯文本）。'].map((s) => window.InkLang.t(s))`);
+T.ok('英文：存回 PDF、文档换了新版、Zotero 出错、能导入哪几种的提示', JSON.stringify(said2) === JSON.stringify(['Saving to 周末安排.pdf…',
+  "Saved to 周末安排.pdf: 3 handwritten notes, 2 AI annotations (1 handwritten note in the margin or on added paper, 1 AI annotation pointing outside the page couldn’t be written to the PDF)."
+    + " Pages 2, 4 still have 3 AI replies not yet on the page — open those pages and save again.",
+  'Saved to a.pdf: 1 handwritten note', '“周末安排” updated: Changes on pages 2, 3; New page 5; Deleted page 4 from the old version (handwriting saved separately)',
   'Switched to the new version (v47 → v48): No changes in the content',
-  'Zotero’s local API is off: in Zotero, go to Settings → Advanced and tick “Allow other applications on this computer to communicate with Zotero”',
-  'Could not import: Cannot reach Zotero: open Zotero on the computer first', 'Zotero returned an error (500)', 'That item is not in Zotero', 'That is not a valid Zotero item key',
-  'Could not import: The PDF file of this item cannot be found in Zotero', 'Smith · 2020 · Journal article · no PDF',
-  'Could not import: PDF, PowerPoint, Word, EPUB, images, Markdown and plain text can be imported',
+  'Zotero’s local API is off. In Zotero, go to Settings → Advanced and check “Allow other applications on this computer to communicate with Zotero.”',
+  'Couldn’t import: Can’t connect to Zotero. Open Zotero on your computer first.', 'Zotero returned an error (500)', 'That item is not in Zotero', 'That is not a valid Zotero item key',
+  'Couldn’t import: Couldn’t find the PDF for this item in Zotero.', 'Journal article', 'No PDF',
+  'Couldn’t import: Supported formats: PDF, PowerPoint, Word, EPUB, images, Markdown, and plain text',
   'Nothing to import here (PDF, PowerPoint, Word, EPUB, images, Markdown and plain text).']), said2);
 
 // 6. 电脑上的二维码页
@@ -285,7 +285,7 @@ left = await js(`(() => { const CJK = /[\\u3400-\\u9fff]/, out = [];
   for (let n = w.nextNode(); n; n = w.nextNode()) { const p = n.parentElement;
     if (p && !p.closest('script, style') && CJK.test(n.nodeValue) && n.nodeValue.trim() !== '中文') out.push(n.nodeValue.trim().slice(0, 60)); }
   return out; })()`);
-T.ok('英文：二维码页', left.length === 0 && /Scan with the tablet/.test(await js(`document.body.textContent`)) && !CJK.test(await js(`document.title`)), left);
+T.ok('英文：二维码页', left.length === 0 && /Scan with your tablet/.test(await js(`document.body.textContent`)) && !CJK.test(await js(`document.title`)), left);
 await T.shot('6-en-qr.png');
 
 // 7. 不带 lang 再打开还是英文；电脑上的服务停了：顶上那句是英文
@@ -297,8 +297,8 @@ try { execFileSync('taskkill', ['/PID', String(T.srv.pid), '/T', '/F'], { stdio:
 await T.sleep(1200);
 await T.pen(T.line(120, 700, 200));
 let tr = '';
-for (let i = 0; i < 40 && !/not saved/.test(tr); i++) { await T.sleep(500); tr = await T.text('#trouble'); }
-T.ok('英文：连不上电脑、字没存上的提示', (await T.visible('#trouble')) && /Cannot reach the computer/.test(tr) && /not saved/.test(tr) && /do not refresh/i.test(tr), tr);
+for (let i = 0; i < 40 && !/new ink isn’t saved yet/.test(tr); i++) { await T.sleep(500); tr = await T.text('#trouble'); }
+T.ok('英文：连不上电脑、字没存上的提示', (await T.visible('#trouble')) && tr === "Can’t reach the computer — new ink isn’t saved yet. Don’t refresh.", tr);
 await T.shot('7-en-offline.png');
 
 T.ok('服务还在的时候页面没有报错', !errorsOnline.length, errorsOnline);

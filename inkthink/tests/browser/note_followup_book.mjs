@@ -86,7 +86,7 @@ T.ok('那两笔还在纸上，作为一组普通的红笔交上去了（整组�
   && Boolean(meta2a) && meta2a.groups.some((g) => g.red && !g.answered && !g.note_on && g.ids.length === far.length && far.every((id) => g.ids.includes(id))
     && sub2a.text.split('\n').some((l) => l.startsWith(g.id + '｜') && l.includes('｜红笔（问题）'))), meta2a && meta2a.groups.map((g) => [g.id, g.red, g.ids]));
 const toasts1 = await js('window.__toasts.slice()');
-T.ok('英文界面：交上去的提示是英文', toasts1.some((t) => t.startsWith('Handed to')) && !toasts1.some((t) => CJK.test(t)), toasts1);
+T.ok('英文界面：交上去的提示是英文', toasts1.some((t) => t.startsWith('Sent to')) && !toasts1.some((t) => CJK.test(t)), toasts1);
 
 // ================= 1b. 写出框一点（往左写出约一百多个单位）：仍算对右栏这条蓝字的追问
 nB = await noteOf(NB);
@@ -128,7 +128,7 @@ T.ok('长回答在红字旁出自己的圈号，原批注仍在右栏', reply?.t
   && same(reply.on, ids) && reply.at[0] >= on.bbox[0] && reply.at[0] <= on.bbox[2] + 300
   && Math.abs(reply.at[1] - on.bbox[3]) < 300 && (await noteOf(NB))?.id === nB.id, reply);
 const toasts3 = await js('window.__toasts.slice()');
-T.ok('屏幕上方的提示是英文（Claude replied with 1 answer）', toasts3.includes('Claude replied with 1 answer'), toasts3);
+T.ok('屏幕上方的提示是英文（1 new answer from Claude）', toasts3.includes('1 new answer from Claude'), toasts3);
 await openBadge(reply.id);
 const cardText = await js(`document.querySelector('#answerCard').innerText`);
 T.ok('卡片里有英文问题和回答，整张卡片没有中文', cardText.includes('Why a blanket?') && cardText.includes('Q:') && cardText.replace(/\s+/g, ' ').includes(answer) && !CJK.test(cardText), cardText);

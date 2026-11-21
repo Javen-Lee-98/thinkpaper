@@ -163,13 +163,13 @@ ok = await T.waitFor(`window.__ink.S.nb.gen === 4 && window.__ink.S.nb.pages ===
 await js(`window.__toasts = []; new MutationObserver(() => window.__toasts.push(document.querySelector('#toast').textContent))
   .observe(document.querySelector('#toast'), { childList: true, characterData: true, subtree: true }); 1`);
 failPut = false;
-ok = ok && (await T.waitFor(`window.__toasts.some((x) => x.startsWith('这本在你写的时候更新成了新版'))`, 15000));
+ok = ok && (await T.waitFor(`window.__toasts.some((x) => x.startsWith('写作期间这本已更新'))`, 15000));
 const toasts4 = await js(`window.__toasts`);
 const k4 = kept();
 const keptIds = k4.length === 1 ? JSON.parse(readFileSync(join(cdir, k4[0]), 'utf8')).strokes.map((x) => x.id) : [];
 T.ok('C（现在键 p0004）一个字没动：B 的字没盖上去', same(inkOf('p0004'), [c1, c2]), inkOf('p0004'));
 T.ok('B 上没存上的那份另存在电脑上（里面有刚写的那一笔）', k4.length === 1 && keptIds.includes(b4), [k4, keptIds]);
-const want4 = `这本在你写的时候更新成了新版，这一页在新版里没有了，刚写的没存进本子。你这边没存上的字另存在电脑上：data/conflicts/${k4[0]}`;
+const want4 = `写作期间这本已更新且新版不含这一页，刚写的字已另存在电脑上：data/conflicts/${k4[0]}`;
 T.ok('平板上说了一句看得懂的话（书更新了、这一页在新版里没了、另存在哪）', ok && toasts4.includes(want4), toasts4);
 const removed = readdirSync(DIR).filter((f) => /^removed-.*-page-0004\.json$/.test(f));
 T.ok('B 以前存好的字照旧在更新时另存了（removed-…）', removed.length === 1 && same(JSON.parse(readFileSync(join(DIR, removed[0]), 'utf8')).strokes.map((x) => x.id), [b1, b2, b3]), removed);
@@ -183,7 +183,7 @@ T.ok('页面没有报错', !T.errors.length, T.errors);
 // 5. 英文界面：新加的几句都有英文
 await T.cdp('Fetch.disable');
 await T.go('&lang=en');
-const zh = ['这本在别处更新成了新版：已重新打开', want4, 'gen 不对'];
+const zh = ['这本在别处更新成了新版：已重新打开', want4, '页面版本已过期，请刷新重试'];
 const en = await js(`${JSON.stringify(zh)}.map((s) => window.InkLang.t(s))`);
 T.ok('英文界面里这几句都换成了英文', en.every((x) => !/[㐀-鿿]/.test(x)), en);
 T.ok('页面没有报错（英文界面）', !T.errors.length, T.errors);

@@ -25,15 +25,6 @@ async function landed(n) {
   return (await T.waitFor('window.__written', 40000)) && ok;
 }
 const toastText = () => T.evalJS(`document.querySelector('#toast').hidden ? '' : document.querySelector('#toast').textContent`);
-// 点一个会弹出系统确认框的按钮，再按「确定」（accept 为 true）或「取消」
-async function tapConfirm(sel, accept) {
-  const c = await T.centerOf(sel), tap = T.tapAt(c[0], c[1], 0).catch(() => {});
-  let handled = false;
-  for (let i = 0; i < 40 && !handled; i++) { await sleep(150); handled = await T.cdp('Page.handleJavaScriptDialog', { accept }).then(() => true, () => false); }
-  await tap;
-  await sleep(300);
-  return handled;
-}
 const PENDING = join(T.DATA, 'notebooks', 'scratch', 'page-0000.pending.json'); // 服务器上第 1 页排着队的写回
 // 某次交上去时发给 Claude 的那张图里，一块地方（页面坐标的框 b）有多少黄色的点、多少蓝色的点：返回 [黄, 蓝]
 function tints(s, b) {
@@ -166,7 +157,7 @@ await sleep(1500);
 const queued = existsSync(PENDING) ? readFileSync(PENDING, 'utf8') : '';
 T.ok('不在那一页：写回的批注在电脑上排着队', rep7.ok === true && (await T.evalJS(`window.__ink.S.idx`)) === 1 && queued.includes('排队的批注'), queued.slice(0, 200));
 T.ok('这时第 1 页的页面文件里还没有它，第 2 页上也没有', !JSON.stringify(T.pageFile('scratch', 0)).includes('排队的批注') && (await T.evalJS(`window.__ink.S.page.ai.length`)) === 0, await T.evalJS(`window.__ink.S.page.ai.length`));
-T.ok('平板上提示 Claude 在别的页写了批注', /别的页写了批注/.test(await toastText()), await toastText());
+T.ok('平板上提示 AI 在别的页写了批注', /别的页写了批注/.test(await toastText()), await toastText());
 await T.tap('#prev');
 await T.waitFor(`window.__ink.S.idx === 0 && window.__ink.S.page`);
 T.ok('翻回第 1 页：排队的批注落下了，画在纸上', (await landed(15)) && (await drawn()).some((d) => d.type === 'note' && d.text === '排队的批注'), await items());
@@ -182,7 +173,7 @@ T.ok('关掉显示：纸上一条蓝字都不画，数据还在', (await T.count
 await T.tap('#optAi');
 T.ok('再点一次：蓝字又都画出来', nDrawn >= 14 && (await T.count('#aiRoot .ai-item')) === nDrawn, [await T.count('#aiRoot .ai-item'), nDrawn]);
 
-// 9. 「清除本页 Claude 批注」：先问一句；按取消不清，按确定清空，我的字不动。清除能撤销（2026-11-16 用户定）：
+// 9. 「清除本页 AI 批注」：直接清空，有提示条能撤销，我的字不动。清除能撤销（2026-11-16 用户定）：
 //    撤销一次整页原样回来，连圈号看过没看过都和清除前一样；再清一次、刷新后还是清掉的；清空了再点清除不再问
 // 先来两条长回答（圈号），点开其中一条（看过、空心），另一条没看过（实心）
 await T.post('/bridge/reply', { sid: 'S1', submission: sub.id, items: [{ type: 'write', fold: true, anchor: 'g1', q: '问一', text: '回答一' }, { type: 'write', fold: true, anchor: 'g4', q: '问二', text: '回答二' }] });
@@ -200,15 +191,13 @@ T.ok('（前提）两个圈号：第一个点开看过（空心），第二个�
 const nAi9 = (await items()).length, nDrawn9 = await T.count('#aiRoot .ai-item');
 const before9 = await T.evalJS(`JSON.stringify(window.__ink.S.page.ai)`);
 await T.tap('#menuBtn');
-T.ok('菜单里有「清除本页 Claude 批注」', (await T.visible('#actClearAi')) && /清除本页/.test(await T.text('#actClearAi')), await T.text('#actClearAi'));
-T.ok('点清除先弹确认框，按了取消', await tapConfirm('#actClearAi', false), null);
-T.ok('按取消：批注都还在', (await items()).length === nAi9 && (await T.count('#aiRoot .ai-item')) === nDrawn9 && (await T.evalJS(`JSON.stringify(window.__ink.S.page.ai)`)) === before9, (await items()).length);
-await T.tap('#menuBtn');
-T.ok('再点清除，按确定', await tapConfirm('#actClearAi', true), null);
-T.ok('按确定：这一页的蓝字（连圈号）一条都不画了，我的六笔还在', (await T.count('#aiRoot .ai-item')) === 0 && (await T.count('#aiRoot .badge')) === 0 && (await T.strokes()) === 6,
+T.ok('菜单里有「清除本页 AI 批注」', (await T.visible('#actClearAi')) && /清除本页/.test(await T.text('#actClearAi')), await T.text('#actClearAi'));
+await T.tap('#actClearAi');
+T.ok('直接清除，确认卡片没有出来', !(await T.visible('#qcard')));
+T.ok('点「清除批注」：这一页的蓝字（连圈号）一条都不画了，我的六笔还在', (await T.count('#aiRoot .ai-item')) === 0 && (await T.count('#aiRoot .badge')) === 0 && (await T.strokes()) === 6,
   [await T.count('#aiRoot .ai-item'), await T.strokes()]);
 T.ok('清掉的每条都记成擦掉了（数据留着，撤销才找得回来）', (await items()).length === nAi9 && (await items()).every((a) => a.erasedAt > 0), (await items()).map((a) => [a.type, a.erasedAt]));
-T.ok('屏幕上方说清除了、点撤销能找回', /已清除本页 Claude 批注/.test(await toastText()) && /点撤销能找回/.test(await toastText()), await toastText());
+T.ok('屏幕上方说清除了、点撤销能找回', /已清除本页 AI 批注/.test(await toastText()) && (await T.text('#toast button')) === '撤销', await toastText());
 await T.saved();
 const end9 = T.pageFile('scratch', 0);
 T.ok('存盘后页面文件里每条都记着擦掉了，笔迹还在', end9.ai.length === nAi9 && end9.ai.every((a) => a.erasedAt > 0) && end9.strokes.filter((s) => !s.erasedAt).length === 6, [end9.ai.length, end9.strokes.length]);
@@ -221,12 +210,13 @@ await T.saved();
 const er9 = JSON.parse(before9).map((a) => a.erasedAt || 0), disk9 = T.pageFile('scratch', 0).ai.map((a) => a.erasedAt || 0);
 T.ok('撤销后存盘：页面文件里和清除前一样（清除前就擦掉的那一条照旧擦掉，别的都没记着擦掉）', er9.filter(Boolean).length === 1 && JSON.stringify(disk9) === JSON.stringify(er9), [disk9, er9]);
 await T.tap('#menuBtn');
-T.ok('再清一次，按确定', await tapConfirm('#actClearAi', true), null);
+await T.tap('#actClearAi');
 await T.saved();
 await T.reload();
 T.ok('刷新后：还是清掉的，一条蓝字都不画，笔迹还在', (await T.count('#aiRoot .ai-item')) === 0 && (await T.count('#aiRoot .badge')) === 0 && (await T.strokes()) === 6, [await T.count('#aiRoot .ai-item'), await T.strokes()]);
 await T.tap('#menuBtn');
-T.ok('都清掉了以后再点清除：不再弹确认框', !(await tapConfirm('#actClearAi', true)), null);
+await T.tap('#actClearAi');
+T.ok('都清掉了以后再点清除：不弹确认框', !(await T.visible('#qcard')));
 // 一页上没有我的字、只有 Claude 的一条批注：清掉以后点「AI」，和以前清空了一样，说这一页还没写字、不交
 // （这条批注是直接放进页面数据的，免得为它先写字、交稿、再擦掉）
 await T.tap('#next');
@@ -236,7 +226,7 @@ await T.evalJS(`(() => { const S = window.__ink.S;
   window.__ink.renderAI(); return 1; })()`);
 T.ok('（前提）第 2 页没有我的字，只有一条蓝字', (await T.strokes()) === 0 && (await T.count('#aiRoot .ai-item')) === 1, [await T.strokes(), await T.count('#aiRoot .ai-item')]);
 await T.tap('#menuBtn');
-T.ok('清掉这一条', await tapConfirm('#actClearAi', true), null);
+await T.tap('#actClearAi');
 await T.saved();
 await T.tap('#barCheck');
 T.ok('清掉以后点「AI」：说这一页还没写字，没有交上去', /还没写字/.test(await toastText()) && !(await T.poll('S1')), await toastText());

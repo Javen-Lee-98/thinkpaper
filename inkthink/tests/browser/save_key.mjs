@@ -62,7 +62,7 @@ let t = await toastNow();
 T.ok('字存到了原来那一页（s1 那一页），没存到现在的第 2 页（s0）上', same(inkOf(K[1]), ['s1', a1, a2]) && same(inkOf(K[0]), ['s0']), [inkOf(K[1]), inkOf(K[0])]);
 T.ok('电脑上只改了那一页的笔迹文件', same(changedFiles(files0, inkFiles()), [fileName(K[1])]), changedFiles(files0, inkFiles()));
 T.ok('这台换成了新的页序，人还在这一页：页码 3/5，字和撤销记录都在', ok && s.idx === 2 && s.chip === '3/5' && same(s.ink, ['s1', a1, a2]) && s.undo === 2 && same(s.keys, await keysNow()), s);
-T.ok('屏幕上方说一句页序变了', t === '这本的页在别的设备上加过、删过或挪过：已换成新的页序，眼前还是这一页', t);
+T.ok('屏幕上方说一句页序变了', t === '页面顺序已在其他设备更新，当前仍留在这一页', t);
 ok = await T.waitFor(`window.__ink.flowStrip().some((n) => n.i === 1) && window.__ink.flowStrip().some((n) => n.i === 3)`);
 let strip = await flowIds();
 T.ok('连续阅读时上下相邻的页按新的先后重取：上面是 s0，下面是 s2', ok && strip.some(([i, id]) => i === 1 && id === 's0') && strip.some(([i, id]) => i === 3 && id === 's2'), strip);
@@ -89,7 +89,7 @@ t = await toastNow();
 T.ok('另一台删了这一页：刚写的字存进了删掉的那一页（电脑上只改了它），没写到别的页上',
   same(inkOf(K[1]), ['s1', a1, a2, a3, a4]) && same(changedFiles(files0, inkFiles()), [fileName(K[1])]) && !layoutOf().pages.some((e) => e.key === K[1]) && layoutOf().hidden.some((h) => h.entry.key === K[1]),
   [inkOf(K[1]), changedFiles(files0, inkFiles())]);
-T.ok('平板上说：在别的设备上删掉了、字存在那一页里、在「显示已删的页」里还原', t === '第 5 页在别的设备上删掉了：刚写的字存在了那一页里，在抽屉的「显示已删的页」里还原就能看到', t);
+T.ok('平板上说：在别的设备上删除了、字存在那一页里、在「显示已删的页」里还原', t === '第 5 页已在其他设备删除，刚写的字仍保留，可在侧边栏「显示已删的页」里还原', t);
 T.ok('翻到了原来位置上的那一页（现在的第 4 页，s3），没有字没存上', ok && s.chip === '4/4' && s.ink[0] === 's3' && !s.trouble && same(s.keys, await keysNow()), s);
 await T.shot('3-deleted-elsewhere.png');
 if ((await T.visible('#drawer')) !== true) await T.tap('#nbChip', 600);
@@ -154,19 +154,19 @@ let mode = 'gone', heldReq = null;
 T.onCdp('Fetch.requestPaused', (p) => {
   if (mode === 'gone' && p.request.method === 'PUT') {
     T.cdp('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: 410, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }],
-      body: Buffer.from(JSON.stringify({ error: '这一页已经不在这本里了，刚写的没存进本子。你这边没存上的字另存在电脑上：data/conflicts/x.json', pageGone: true })).toString('base64') }).catch(() => {});
+      body: Buffer.from(JSON.stringify({ error: '这一页已不存在，刚写的字已另存在电脑上：data/conflicts/x.json', pageGone: true })).toString('base64') }).catch(() => {});
   } else if (mode === 'hold' && p.request.url.includes('/api/page/delete')) heldReq = p.requestId;
   else T.cdp('Fetch.continueRequest', { requestId: p.requestId }).catch(() => {});
 });
 await T.cdp('Fetch.enable', { patterns: [{ urlPattern: '*/api/page?*', requestStage: 'Request' }] });
 await T.pen(T.line(150, 640, 200));
 const a6 = await lastId();
-ok = await T.waitFor(`/哪里|不在这本里了/.test(document.querySelector('#toast').textContent)`);
+ok = await T.waitFor(`/这一页已不存在/.test(document.querySelector('#toast').textContent)`);
 t = await toastNow();
 await T.sleep(9000); // 存不上时 5 秒后重试；8 秒还没存上顶上会出「正在重试」
 s = await state();
 T.ok('服务说那一页不在了：平板说服务那句话（另存在电脑上），不重试、顶上不出「正在重试」',
-  ok && t === '这一页已经不在这本里了，刚写的没存进本子。你这边没存上的字另存在电脑上：data/conflicts/x.json' && !s.trouble && (await T.saved(100)), [t, s.trouble]);
+  ok && t === '这一页已不存在，刚写的字已另存在电脑上：data/conflicts/x.json' && !s.trouble && (await T.saved(100)), [t, s.trouble]);
 mode = '';
 await T.cdp('Fetch.disable');
 await T.pen(T.line(150, 760, 200));
@@ -209,8 +209,7 @@ s = await state();
 T.ok('删掉的是眼前这一页（刚加的空白页），前一页（写过字的那一页）还在，翻到了它', ok && !layoutOf().pages.some((e) => e.key === BK) && layoutOf().hidden.some((h) => h.entry.key === BK)
   && layoutOf().pages[5].key === NK && s.idx === 5 && same(s.ink, inkOf(NK)), [layoutOf().pages.map((e) => e.key).indexOf(NK), s]);
 
-// 11. 自己删页的那一会儿又写了一笔：这一笔存进删掉的那一页（不再存到后面接上来的那一页上），也不说「在别的设备上删掉了」
-await js(`window.confirm = () => true; 1`); // 这一页写过字，删之前要问一句：答「确定」
+// 11. 自己删页的那一会儿又写了一笔：这一笔存进删掉的那一页（不再存到后面接上来的那一页上），也不说「在别的设备上删除了」
 // 记下这之后屏幕上方出过的每一句（一闪而过、被下一句盖掉的也记着）
 await js(`window.__toasts = []; new MutationObserver(() => window.__toasts.push(document.querySelector('#toast').textContent))
   .observe(document.querySelector('#toast'), { childList: true, characterData: true, subtree: true }); 1`);
@@ -227,7 +226,7 @@ const a8 = await lastId();
 const dirty = await js(`window.__ink.S.dirty`);
 mode = '';
 await T.cdp('Fetch.continueRequest', { requestId: heldReq });
-ok = await T.waitFor(`document.querySelector('#toast').textContent === '已删除这一页（可以还原）' && !document.querySelector('#toast').hidden`);
+ok = await T.waitFor(`document.querySelector('#toast').textContent === '已删除第 6 页还原' && !document.querySelector('#toast').hidden`);
 const saved11 = await T.saved();
 await T.cdp('Fetch.disable');
 s = await state();
@@ -235,7 +234,7 @@ T.ok('准备：删页的请求扣住了，这时写的一笔还没存', caught &
 T.ok('那一笔存进了删掉的那一页（电脑上只改了它），没存到后面接上来的那一页上', saved11 && inkOf(NK).includes(a8) && same(changedFiles(files11, inkFiles()), [fileName(NK)])
   && !layoutOf().pages.some((e) => e.key === NK) && !s.ink.includes(a8), [inkOf(NK), changedFiles(files11, inkFiles()), s.ink]);
 const toasts11 = await js(`window.__toasts`);
-T.ok('只说「已删除这一页」，一次也没说在别的设备上删掉了', ok && !toasts11.some((x) => /在别的设备上删掉了/.test(x)), toasts11);
+T.ok('只说「已删除这一页」，一次也没说在别的设备上删除了', ok && !toasts11.some((x) => /已在其他设备删除/.test(x)), toasts11);
 
 T.ok('页面没有报错', !T.errors.length, T.errors);
 
@@ -258,13 +257,13 @@ T.ok('这台换成了那边的版本，是同一页（现在的页码），不�
 
 // 13. 英文界面：新加的几句都有英文
 await T.go('&lang=en');
-const zh = ['这本的页在别的设备上加过、删过或挪过：已换成新的页序，眼前还是这一页',
-  '第 5 页在别的设备上删掉了：刚写的字存在了那一页里，在抽屉的「显示已删的页」里还原就能看到',
-  '眼前这一页在别的设备上删掉了，翻到了第 2 页（在抽屉的「显示已删的页」里可以还原）',
-  '这一页已经不在这本里了，刚写的没存进本子。你这边没存上的字另存在电脑上：data/conflicts/x.json',
-  '没发出去：这一页已经从这本里删掉了（可能是在别的设备上删的），可以在抽屉的「显示已删的页」里还原',
-  '没加成：这一页已经从这本里删掉了（可能是在别的设备上删的），可以在抽屉的「显示已删的页」里还原',
-  '没删成：没有这一页', '页的键不对'];
+const zh = ['页面顺序已在其他设备更新，当前仍留在这一页',
+  '第 5 页已在其他设备删除，刚写的字仍保留，可在侧边栏「显示已删的页」里还原',
+  '当前页已在其他设备删除，已切到第 2 页（可在侧边栏「显示已删的页」里还原）',
+  '这一页已不存在，刚写的字已另存在电脑上：data/conflicts/x.json',
+  '无法发送：这一页已删除，可在侧边栏的「显示已删的页」里还原',
+  '无法添加：这一页已删除，可在侧边栏的「显示已删的页」里还原',
+  '无法删除：没有这一页', '页面信息已过期，请刷新重试'];
 const en = await js(`${JSON.stringify(zh)}.map((s) => window.InkLang.t(s))`);
 T.ok('英文界面里这几句都换成了英文', en.every((x) => !/[㐀-鿿]/.test(x)), en);
 

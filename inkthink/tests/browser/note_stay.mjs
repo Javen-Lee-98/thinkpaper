@@ -10,12 +10,13 @@
 // 4. 黑笔点一下批注的字：浮出小卡片，这一点不留；红笔落在小卡片上：小卡片收起，不留红字。黑笔写过批注的字：照旧自动收成小蓝点，撤销展开回来。
 // 5. 第 2 页：几页一起交时，写在第 2 页一条批注上的红字在整本消息里也写明写在哪条批注上，批注照旧在纸上。
 // 6. 以前的数据：小蓝点浮出时写过、还没交的红字，点「AI」时照旧收成卡片（原来是短批注）；这种卡片（以及以前收成的）现在也能「摊在纸上」，
-//    摊开的是原来那条批注的话，红字留在卡片里；「收起」回到圈号。
+//    核对原处和挪开后的蓝字、红字外框、交稿图和末尾圈号。旧排版收起再摊开才还原红字。
 // 7. 放回纸上时四周都写满了：说一句旁边没有空地方，照旧是小蓝点。
 // 笔是 pointerType 为 pen 的鼠标事件，手指是 CDP 的触摸事件；只在无头 Edge 里跑过，没在 iPad 上试过。
 // 跑法：node tests/run_browser.mjs <临时目录> --only note_stay；有一项不对退出码 1。
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual as same } from 'node:util';
 import { boot, sleep } from '../browser_lib.mjs';
 
 const T = await boot({ name: 'note-stay', pages: 2 });
@@ -272,7 +273,7 @@ await T.pen(T.line(120, 200, 300));
 await T.tool('pen');
 const s3 = await send();
 T.ok('（前提）交上去了', Boolean(s3.meta), s3.meta && s3.meta.kind);
-const NP = '牛奶买两盒';
+const NP = '牛奶买两盒，第一盒留给今天，第二盒留给明天早上。';
 if (s3.meta && s3.meta.kind === 'scan') {
   const gx = s3.meta.pages['2'] && s3.meta.pages['2'].gx, gid = gx && Object.keys(gx).find((k) => gx[k].red);
   await T.post('/bridge/reply', { sid: 'S1', submission: s3.sub.id, page: 2, items: [{ type: 'note', anchor: gid, text: NP }] });
@@ -283,7 +284,7 @@ T.ok('（前提）第 2 页的批注落下了', await landed(1));
 await sleep(300);
 let p = await note(NP);
 await T.tool('red');
-await T.pen(hline(p.lay.x + 4, p.lay.y + p.lay.fs + 5, 70));
+await T.pen(hline(p.lay.x + 4, p.lay.y + p.lay.fs - 2, 70));
 const mkP = await S(`S.page.strokes[S.page.strokes.length - 1].id`);
 await T.tool('pen');
 await T.saved();
@@ -291,7 +292,7 @@ await T.openPage(0);
 await T.pen(T.line(120, 1100, 200)); // 第 1 页也写一笔：点「AI」几页一起交
 const s4 = await send();
 T.ok('几页一起交：第 1、2 页都在', Boolean(s4.meta) && s4.meta.kind === 'scan' && Boolean(s4.meta.pages['1']) && Boolean(s4.meta.pages['2']), s4.meta && Object.keys(s4.meta.pages || {}));
-T.ok('整本消息里第 2 页那组红笔写明写在批注「牛奶买两盒」上；没有卡片', Boolean(s4.sub) && s4.sub.text.includes('｜红笔（问题，写在蓝字批注「牛奶买两盒」上）')
+T.ok('整本消息里第 2 页那组红笔写明写在哪条批注上；没有卡片', Boolean(s4.sub) && s4.sub.text.includes('｜红笔（问题，写在蓝字批注「' + NP.slice(0, 16) + '…」上）')
   && !s4.sub.text.includes('原来是你写在纸上的一条短批注'), s4.sub && s4.sub.text.slice(0, 2500));
 T.ok('第 2 页那一笔照旧当纸上的红笔交（在第 2 页的分组里）', Boolean(s4.meta) && Object.values(s4.meta.pages['2'].gx || {}).some((g) => g.red && g.ids.includes(mkP)), s4.meta && s4.meta.pages['2']);
 await T.openPage(1);
@@ -307,10 +308,16 @@ T.ok('（前提）收成了小蓝点', p.isDot, p.dot);
 await js(`(() => { const a = window.__ink.S.page.ai.find((o) => o.text === ${JSON.stringify(NP)});
   a.marks = [{ id: 'old-k1', blk: 'a', pts: [[30, 40, 0.5, 0], [60, 42, 0.5, 40], [90, 41, 0.5, 80]], t0: Date.now(), w: 2.1, c: 'r' }]; return 1; })()`);
 const s5 = await send();
-let w = await js(`(() => { const a = window.__ink.S.page.ai.find((o) => o.text === ${JSON.stringify(NP)}); return a ? JSON.parse(JSON.stringify(a)) : null; })()`);
+const oldCard = () => S(`S.page.ai.find((o) => o.text === ${JSON.stringify(NP)})`);
+const w = await oldCard();
 T.ok('点「AI」：旧数据里那条（小蓝点上有还没交的红字）照旧收成圈号卡片（原来是短批注），红字在卡片上', Boolean(w) && w.type === 'write' && Boolean(w.from) && w.from.type === 'note'
   && (w.marks || []).some((m) => m.id === 'old-k1'), w && [w.type, Boolean(w.from), w.marks]);
 T.ok('投递里有它的卡片图（标着原来是短批注）', Boolean(s5.meta && s5.meta.cards) && s5.meta.cards.some((k) => k.id === w.id && k.note === true), s5.meta && s5.meta.cards);
+const reply = '第二盒明早再打开。';
+T.ok('旧红字记下了这次交稿的编号', await T.waitFor(`window.__ink.S.page.ai.find((a) => a.id === "${w.id}").marks[0].req === "${s5.sub.id}"`));
+const res = await T.post('/bridge/reply', { sid: 'S1', submission: s5.sub.id, items: [{ type: 'write', card: w.n, q: '第二盒呢？', text: reply }] });
+T.ok('对旧红字的回应接到同一张卡片上', res.ok && await T.waitFor(`window.__ink.S.page.ai.find((a) => a.id === "${w.id}").more?.some((m) => !m.redo && m.on.includes('old-k1'))`), res);
+await sleep(1000); // 圈号跳完再点圆心。
 await waitPen();
 { const b = await js(`(() => { const g = document.querySelector('#aiRoot .badge[data-id="${w.id}"]'); if (!g) return null; const r = g.querySelector('circle').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
   if (b) await T.fingerTapAt(b[0], b[1]); }
@@ -319,18 +326,116 @@ T.ok('点开这张卡片：底下有「摊在纸上」（以前这种卡片没�
 for (const [sel, name] of [['#acSpread', '摊在纸上'], ['#acShorter', '再短点'], ['#acLonger', '展开讲']]) {
   T.ok('长回答卡片的「' + name + '」看上去 32 高，上下各多出 6 像素能点', await hit44(sel));
 }
+const lay = w.from.lay, map = w.fromMap;
+const savedInk = (await oldCard()).marks;
+const pageInk = () => S('S.page.strokes.map((s) => s.id)');
+const inkBefore = await pageInk();
+// 从卡片实际画出的笔触量外框。横坐标扣左边距，纵坐标扣块顶，余下的才是块内坐标。
+const cardBox = await js(`(() => {
+  const b = document.querySelector('#acInk path[data-id="old-k1"]').getBBox();
+  const top = (document.querySelector('#acMain').getBoundingClientRect().top - document.querySelector('#acPage').getBoundingClientRect().top) / window.__ink.S.card.k;
+  return [b.x - 16, b.y - top, b.x + b.width - 16, b.y + b.height - top];
+})()`);
+const inkBoxAt = (u, dx, dy) => cardBox.map((v, i) => v / u + (i % 2 ? map.y0 + dy : map.x0 + dx));
+const originalBox = inkBoxAt(map.u, 0, 0);
+const nearBox = (a, b) => a?.length === 4 && a.every((v, i) => Math.abs(v - b[i]) <= 2);
+const rotations = await js(`[...document.querySelectorAll('#acBody .ac-note text')].map((t) => t.getAttribute('rotate'))`);
+const paper = () => js(`(() => { ${PG}
+  const g = document.querySelector('#aiRoot > .ai-open[data-id="${w.id}"]');
+  const path = g?.querySelector('path[data-id="old-k1"]'), badge = g?.querySelector('.reply-badge');
+  const star = g?.querySelector(':scope > .adopt-star'), dot = g?.querySelector(':scope > .bdot');
+  const rows = [...(g?.querySelectorAll(':scope > text:not(.adopt-star)') || [])];
+  return { words: rows.map((e) => e.textContent), rotations: rows.map((e) => e.getAttribute('rotate')),
+    pos: rows.map((e) => ['x', 'y', 'font-size'].map((k) => Number(e.getAttribute(k)))),
+    mark: path && pg(path), color: path && getComputedStyle(path).fill, ids: [...(g?.querySelectorAll('.open-note-ink path') || [])].map((e) => e.dataset.id),
+    number: badge?.querySelector('text').textContent, circle: badge && pg(badge.querySelector('circle')), star: star && pg(star), dot: dot && pg(dot) };
+})()`);
+const tapWorld = async (x, y) => T.fingerTapAt(...await T.screenOf(x, y));
+const closeCard = () => js('window.__ink.closeCard()');
+const openCard = () => js(`window.__ink.openCard(window.__ink.S.page.ai.find((a) => a.id === "${w.id}"))`);
 await T.tap('#acSpread');
-w = await js(`(() => { const a = window.__ink.S.page.ai.find((o) => o.text === ${JSON.stringify(NP)}); return a ? Object.assign(JSON.parse(JSON.stringify(a)), { open: window.__ink.isOpen(a) }) : null; })()`);
-const openWords = await js(`[...document.querySelectorAll('#aiRoot > g[data-id="${w.id}"] text')].map((t) => t.textContent).join('')`);
-T.ok('点「摊在纸上」：摊开了，纸上写的是原来那条批注的话；红字照旧在卡片上（没上纸）', w.open && openWords.includes(NP) && (w.marks || []).some((m) => m.id === 'old-k1')
-  && !(await S(`S.page.strokes.some((s) => s.id === 'old-k1')`)), [w.open, openWords, w.marks]);
+const first = await paper(), spread = (await oldCard()).spread;
+T.ok('原处已有纸上红笔，仍按原来的换行、位置、字号和歪斜摊开', spread?.note && spread.dx === 0 && spread.dy === 0 && lay.lines.length >= 2
+  && same(first.words, lay.lines) && same(first.rotations, rotations) && same(first.pos, lay.lines.map((_, i) => [lay.x, lay.y + lay.fs + i * lay.lh, lay.fs])), [first, lay]);
+T.ok('纸上的红笔外框和卡片反算的相差不超过 2，笔迹仍只存在卡片上', first.color === 'rgb(210, 60, 46)' && nearBox(first.mark, originalBox)
+  && same((await oldCard()).marks, savedInk) && same(await pageInk(), inkBefore) && !inkBefore.includes('old-k1'), [first.mark, originalBox]);
+const last = spread.rows.at(-1);
+T.ok('圈号在末行右边，摊开时已给它留宽', first.number === String(w.n) && first.circle[0] >= lay.x + last.w
+  && first.circle[2] <= lay.x + spread.w + 1 && first.circle[1] >= lay.y + last.y - 1 && first.circle[3] <= lay.y + last.y + last.h + 1, first.circle);
 SHOTS.push(await T.shot('7-old-note-card-spread.png'));
 c = await card();
 T.ok('卡片的钮换成「收起」', Boolean(c && c.spread) && c.spread.text === '收起', c);
 T.ok('「收起」换了名字，上下各多出 6 像素仍能点', await hit44('#acSpread'));
+await closeCard();
+await tapWorld((first.circle[0] + first.circle[2]) / 2, (first.circle[1] + first.circle[3]) / 2);
+T.ok('手指点末尾圈号打开这张卡片，能看到追问和回应', (await card())?.id === w.id && await js(`(() => {
+  const seg = document.querySelector('#acMore .ac-seg'), body = seg?.querySelector('.ac-mbody'), b = body?.getBoundingClientRect(), c = document.querySelector('#answerCard').getBoundingClientRect();
+  return seg?.querySelector('.ac-mqt')?.textContent === '第二盒呢？' && body?.textContent === ${JSON.stringify(reply)} && b.top < c.bottom && b.bottom > c.top;
+})()`));
+await closeCard();
+await tapWorld(lay.x + 10, lay.y + lay.fs / 2);
+T.ok('手指点蓝字也打开同一张卡片', (await card())?.id === w.id);
+await closeCard();
+await js('window.__ink.send()'); // 指定单页交稿，量平板画的图。
+const cropSub = await T.waitSub('S1'), crop = cropSub && T.metaOf(cropSub).crop;
+const pixels = crop && await colorPixels(join(T.DATA, 'submissions', cropSub.id, 'crop.jpg'), crop, [originalBox]);
+T.ok('单页交给 AI 的图在旧红笔的外框里有红点', pixels?.[0].red > 5, [pixels, originalBox]);
+await openCard();
 await T.tap('#acSpread');
-T.ok('点「收起」：回到圈号', !(await js(`window.__ink.isOpen(window.__ink.S.page.ai.find((o) => o.id === ${JSON.stringify(w.id)}))`)) && (await badges()).includes(w.id));
-await closeByTap();
+T.ok('收起回到原圈号，纸上不再画那一笔', !(await oldCard()).spread && (await badges()).includes(w.id) && !(await paper()).mark
+  && !(await js(`document.querySelector('#aiRoot path[data-id="old-k1"]') !== null`)));
+await closeCard();
+await T.pen(hline(lay.x + 8, lay.y + lay.fs / 2, 85));
+await openCard();
+await T.tap('#acSpread');
+const shifted = (await oldCard()).spread, movedInk = await paper();
+const dx = shifted.x - lay.x, dy = shifted.y - lay.y;
+T.ok('黑字压住原处时整段挪开，每一行都避开那一笔', shifted.note && (dx !== 0 || dy !== 0) && shifted.dx === dx && shifted.dy === dy
+  && same(movedInk.words, lay.lines) && same(movedInk.pos, lay.lines.map((_, i) => [shifted.x, shifted.y + lay.fs + i * lay.lh, lay.fs]))
+  && shifted.rows.every((r) => shifted.x > lay.x + 93 || shifted.x + r.w < lay.x + 8 || shifted.y + r.y > lay.y + lay.fs / 2 + 1 || shifted.y + r.y + lay.fs * 1.2 < lay.y + lay.fs / 2), shifted);
+T.ok('换了位置，红笔外框相对蓝字的偏移不变', nearBox(movedInk.mark, originalBox.map((v, i) => v + (i % 2 ? dy : dx))), [movedInk.mark, dx, dy]);
+await closeCard();
+await T.tap('#toolsUndo');
+T.ok('撤销摊开后回到圈号，红笔不再显示', !(await oldCard()).spread && !(await paper()).mark && (await badges()).includes(w.id));
+await T.tap('#toolsRedo');
+T.ok('恢复摊开后红笔回到挪过的位置', same((await oldCard()).spread, shifted) && nearBox((await paper()).mark, movedInk.mark));
+
+// 在测试本子里存一份旧排版，再翻回来。它已经摊开，保存时没有 note 和位移。
+await T.saved();
+await T.openPage(0);
+const pageUrl = '/api/page?nb=scratch&i=1', oldPage = await T.apiJson(pageUrl);
+const legacyRows = [NP.slice(0, 7), NP.slice(7)].map((t, i) => ({ t, y: i * 29, h: 29, w: t.length * 21 }));
+const legacy = { x: 250, y: 370, w: Math.max(...legacyRows.map((r) => r.w)) + 4, h: 66, side: 'right', by: 'user', rows: legacyRows };
+const stored = oldPage.ai.find((a) => a.id === w.id);
+stored.spread = legacy;
+stored.fromMap.u = 0.75; // 再查一次卡片曾缩小过的换算。
+stored.adopted = true;
+stored.marks.push({ ...savedInk[0], id: 'erased', erasedAt: Date.now() }, { ...savedInk[0], id: 'reply-ink', blk: stored.more[0].id, req: null });
+T.ok('写入以前重排过的摊开样子', (await T.api(pageUrl, { method: 'PUT', body: JSON.stringify(oldPage) })).ok && !same(legacyRows.map((r) => r.t), lay.lines));
+await T.openPage(1);
+const oldPaper = await paper();
+T.ok('打开旧页仍用存下的排版，红笔不画，末尾仍有圈号', same((await oldCard()).spread, legacy) && same(oldPaper.words, legacyRows.map((r) => r.t))
+  && !oldPaper.mark && oldPaper.number === String(w.n), oldPaper);
+T.ok('旧排版没给圈号留宽，采纳的星和未交红字的小点仍与圈号错开', oldPaper.star && oldPaper.dot && oldPaper.circle
+  && boxDist(oldPaper.circle, oldPaper.star) > 0 && boxDist(oldPaper.circle, oldPaper.dot) > 0 && boxDist(oldPaper.star, oldPaper.dot) > 0, oldPaper);
+await openCard();
+await T.tap('#acSpread');
+await T.tap('#acSpread');
+const fresh = (await oldCard()).spread, freshInk = await paper();
+T.ok('旧排版收起再摊按原行显示，红笔跟着恢复', fresh.note && same(freshInk.words, lay.lines)
+  && nearBox(freshInk.mark, inkBoxAt(stored.fromMap.u, fresh.x - lay.x, fresh.y - lay.y)), freshInk);
+T.ok('擦掉的红笔和写在回应上的红笔都没有画上纸', same(freshInk.ids, ['old-k1']), freshInk.ids);
+await T.tap('#acShorter');
+const request = await T.waitSub('S1'), shorter = '留一盒明早喝。';
+const rewritten = await T.post('/bridge/reply', { sid: 'S1', submission: request.id, page: 2, items: [{ type: 'write', card: w.n, text: shorter }] });
+T.ok('重写回来时换摊新段', rewritten.ok && await T.waitFor(`(() => {
+  const a = window.__ink.S.page.ai.find((a) => a.id === "${w.id}");
+  return a.more.some((m) => m.redo === 'brief' && m.text === ${JSON.stringify(shorter)} && m.id === a.spread?.src);
+})()`));
+const afterRedo = await paper();
+T.ok('新段上只画改写的字，原话上的红字留在卡片，已有回应的圈号仍在', same(afterRedo.words, [shorter]) && !afterRedo.mark
+  && afterRedo.number === String(w.n) && (await oldCard()).marks.some((m) => m.id === 'old-k1'), afterRedo);
+await closeCard();
 
 // ================= 7. 放回纸上时四周都写满了：说一句，照旧是小蓝点（用数据铺满一页横线，只在这台的内存里，不存）
 await T.openPage(0);
@@ -343,7 +448,7 @@ c = await tapDot(x2);
 await js('(window.__toasts = [], 1)');
 await T.tap('#acSpread');
 x2 = await note(NOTE2);
-T.ok('四周写满了：说一句旁边没有空地方，照旧是小蓝点，撤销记录没多', x2.isDot && (await toastLog()).some((t) => t.startsWith('旁边没有空地方放回纸上')) && (await S('S.undo.length')) === undoLen,
+T.ok('四周写满了：说一句旁边没有空地方，照旧是小蓝点，撤销记录没多', x2.isDot && (await toastLog()).some((t) => t.startsWith('旁边空位不够放回纸上')) && (await S('S.undo.length')) === undoLen,
   [x2.isDot, await toastLog(), await S('S.undo.length'), undoLen]);
 
 console.error('截图：\n' + SHOTS.join('\n'));

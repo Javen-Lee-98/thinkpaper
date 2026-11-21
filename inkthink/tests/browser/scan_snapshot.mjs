@@ -52,7 +52,8 @@ T.ok('整本检测是 Claude 自己取的，不另外往对话里投一条', !(a
 
 // 2. only_new：只要上次看过之后有新笔迹的页
 const s2 = await scanRaw({ only_new: true });
-T.ok('刚看过、没新写：一页都不取，说明两页之前都看过了', s2.status === 200 && s2.pages === 0 && (s2.text || '').includes('没有符合条件的页') && s2.text.includes('2 页的笔迹你之前都看过了'), s2.error || s2.text);
+// 说法是「没有新笔迹」，不说「你之前都看过了」（2026-11-21 按纸记新旧以后，这些页也可能是别的对话看过的）
+T.ok('刚看过、没新写：一页都不取，说明两页没有新笔迹', s2.status === 200 && s2.pages === 0 && (s2.text || '').includes('没有符合条件的页') && s2.text.includes('（2 页没有新笔迹）'), s2.error || s2.text);
 await T.pen(T.line(150, 700, 220)); // 第 3 页再写一组，刚写完就来检测（服务会先让平板存一下、等一等）
 const s3 = await scanRaw({ only_new: true });
 const t3 = s3.text || '', q3 = part(t3, 3);
@@ -81,7 +82,7 @@ T.ok('本子名字不对：报没有这本，并列出现有的本子', e2.statu
 
 // 5. 当前页快照：平板开着第 3 页，页面应答后返回图和文字
 const r6 = await T.postRaw('/bridge/snapshot', { sid, wait: 10 });
-const tip6 = await T.waitFor(`!document.querySelector('#toast').hidden && document.querySelector('#toast').textContent.includes('Claude 看了一眼这一页')`, 3000);
+const tip6 = await T.waitFor(`!document.querySelector('#toast').hidden && document.querySelector('#toast').textContent.includes('AI 看了一眼这一页')`, 3000);
 const s6 = await r6.json(), t6 = s6.text || '';
 T.ok('快照：是一条【草稿纸·快照】消息，写着平板当前是第 3 页', r6.status === 200 && Boolean(s6.id) && t6.startsWith('【草稿纸·快照】') && t6.includes('页面：草稿本第 3 页'), s6.error || t6.slice(0, 300));
 const im6 = anyImgs(t6), cr6 = im6.find((f) => f.endsWith('crop.jpg'));
@@ -90,7 +91,7 @@ T.ok('快照的图真的生成了，里面有这一页的两组黑字', im6.leng
 const m6 = s6.id ? T.metaOf(s6) : {};
 T.ok('快照附着书写过程（两组），记着是快照、是第 3 页', /g1｜/.test(t6) && /g2｜/.test(t6) && t6.includes('这一页共 2 组笔迹') && m6.snapshot === true
   && m6.nb === 'scratch' && m6.page === 2 && (m6.groups || []).length === 2, { snapshot: m6.snapshot, page: m6.page, groups: (m6.groups || []).length });
-T.ok('平板上闪一句「Claude 看了一眼这一页」；快照不往对话里另投一条', tip6 && !(await T.poll(sid)), await T.text('#toast'));
+T.ok('平板上闪一句「AI 看了一眼这一页」；快照不往对话里另投一条', tip6 && !(await T.poll(sid)), await T.text('#toast'));
 
 // 6. 平板关着：整本检测照样取得到（取到关之前存下的字），快照取不了
 await T.openPage(1);

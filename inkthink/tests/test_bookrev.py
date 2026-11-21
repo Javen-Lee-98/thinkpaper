@@ -108,7 +108,7 @@ class LateSaveTest(BookTest):
         with self.assertRaises(server.PageGone) as cm:
             app.put_page(nb, 1, body("b", rev=1, n=2), client="ipad", key="p0001", gen=0)
         msg = str(cm.exception)
-        self.assertTrue(msg.startswith("这本在你写的时候更新成了新版，这一页在新版里没有了"), msg)
+        self.assertTrue(msg.startswith("写作期间这本已更新且新版不含这一页"), msg)
         self.assertIn("data/conflicts/", msg)
         self.assertEqual(ink_files(app, nb), before)
         self.assertEqual(self.order(), [["a"], ["c"]])
@@ -429,7 +429,7 @@ class BookRevHttpTest(unittest.TestCase):
         self.app.update_document(self.nb)
         st, r = self.put(1, "p0001", 0, body("b", rev=1, n=2))
         self.assertEqual((st, r.get("pageGone")), (410, True))
-        self.assertTrue(r["error"].startswith("这本在你写的时候更新成了新版"), r)
+        self.assertTrue(r["error"].startswith("写作期间这本已更新"), r)
         self.assertEqual(ids(self.app, self.nb, 1), ["c"])
 
     def test_pending_with_gen(self):

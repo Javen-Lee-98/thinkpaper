@@ -113,7 +113,7 @@ class OverwriteAndSaveasTest(EditBase):
         self.assertIn("mcp__inkpad__ink_import", res["text"])
         hist = self.app.keeper.history(path)
         self.assertEqual([(r["kind"], r["note"]) for r in hist], [("copy", "覆盖前")])
-        self.assertEqual(Path(hist[0]["copy"]).read_bytes(), LIST0.encode())     # 留底的是改之前的样子
+        self.assertEqual(Path(hist[0]["copy"]).read_bytes(), LIST0.encode())     # 备份的是改之前的样子
         self.assertEqual(self.j("GET", "/api/asks")[1], [])
         self.assertIsNone(self.poll())                                            # 等着的时候选的：不另发消息
         # 同一张卡片插件重试：照第一次办的结果，不再留一份
@@ -194,7 +194,7 @@ class OverwriteAndSaveasTest(EditBase):
         st, res = self.j("POST", "/bridge/edit", {"sid": "B", "path": str(path), "mode": "overwrite"})
         self.assertEqual((st, res["done"], res["mode"]), (200, True, "overwrite"))
         self.assertEqual(self.j("GET", "/api/asks")[1], [])
-        self.assertIsNone(res["book"])                                            # 没导入过：不拦，照样留底
+        self.assertIsNone(res["book"])                                            # 没导入过：不拦，照样备份
         self.assertIn("没有导入过草稿纸", res["text"])
         self.assertEqual(len(self.app.keeper.history(path)), 1)
         st, res2 = self.j("POST", "/bridge/edit", {"sid": "B", "path": str(path), "mode": "saveas"})
@@ -266,7 +266,7 @@ class AskCardTest(EditBase):
         (Path(self.tmp.name) / "blocked").write_text("占位", "utf-8")
         st, r = self.j("POST", "/bridge/edit", {"sid": "B", "path": str(path), "mode": "overwrite"})
         self.assertEqual(st, 400)
-        self.assertIn("覆盖前没能把原文件留底", r["error"])
+        self.assertIn("覆盖前无法备份原文件", r["error"])
         self.assertIn("原文件不要动", r["error"])
         self.assertEqual(path.read_bytes(), LIST0.encode())
         st, r = self.j("POST", "/bridge/edit", {"sid": "B", "path": str(path), "mode": "saveas"})
@@ -356,7 +356,7 @@ class UndoTest(EditBase):
         self.assertEqual(Path(out["aside"]).read_bytes(), later.encode())        # 后来改的那份另留着
         self.assertEqual([a["note"] for a in self.app.keeper.asides(path)], ["撤回前"])
         told = self.poll()
-        self.assertIn(f"另留在 {out['aside']}", told["text"])
+        self.assertIn(f"已备份到 {out['aside']}", told["text"])
 
     def test_skipped_and_failed_leave_the_file_alone(self):
         self.j("POST", "/bridge/hello", {"sid": "B", "label": "idea", "cwd": "E:\\x"})
@@ -380,6 +380,7 @@ class UndoTest(EditBase):
                 k32.CloseHandle(h)
             self.assertEqual((st, out["ok"], out["action"]), (200, False, "failed"))
             self.assertIn("占用", out["message"])
+            self.assertIn("备份还在", out["message"])
             self.assertEqual(path.read_bytes(), (LIST1 + "- 葱 一把\n").encode())
             self.assertEqual(len(self.app.keeper.history(path)), 2)
             self.assertEqual(self.info(nb)["undone"], [])
@@ -513,7 +514,7 @@ class IgnoreTest(EditBase):
         self.assertIn("这次不要改这个文件", res["text"])
         self.assertEqual(path.read_bytes(), LIST0.encode())
         self.assertEqual(sorted(p.name for p in path.parent.iterdir()), before)  # 没建新文件
-        self.assertEqual(self.app.keeper.history(path), [])                       # 没留底
+        self.assertEqual(self.app.keeper.history(path), [])                       # 没备份
         self.assertFalse((self.app.data / "keep").exists() and any((self.app.data / "keep").iterdir()))
         # 工具已经不等了才忽略：不送消息
         ask2 = self.j("POST", "/bridge/edit", {"sid": "B", "path": str(path)})[1]
@@ -570,7 +571,7 @@ class RulesAndBackupTest(unittest.TestCase):
             for bad in self.OLD:
                 self.assertNotIn(bad, t)
         proto = prompt.protocol()  # 固定说明里「我」换成了「用户」
-        for must in ("- 改文件：", "动手前先调 mcp__inkpad__ink_edit", "照它的说明和返回做", "从留底拿旧版回来盖掉现在这份也算",
+        for must in ("- 改文件：", "动手前先调 mcp__inkpad__ink_edit", "照它的说明和返回做", "从备份拿旧版回来盖掉现在这份也算",
                      "要生成或修改文件就照做（改已导入的文档照「改文件」那一条走）", "【草稿纸·撤回】"):
             self.assertIn(must, proto)
         # 2026-11-16 规则瘦身：一步步怎么做只在 ink_edit 的说明（和它的返回）里，固定说明不再重复

@@ -156,16 +156,16 @@ class RoleTest(unittest.TestCase):
         self.assertNotIn("改东西只按这一条规则", msg)
         self.assertIn("这次：这一页是空白纸，上面是我写的内容。", msg)
         self.assertNotIn("审阅", self.msg(role={"page": "blank"}, practice="review"))   # 平板上选做法没有了：带了也不写
-        self.assertIn("这一页是 Zotero 文献的书页（只读资料）", self.msg(role={"page": "zotero"}))
+        self.assertIn("这一页是 Zotero 文献的文档页（只读资料）", self.msg(role={"page": "zotero"}))
         editable = self.msg(role={"page": "editable", "src": r"E:\p\大纲.docx"})
-        self.assertIn(r"原文件是 E:\p\大纲.docx（要改它，先调 mcp__inkpad__ink_edit", editable)  # 2026-11-14：改之前先问覆盖还是另存、先留底
+        self.assertIn(r"原文件是 E:\p\大纲.docx（要改它，先调 mcp__inkpad__ink_edit", editable)  # 2026-11-14：改之前先问覆盖还是另存、先备份
         self.assertNotIn("导入同一个文件，平板上原地更新", editable)
         meta = send_payload()
         meta["groups"][1]["on"] = "answer"             # 长回答不上纸了：没有「写在整段回答上」这回事，旧平板带了也不写
         meta["groups"][0].update(on="doc", red=True)   # 红笔问题写在书页上（g3 全擦掉了，不算）
         meta["groups"][2]["on"] = "doc"
-        msg = prompt.build_message(dict(meta, role={"page": "pdf"}), {"overview": "o.jpg", "crop": "c.jpg"}, "书页", "", "S1")
-        self.assertIn("看内容判断是我的稿子还是参考资料。g1 写在书页的印刷内容上。", msg)
+        msg = prompt.build_message(dict(meta, role={"page": "pdf"}), {"overview": "o.jpg", "crop": "c.jpg"}, "文档页", "", "S1")
+        self.assertIn("看内容判断是我的稿子还是参考资料。g1 写在文档页的印刷内容上。", msg)
         self.assertNotIn("整段回答", msg)
         self.assertIn("suggest 只用在改文档", prompt.protocol())
         self.assertNotIn("改东西只按这一条规则", prompt.build_scan_message("讲义", [], "S1"))
@@ -756,12 +756,12 @@ class PromptTest(unittest.TestCase):
 
     def test_book_text_once_and_capped(self):
         meta, paths = send_payload(), {"overview": "o.jpg", "crop": "c.jpg"}
-        short = prompt.build_message(meta, paths, "书页", "整页原文" * 10, "S1", src=("E:\\b\\x.pdf", 3))
+        short = prompt.build_message(meta, paths, "文档页", "整页原文" * 10, "S1", src=("E:\\b\\x.pdf", 3))
         self.assertIn("这一页的书本原文：\n" + "整页原文" * 10 + "\n\n", short)
         self.assertEqual(short.count("整页原文" * 10), 1)
         self.assertIn("整页原文在 E:\\b\\x.pdf 第 3 页", short)
         self.assertNotIn("圈选", short)
-        page = prompt.build_message(meta, paths, "书页", "长" * 5000, "S1")
+        page = prompt.build_message(meta, paths, "文档页", "长" * 5000, "S1")
         self.assertIn("这一页的书本原文（节选）：", page)
         self.assertEqual(page.count("长"), prompt.TEXT_MAX)
 
@@ -786,7 +786,7 @@ class PromptTest(unittest.TestCase):
         self.assertEqual(prompt.fmt_reco({"reco": ["给出"], "ocr": "给出来"}), "｜电脑识别：Windows「给出」；PP-OCR「给出来」")
         self.assertEqual(prompt.fmt_reco({"ocr": "ρ"}), "｜电脑识别：PP-OCR「ρ」")
         self.assertEqual(prompt.fmt_reco({}), "")
-        self.assertIn("识别结果和你的读法一致时不要问", prompt.protocol())
+        self.assertIn("不必因电脑识别拆错或形近字误识而犹豫", prompt.protocol())
 
     def test_timeline_without_process_has_no_times(self):
         tl = prompt.build_timeline(groups_fixture(), 0, False)
@@ -797,12 +797,12 @@ class PromptTest(unittest.TestCase):
     def test_message(self):
         meta = send_payload()
         paths = {"overview": "E:\\d\\overview.jpg", "crop": "E:\\d\\crop.jpg"}
-        msg = prompt.build_message(meta, paths, "草稿本第 1 页（空白草稿纸）", "书页原文", "S1")
+        msg = prompt.build_message(meta, paths, "草稿本第 1 页（空白草稿纸）", "文档页原文", "S1")
         self.assertTrue(msg.startswith("【草稿纸】"))
         self.assertIn("E:\\d\\crop.jpg", msg)
         self.assertIn("浅灰色是我擦掉的笔迹", msg)
         self.assertIn("红笔是用户要问你的问题", prompt.protocol())   # 颜色的含义在固定说明里
-        self.assertIn("这一页的书本原文：\n书页原文", msg)
+        self.assertIn("这一页的书本原文：\n文档页原文", msg)
         self.assertIn("- 之前的批注", msg)
         self.assertIn('submission="S1"', msg)
         snap = prompt.build_message(meta, paths, "x", "", "S2", snapshot=True)
@@ -813,14 +813,14 @@ class PromptTest(unittest.TestCase):
         meta["groups"][0].update(red=True)                       # g1 是红笔（平板记着它在范围框外：现在整页都交，照常列出）
         meta["groups"][1].update(reco=["给相关对话", "给相知对话"])
         paths = {"overview": "o.jpg", "crop": "c.jpg"}
-        msg = prompt.build_message(meta, paths, "书页", "", "S1")
+        msg = prompt.build_message(meta, paths, "文档页", "", "S1")
         self.assertIn("\ng1｜", msg)
         self.assertIn("红笔（问题）", msg)
         self.assertNotIn("还有红笔", msg)                         # 没有「范围外还有红笔」这种提醒了
         self.assertIn("｜电脑识别：「给相关对话」（或：给相知对话）", msg)
         self.assertIn("只当旁证", prompt.protocol())
         meta["groups"][0].update(answered=True)                  # 之前几轮回答过了：不再当新问题
-        msg = prompt.build_message(meta, paths, "书页", "", "S1")
+        msg = prompt.build_message(meta, paths, "文档页", "", "S1")
         self.assertIn("红笔（回答过）", msg)
         self.assertNotIn("红笔（问题）", msg)
 
@@ -1030,7 +1030,7 @@ class UpdateDocumentTest(unittest.TestCase):
             make_slides(src, ["Intro: weekend trip planners", "Method: itemized travel budget", "Result: total cost 300 yuan"])
             s = app.update_document(nb)
             self.assertEqual([sid(i) for i in range(3)], ["p1", "p2", "p3"])
-            self.assertEqual(s["text"], "删掉了旧版第 2 页（上面的手写另存了）")
+            self.assertEqual(s["text"], "删除了旧版第 2 页（上面的手写另存了）")
             self.assertEqual(len(list(app._nb_dir(nb).glob("removed-*-page-0001.json"))), 1)
             self.assertEqual(len(list((app.books / "_旧版").glob("例会_v1.*.pdf"))), 2)
 
@@ -1243,7 +1243,7 @@ class PageLayoutTest(unittest.TestCase):
             d = app._nb_dir(nb)
             files = {p.name: p.read_bytes() for p in d.glob("*.json") if p.name != "layout.json"}
             self.assertEqual(app.notebook_info(nb)["sizes"][land]["h"], 562.5)
-            self.assertEqual(app.move_page(nb, land, 0), 0)  # 横版空白纸挪到最前面：前面没有书页了
+            self.assertEqual(app.move_page(nb, land, 0), 0)  # 横版空白纸挪到最前面：前面没有文档页了
             info = app.notebook_info(nb)
             self.assertEqual([p["pdf"] for p in info["pageInfo"]], [None, 0, None, 1, 2])
             self.assertEqual([s["h"] for s in info["sizes"]], [562.5, 562.5, server.SCRATCH_H, 562.5, 562.5])  # 不变成 A4 横向（707.2）
@@ -1252,7 +1252,7 @@ class PageLayoutTest(unittest.TestCase):
             self.assertIn("插在最前面的空白纸", app.page_label(nb, 0))
             lay = json.loads((d / "layout.json").read_text("utf-8"))
             self.assertEqual([e.get("h") for e in lay["pages"]], [562.5, None, None, None, None])  # 只记了算出来会变的那一张
-            self.assertEqual(app.move_page(nb, 3, 4, key="p0001"), 4)  # 书页 B 挪到最后：笔迹跟着它，标签写原文件第几页
+            self.assertEqual(app.move_page(nb, 3, 4, key="p0001"), 4)  # 文档页 B 挪到最后：笔迹跟着它，标签写原文件第几页
             self.assertEqual(first_stroke(app, nb, 4), "onB")
             self.assertIn("原文件第 2 页", app.page_label(nb, 4))
             self.assertEqual({p.name: p.read_bytes() for p in d.glob("*.json") if p.name != "layout.json"}, files)  # 一个没改名、一个字节没变
@@ -1442,7 +1442,7 @@ class PageLayoutTest(unittest.TestCase):
             self.assertEqual(self.order(app, nb), ([3, 0, 1, None, 2], ["d", "a", "b", "_", "c"]))
             time.sleep(1.1)
             make_slides(src, [self.SLIDES[k] for k in ("A", "B", "X", "C2", "D")])  # B 后面加了 X，C 改了一个数
-            offer = app.add_offers("S", "idea", [{"path": str(src)}])[0]  # 平板上点「原文件改过 · 点一下更新」那一条
+            offer = app.add_offers("S", "idea", [{"path": str(src)}])[0]  # 平板上点「原文件有改动，点一下更新」那一条
             res = app.accept_offer(offer["id"], "update")
             self.assertEqual(self.order(app, nb), ([4, 0, 1, None, 2, 3], ["d", "a", "b", "_", None, "c"]))
             info = app.notebook_info(nb)
@@ -1500,7 +1500,7 @@ class PageLayoutTest(unittest.TestCase):
                 make_slides(src, [self.SLIDES[k] for k in "ACBD"])
                 s = app.update_document(nb)
                 self.assertEqual(s["headline"], "新增第 2 页；删掉了旧版第 3 页（上面的手写另存了）")
-                self.assertEqual(s["text"], f"新增第 {3 if moved else 2} 页；删掉了旧版第 3 页（上面的手写另存了）")
+                self.assertEqual(s["text"], f"新增第 {3 if moved else 2} 页；删除了旧版第 3 页（上面的手写另存了）")
                 want = ([3, 0, 1, 2, None], ["d", "a", None, "b", "_"]) if moved else ([0, 1, 2, None, 3], ["a", None, "b", "_", "d"])
                 self.assertEqual(self.order(app, nb), want)
                 self.assertEqual(len(list(app._nb_dir(nb).glob("removed-*-page-0002.json"))), 1)
@@ -1523,7 +1523,7 @@ class PageLayoutTest(unittest.TestCase):
             self.assertEqual(len(list(app._nb_dir(nb).glob("removed-*-page-0002.json"))), 1)  # X 上的字另存着
 
     def test_seen_per_conversation_adopts_old_data(self):
-        """以前不分对话记的 seen.json：第一个来记的对话接着用，别的对话从头算。"""
+        """旧记录归第一个来记的对话；其他对话单独保存自己的记录。"""
         with tempfile.TemporaryDirectory() as tmp:
             app = make_app(tmp)
             d = app.data / "notebooks" / "scratch"
@@ -1670,7 +1670,7 @@ class SavePdfTest(unittest.TestCase):
             bk, work = keep.Keeper(Path(tmp) / "keep"), Path(tmp) / "work"
             original = src.read_bytes()
             first = pdfsave.save(src, [(0, marked_page())], bk, work)
-            self.assertEqual(first["kept"]["note"], "存回 PDF 前")             # 写之前留了底（2026-11-14 起用留底文件夹，不再是 backups）
+            self.assertEqual(first["kept"]["note"], "存回 PDF 前")             # 写之前有了备份（2026-11-14 起用备份文件夹，不再是 backups）
             self.assertEqual(Path(first["kept"]["copy"]).read_bytes(), original)
             self.assertEqual((first["ink"], first["marks"], first["notes"], first["outside"]), (2, 1, 2, 1))
             n = len(own_annots(src))
@@ -1739,7 +1739,7 @@ class SavePdfTest(unittest.TestCase):
             self.assertIn("被别的程序改了", str(cm.exception))
             self.assertTrue(src.read_bytes().endswith(b"%synced"))                # 没被这次存回覆盖
             self.assertEqual(list(Path(tmp).glob(".~inkthink-*")), [])            # 临时文件清掉了
-            self.assertEqual(keep.Keeper(Path(tmp) / "keep").history(src), [])    # 没走到留底
+            self.assertEqual(keep.Keeper(Path(tmp) / "keep").history(src), [])    # 没走到备份
 
     def test_no_write_when_keep_fails(self):
         """存回 PDF 前留底没做成（比如留底文件夹建不起来）：不写原文件，说清楚。"""
@@ -1750,8 +1750,8 @@ class SavePdfTest(unittest.TestCase):
             (Path(tmp) / "keep").write_text("不是文件夹", "utf-8")              # 留底文件夹的位置被一个文件占了
             with self.assertRaises(ValueError) as cm:
                 pdfsave.save(src, [(0, marked_page())], keep.Keeper(Path(tmp) / "keep"), Path(tmp) / "work")
-            self.assertIn("没能把原文件留底", str(cm.exception))
-            self.assertIn("原文件没动", str(cm.exception))
+            self.assertIn("无法备份原文件", str(cm.exception))
+            self.assertIn("原文件未改动", str(cm.exception))
             self.assertEqual(src.read_bytes(), before)
             self.assertEqual(list(Path(tmp).glob(".~inkthink-*")), [])
 
@@ -1783,7 +1783,7 @@ class SavePdfTest(unittest.TestCase):
             res3 = app.save_pdf(nb)
             self.assertEqual((res3["unplaced"], res3["unplaced_pages"]), (2, [1]))           # Claude 的回复还没落下：提示
             app.take_pending(nb, 0)
-            self.assertEqual(app.import_document(src), nb)       # 原地更新：书页里没有自己写的批注，存回时间还在
+            self.assertEqual(app.import_document(src), nb)       # 原地更新：文档页里没有自己写的批注，存回时间还在
             self.assertEqual(own_annots(app.books / nb[5:]), [])
             self.assertTrue(app.notebook_info(nb)["saved"])
             nb2 = app.import_document(src, as_new=True)
@@ -1996,6 +1996,50 @@ class HttpTest(unittest.TestCase):
         st, _, raw = self.call(method, path, body, auth)
         return st, json.loads(raw) if raw else None
 
+    def test_once_routes_without_binding(self):
+        self.online("A")
+        self.online("B")
+        self.j("POST", "/api/notebook/addpage?nb=scratch", b"")
+        for i in (0, 1):
+            self.put_page(i, [stroke(f"s{i}", int(time.time() * 1000), 100, 100)])
+        for bound in (False, True):
+            if bound:
+                self.app.bind_target("scratch", "A")
+                self.app.mark_seen("scratch", {self.app.page_key("scratch", 0): 1}, "A")  # A 自己看过第 1 页，当时还没写这一笔
+            before = self.app.nb_target("scratch")
+            for path, body in (("/api/send", send_payload(target="A")), ("/api/send-all", {"target": "A"})):
+                with self.subTest(bound=bound, path=path):
+                    st, res = self.j("POST", path, dict(body, once="B"))
+                    self.assertEqual(st, 200, res)
+                    self.assertEqual(res["target"], "B")
+                    if path.endswith("-all"):
+                        self.assertEqual(res["pages"], 2)
+                        for sid, pages in (("A", [0] if bound else []), ("B", [])):
+                            self.assertEqual(self.j("GET", f"/api/new-pages?nb=scratch&once={sid}")[1]["pages"], pages)
+                    sub = self.j("GET", "/bridge/poll?sid=B")[1]["submission"]
+                    self.assertEqual(sub["id"], res["id"])
+                    self.assertEqual(self.app.nb_target("scratch"), before)
+                    st, err = self.j("POST", path, dict(body, once="gone"))
+                    self.assertEqual(st, 410)
+                    self.assertTrue(err["onceGone"])
+                    self.assertIn("临时选的对话已断开", err["error"])
+                    for sid in ("A", "B"):
+                        self.assertIsNone(self.j("GET", f"/bridge/poll?sid={sid}")[1].get("submission"))
+                    self.assertEqual(self.app.nb_target("scratch"), before)
+
+    def test_once_on_pushed_page(self):
+        self.online("A")
+        self.online("B")
+        img = Path(self.tmp.name) / "fig.png"
+        fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 40, 30), 0).save(str(img))
+        nb = self.j("POST", "/bridge/show", {"sid": "A", "path": str(img)})[1]["nb"]
+        before = self.app.push_entry(nb, "p0000").copy()
+        st, res = self.j("POST", "/api/send", dict(send_payload(nb=nb), once="B"))
+        self.assertEqual(st, 200, res)
+        self.assertEqual(res["target"], "B")
+        self.assertEqual(self.app.push_entry(nb, "p0000"), before)
+        self.assertIsNone(self.app.nb_target(nb))
+
     def test_auth_and_static(self):
         self.assertEqual(self.call("GET", "/api/config", auth=False)[0], 401)
         st, cfg = self.j("GET", "/api/config")
@@ -2122,7 +2166,7 @@ class HttpTest(unittest.TestCase):
         saved = json.loads((nbdir / "folders.json").read_text("utf-8"))
         self.assertEqual(saved, {"v": 1, "folders": [{"id": f1, "name": "以前的", "items": []},
                                                      {"id": f2, "name": "课题", "items": [book, pad["id"]]}]})
-        self.assertTrue(any(e["type"] == "folders" for e in self.app.bridge.events))      # 别的设备上的抽屉跟着刷新
+        self.assertTrue(any(e["type"] == "folders" for e in self.app.bridge.events))      # 别的设备上的侧边栏跟着刷新
         after = files()                                                                  # 只多了 folders.json，别的一个字节没动
         self.assertEqual(set(after) - set(before), {str(Path("notebooks") / "folders.json")})
         self.assertEqual({k: v for k, v in after.items() if k in before}, before)
@@ -2139,6 +2183,13 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(self.j("GET", "/api/notebooks")[0], 200)
         # 删文件夹：里面的本子回到外面（本子不动）
         self.j("POST", "/api/folders/move", {"nb": pad2["id"], "folder": f2})
+        # 平板以为空夹时，另一台已经放入一本：返回现在的成员，等确认后再删。
+        st, r = self.j("POST", "/api/folders/delete", {"id": f2, "onlyEmpty": True})
+        self.assertEqual((st, r["folder"]["items"]), (409, [pad2["id"]]))
+        empty = self.j("POST", "/api/folders/new", {"name": "空夹"})[1]["id"]
+        st, r = self.j("POST", "/api/folders/delete", {"id": empty, "onlyEmpty": True})
+        self.assertEqual(st, 200)
+        self.assertNotIn(empty, [f["id"] for f in r["folders"]])
         r = self.j("POST", "/api/folders/delete", {"id": f2})[1]
         self.assertEqual(r["folders"], [{"id": f1, "name": "以前的", "items": []}])
         self.assertIn(pad2["id"], [n["id"] for n in self.j("GET", "/api/notebooks")[1]])
@@ -2175,7 +2226,7 @@ class HttpTest(unittest.TestCase):
     def test_send_without_session_is_refused(self):
         st, d = self.j("POST", "/api/send", send_payload())
         self.assertEqual(st, 400)
-        self.assertIn("没有连上的 Claude Code 对话", d["error"])
+        self.assertEqual(d["error"], "还没有连上的对话：在电脑上的 Claude Code 对话里输入 /ink")
 
     def test_full_flow(self):
         # 两个对话登记；后登记的那个更「活跃」，平板默认发给它
@@ -2263,7 +2314,7 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(pend["gx"]["g1"], {"ids": ["s1", "s2"], "red": False, "sel": False})
 
     def test_reply_read_keeps_anchor_and_group_ids(self):
-        """「Claude 读到了什么」：read 带 anchor 交回来，平板据 gx 把读法放在那几笔下面；不带 anchor 的也存着。"""
+        """「AI 读到了什么」：read 带 anchor 交回来，平板据 gx 把读法放在那几笔下面；不带 anchor 的也存着。"""
         self.j("POST", "/bridge/hello", {"sid": "B", "label": "idea", "cwd": "E:\\x"})
         body = send_payload(target="B")
         for g, ids in zip(body["groups"], (["s1", "s2"], ["s3"], ["s4"])):
@@ -2327,7 +2378,7 @@ class HttpTest(unittest.TestCase):
         png = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 50, 80), 0).tobytes("png")
         st, up = self.j("POST", "/api/upload?name=" + urllib.request.quote("草图.png"), png)
         self.assertEqual((st, up["id"]), (200, "book:草图.pdf"))
-        self.assertEqual(self.j("POST", "/api/upload?name=a.exe", b"MZ"), (400, {"error": f"可以导入 {server.IMPORT_KINDS}"}))  # 说法和别处一样（ImportKindsTest）
+        self.assertEqual(self.j("POST", "/api/upload?name=a.exe", b"MZ"), (400, {"error": f"仅支持 {server.IMPORT_KINDS}"}))  # 说法和别处一样（ImportKindsTest）
         # 插件导入 → 平板收到 show 事件
         pdf = Path(self.tmp.name) / "slides.pdf"
         make_pdf(pdf, pages=3)
@@ -2368,7 +2419,7 @@ class HttpTest(unittest.TestCase):
         self.j("POST", "/bridge/bye", {"sid": "B"})
         st, d = self.j("POST", "/api/send", send_payload())                         # B 关了：先问，不转给 A
         self.assertEqual((st, d["gone"]), (410, "idea"))
-        self.assertIn("那个对话现在不在了", d["error"])
+        self.assertIn("已断开，请另选对话再发", d["error"])
         self.assertEqual(self.j("POST", "/api/send-all", {"nb": "scratch"})[0], 410)
         self.assertEqual(self.j("POST", "/api/send", send_payload(target="A"))[1]["label"], "MY_PAPER")  # 选了 A：发给 A，记成 A
         self.assertEqual(self.app.nb_target("scratch")["sid"], "A")
@@ -2407,9 +2458,11 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(hello["protocol"], prompt.protocol())
         self.assertIn("改东西只按这一条规则", hello["protocol"])
         self.j("POST", "/bridge/hello", {"sid": "B", "label": "idea", "cwd": "E:\\b"})
+        # A 先取走再交给 B：同一页再交一次会顶掉还没人接的那一笔（2026-11-20「交出去没人接的页」）
         a = self.j("POST", "/api/send", send_payload(target="A"))[1]
-        b = self.j("POST", "/api/send", send_payload(target="B"))[1]
         with_proto = self.j("GET", "/bridge/poll?sid=A")[1]["submission"]["text"]
+        b = self.j("POST", "/api/send", send_payload(target="B"))[1]
+        self.assertEqual(b["replaced"], 0)
         without = self.j("GET", "/bridge/poll?sid=B")[1]["submission"]["text"]
         self.assertIn(a["id"], with_proto)
         self.assertIn(b["id"], without)
@@ -2560,8 +2613,8 @@ class HttpTest(unittest.TestCase):
         self.j("POST", "/bridge/claim", {"sid": "B"})
         self.assertTrue(next(s for s in self.j("GET", "/api/sessions")[1]["sessions"] if s["sid"] == "B")["ink"])
 
-    def test_new_pages_counted_per_conversation(self):
-        """「只发新写的」按对话算：A 看过的页，换到 B 时还算新写的。"""
+    def test_new_pages_after_switching_conversations(self):
+        """「只发新写的」按纸记：A 看过两页之后都没添字，切到 B 也没有新页。"""
         self.j("POST", "/bridge/hello", {"sid": "A", "label": "MY_PAPER", "cwd": "E:\\a"})
         self.j("POST", "/bridge/hello", {"sid": "B", "label": "idea", "cwd": "E:\\b"})
         self.app.bridge.tablet_seen = 0
@@ -2574,9 +2627,8 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(self.j("POST", "/api/send-all", {"nb": "scratch", "only_new": True})[1]["pages"], 2)
         self.assertEqual(self.j("GET", "/api/new-pages?nb=scratch")[1]["pages"], [])            # A 都看过了
         self.j("POST", "/api/notebook/target", {"nb": "scratch", "sid": "B"})
-        self.assertEqual(self.j("GET", "/api/new-pages?nb=scratch")[1]["pages"], [0, 1])        # B 还没看过
-        self.assertEqual(self.j("POST", "/api/send-all", {"nb": "scratch", "only_new": True})[1]["pages"], 2)
-        self.assertEqual(self.j("POST", "/api/send-all", {"nb": "scratch", "only_new": True})[0], 400)  # B 也看过了
+        self.assertEqual(self.j("GET", "/api/new-pages?nb=scratch")[1]["pages"], [])
+        self.assertEqual(self.j("POST", "/api/send-all", {"nb": "scratch", "only_new": True})[0], 400)
 
     def test_send_new_pages_with_roles_and_verdicts(self):
         self.j("POST", "/bridge/hello", {"sid": "B", "label": "idea", "cwd": "E:\\x"})
@@ -2823,7 +2875,7 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(st, 400)
         self.assertIn("只在本地", res["error"])
         # 2026-11-14 抽屉里那把锁去掉了，只在本地并进「这本发往」：提示照实说去哪里改
-        self.assertIn("「这本发往」选一个对话", res["error"])
+        self.assertIn("「这本发往」选择对话", res["error"])
         self.assertNotIn("锁", res["error"])
         with self.assertRaises(ValueError):
             self.app.scan("scratch")                                                    # Claude 用 ink_scan 取也不行
@@ -2837,6 +2889,46 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(self.j("GET", "/api/pending?nb=scratch&i=0")[1], [])
         self.j("POST", "/api/notebook/setting", {"nb": "scratch", "key": "local", "value": False})
         self.assertEqual(self.j("GET", "/api/new-pages?nb=scratch")[1]["pages"], [0])       # 取消后照常
+
+    def test_scan_reading_aids(self):
+        """每页都分行；只给平板上还有红笔问题的页做字帖，每页各存一张。"""
+        proj = Path(self.tmp.name)
+        (proj / "CLAUDE.md").write_text("S_abc 和 S_abc", "utf-8")
+        self.j("POST", "/bridge/hello", {"sid": "B", "label": "笔记", "cwd": str(proj)})
+        self.app.bridge.tablet_seen = 0
+        self.app.add_corrections({"questions": [{"guess": "绘出"}]}, [{"text": "给出"}])
+        t = 1_700_000_000_000
+        for i in range(4):
+            if i:
+                self.j("POST", "/api/notebook/addpage?nb=scratch", b"")
+            strokes = [stroke("a", t, 100, 100, red=i != 1), stroke("b", t + 300, 100, 135, red=i != 1)]
+            ai = [{"id": "note1", "type": "note", "text": "答过了", "on": ["a", "b"]}] if i == 2 else []
+            self.put_page(i, strokes, ai=ai)
+        with mock.patch.object(ocr, "recognize", return_value={"g1": "给出"}) as read:
+            st, sent = self.j("POST", "/api/send-all", {"nb": "scratch", "target": "B", "only_new": True})
+            self.assertEqual((st, sent["pages"]), (200, 4))
+            tablet = self.j("GET", "/bridge/poll?sid=B")[1]["submission"]
+            folder = self.app.data / "submissions" / tablet["id"]
+            sections = re.split(r"── 第 \d+ 页", tablet["text"])[1:]
+            for i, section in enumerate(sections, 1):
+                sheet = folder / f"p{i:03d}-sheet.png"
+                if i in (1, 4):
+                    self.assertTrue(sheet.is_file())
+                    self.assertIn(f"字帖：{sheet}", section)
+                    self.assertIn("PP-OCR「给出」", section)
+                else:
+                    self.assertFalse(sheet.exists())
+                    self.assertNotIn("字帖：", section)
+            self.assertEqual(read.call_count, 2)
+            st, scan = self.j("POST", "/bridge/scan", {"sid": "B", "nb": "scratch"})
+            self.assertEqual((st, scan["pages"]), (200, 4))
+            self.assertNotIn("字帖：", scan["text"])
+            self.assertFalse(list((folder.parent / scan["id"]).glob("*sheet.png")))
+            self.assertEqual(read.call_count, 2)
+        for msg in (tablet["text"], scan["text"]):
+            self.assertEqual(msg.count("｜分 2 行（g1:1、g1:2）"), 4)
+            self.assertEqual(msg.count("你以前读错过的（我在确认卡片上更正的）：「绘出」→「给出」。"), 1)
+            self.assertEqual(msg.count("领域词表（认字时参考）：S_abc。"), 1)
 
     def test_scan_whole_notebook(self):
         self.j("POST", "/bridge/hello", {"sid": "B", "label": "idea", "cwd": "E:\\x"})
@@ -3149,7 +3241,7 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(self.app.locate("B", late["id"])["page"], 2)
         # 平板手上的页序过时了（key 对不上）、页号超出：不挪
         st, bad = self.j("POST", "/api/page/move", {"nb": "scratch", "from": 0, "to": 1, "key": keys[1]})
-        self.assertEqual((st, bad["error"]), (400, "页的先后在别处改过了：重新打开这本再挪"))
+        self.assertEqual((st, bad["error"]), (400, "页面顺序已在别处改动，重新打开后再移动"))
         self.assertEqual(self.j("POST", "/api/page/move", {"nb": "scratch", "from": 0, "to": 3})[0], 404)
         self.assertEqual([p["key"] for p in self.j("GET", "/api/notebook?nb=scratch")[1]["pageInfo"]], [keys[0], keys[2], keys[1]])
 
@@ -3258,7 +3350,7 @@ class LocalOnlyBridgeTest(unittest.TestCase):
         before = self.state()
         st, r = self.j("POST", path, dict({"sid": "B"}, **body))
         self.assertEqual(st, 400, r)
-        for must in ("只在本地", "用户设了不发给 Claude", "这次什么都没", "请用户在平板抽屉里点「这本发往」选一个对话（就取消了只在本地）"):
+        for must in ("只在本地", "用户设了不发给 Claude", "这次什么都没", "请用户在平板侧边栏里点「这本发往」选一个对话（就取消了只在本地）"):
             self.assertIn(must, r["error"])
         for name in hidden:
             self.assertNotIn(name, r["error"])
@@ -3447,43 +3539,43 @@ class LocalOnlyBridgeTest(unittest.TestCase):
         self.assertEqual(st, 400, r)
         self.assertTrue(r["error"].startswith(start), r["error"])
         self.assertNotIn("心事", r["error"])
-        self.assertIn("「这本发往」选一个对话", r["error"])
+        self.assertRegex(r["error"], "点「这本发往」选(?:择|一个)对话")
         self.assertEqual(sorted(p.name for p in (self.app.data / "submissions").glob("*")), subs)
         self.assertIsNone(self.j("GET", "/bridge/poll?sid=B")[1].get("submission"))
         return r["error"]
 
     def test_snapshot_refusal_does_not_name_the_open_notebook(self):
         self.open_local_pad()
-        self.assertEqual(self.not_named("/bridge/snapshot", {"wait": 2}, "平板上开着的这一本设为「只在本地」"),
-                         "平板上开着的这一本设为「只在本地」，不发给 Claude。要发的话，在平板抽屉里点「这本发往」选一个对话。")
+        self.assertEqual(self.not_named("/bridge/snapshot", {"wait": 2}, "平板上开着的这一本当前只在本地"),
+                         "平板上开着的这一本当前只在本地；要发给 AI，请在侧边栏点「这本发往」选择对话")
 
     def test_scan_without_nb_does_not_name_the_notebook(self):
         """不带 nb 的整本检测：拦下时说「平板上开着的这一本」；平板没开着哪本时检测的是草稿本（名字是固定的），说「草稿本」。"""
         self.open_local_pad()
-        self.not_named("/bridge/scan", {}, "平板上开着的这一本设为「只在本地」，不发给 Claude。")
+        self.not_named("/bridge/scan", {}, "平板上开着的这一本当前只在本地")
         self.app.bridge.where = None
         self.set_local("scratch")
-        self.assertTrue(self.not_named("/bridge/scan", {}, "草稿本设为「只在本地」").startswith("草稿本设为"))
+        self.assertTrue(self.not_named("/bridge/scan", {}, "草稿本当前只在本地").startswith("草稿本当前只在本地"))
 
     def test_scan_with_the_full_name_keeps_it(self):
         """带 nb 写全了名字的整本检测：名字是 Claude 自己写的，那句照旧带书名。"""
         self.open_local_pad()
         st, r = self.j("POST", "/bridge/scan", {"sid": "B", "nb": "心事本"})
         self.assertEqual(st, 400, r)
-        self.assertTrue(r["error"].startswith("《心事本》设为「只在本地」，不发给 Claude。"), r["error"])
+        self.assertTrue(r["error"].startswith("《心事本》当前只在本地"), r["error"])
 
     def test_confirm_refusal_does_not_name_the_notebook(self):
         """确认字迹：指平板当前那一页、或指交过的一次投递（交完才设成只在本地），拦下时都只说「这一页所在的那本」。"""
         nb = self.open_local_pad()
         q = {"questions": [{"question": "这两个字是？", "guess": "买菜"}]}
-        self.not_named("/bridge/confirm", q, "这一页所在的那本设为「只在本地」，不发给 Claude。")
+        self.not_named("/bridge/confirm", q, "这一页所在的那本当前只在本地")
         self.set_local(nb, False)
         self.j("POST", "/api/notebook/target", {"nb": nb, "sid": "B"})
         st, sent = self.j("POST", "/api/send", send_payload(target="B", nb=nb))
         self.assertEqual(st, 200, sent)
         self.assertTrue(self.j("GET", "/bridge/poll?sid=B")[1]["submission"]["text"])
         self.set_local(nb)
-        self.not_named("/bridge/confirm", dict(q, submission=sent["id"]), "这一页所在的那本设为「只在本地」")
+        self.not_named("/bridge/confirm", dict(q, submission=sent["id"]), "这一页所在的那本当前只在本地")
         self.assertEqual(self.app.bridge.confirms, {})
 
     def test_reply_refusal_does_not_name_the_notebook(self):
@@ -3492,8 +3584,17 @@ class LocalOnlyBridgeTest(unittest.TestCase):
         err = self.not_named("/bridge/reply", {"items": [{"type": "note", "text": "试写", "box": [0, 0, 50, 20]}]},
                              "这一页所在的那本只在本地")
         self.assertEqual(err, "这一页所在的那本只在本地：用户设了不发给 Claude，Claude 也不往上写批注。"
-                              "要写的话，请用户在平板抽屉里点「这本发往」选一个对话（就取消了只在本地）。")
+                              "要写的话，请用户在平板侧边栏里点「这本发往」选一个对话（就取消了只在本地）。")
         self.assertEqual(self.j("GET", f"/api/pending?nb={urllib.parse.quote(nb)}&i=0")[1], [])
+
+    def test_local_book_refuses_once(self):
+        nb = self.open_local_pad()
+        self.online()
+        for path in ("/api/send", "/api/send-all"):
+            st, res = self.j("POST", path, dict(send_payload(nb=nb), once="B"))
+            self.assertEqual(st, 400)
+            self.assertIn("只在本地", res["error"])
+        self.assertIsNone(self.j("GET", "/bridge/poll?sid=B")[1].get("submission"))
 
     def test_tablet_side_refusal_keeps_the_title(self):
         """平板上用户自己点「AI」被拦（/api/send、/api/send-all）：那句照旧带书名。"""
@@ -3501,7 +3602,7 @@ class LocalOnlyBridgeTest(unittest.TestCase):
         for path, body in (("/api/send", send_payload(target="B", nb=nb)), ("/api/send-all", {"nb": nb, "target": "B"})):
             st, r = self.j("POST", path, body)
             self.assertEqual(st, 400, r)
-            self.assertEqual(r["error"], "《心事本》设为「只在本地」，不发给 Claude。要发的话，在平板抽屉里点「这本发往」选一个对话。")
+            self.assertEqual(r["error"], "《心事本》当前只在本地；要发给 AI，请在侧边栏点「这本发往」选择对话")
 
     def test_tablet_side_still_updates_and_replaces_local_books(self):
         """用户自己在平板上做的不拦：点「更新」、在新文件提示上点「更新《…》」、从电脑文件夹导入新版本选「替换」。"""
@@ -4282,14 +4383,14 @@ class ImportKindsTest(unittest.TestCase):
         app_js, i18n = (self.STATIC / "app.js").read_text("utf-8"), (self.STATIC / "i18n.js").read_text("utf-8")
         self.assertIn(f"这里没有能导入的文件（{kinds}）。", app_js)
         self.assertNotIn("这里没有能导入的文件（PDF、PPT、Word、Markdown、图片）", app_js)
-        for zh in (f"'可以导入 {kinds}'", f"'这里没有能导入的文件（{kinds}）。'", f"（可以导入 {kinds}）$/"):
+        for zh in (f"'仅支持 {kinds}'", f"'这里没有能导入的文件（{kinds}）。'", f"（仅支持 {kinds}）$/"):
             self.assertIn(zh, i18n)
         with tempfile.TemporaryDirectory() as tmp:
             app = make_app(tmp)
             (Path(tmp) / "a.xyz").write_text("x", "utf-8")
             with self.assertRaises(ValueError) as cm:
                 app.import_document(Path(tmp) / "a.xyz")
-            self.assertEqual(str(cm.exception), f"不支持的文件类型：.xyz（可以导入 {kinds}）")
+            self.assertEqual(str(cm.exception), f"不支持的文件类型：.xyz（仅支持 {kinds}）")
         # 从平板上传时文件选择框收的扩展名：IMPORT_EXT 里的都收
         html = (self.STATIC / "index.html").read_text("utf-8")
         accept = re.search(r'id="pdfFile" accept="([^"]+)"', html).group(1).split(",")

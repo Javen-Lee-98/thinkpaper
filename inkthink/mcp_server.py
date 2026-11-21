@@ -1,4 +1,4 @@
-"""草稿纸（ThinkPaper）的 MCP 小程序：让 Claude Code 以外的命令行 AI（先针对 Codex CLI、Gemini CLI）把草稿纸接成自己的工具。
+"""草稿纸（ThinkPaper）的 MCP 小程序：让 Claude Code 以外的命令行 AI（先针对 Codex CLI、Gemini CLI、Antigravity CLI）把草稿纸接成自己的工具。
 
 2026-11-17「适配别的 AI 的第一步」（《产品定义》第 2 节「本子、对话、AI 的关系」最后一条；用户不在时暂定）。
 形态不变：它是某个 AI 对话的另一种输入方式，带着那个对话的上下文和项目文件，不直连模型接口。
@@ -32,6 +32,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
+from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -47,14 +48,31 @@ POLL_S = 1.5        # 和插件一样每 1.5 秒取一次：服务 20 秒（SESS
 RETRY_S = 3.0       # 连不上服务时，多久再试一次登记
 WAIT_DEFAULT = 45   # ink_wait 默认等多久（秒）：比老版本 Codex 默认的 60 秒工具时限短
 WAIT_MAX = 290      # 最多等多久：比 Codex 新版默认的 300 秒、Gemini CLI 默认的 600 秒都短
+WAIT_AGY = 170      # agy 的工具时限是 3 分钟（180 秒，2026-11-19 实测）：未指定时默认 170 秒，上限也是 170 秒
 PROBE_WAIT_S = 3
+DRAIN_MAX = 20      # 换成对话自己的编号之前，最多从临时编号的队列里再取这么多条（见 Link.use_conversation_sid）
 QUEUE_TIMEOUT_S = 30
 ROUND_IDLE_S = 12
 THREAD_ID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+AGY_CONV_KEY = "antigravity.google/conversation_id"
 WAKE_MESSAGE = ("【草稿纸】用户在平板上交来了新的一页或卡片回答。调 ink_wait 取，会马上返回，图附在结果里。"
                 "照草稿纸的规则看，需要写回时用 ink_reply。取完手边的、回完就结束这一轮，不用再调 ink_wait 等。")
 CONNECTED = ("已接上草稿纸。用户在平板上点「AI」交来的页，会用一条以【草稿纸】开头的新消息叫你调 ink_wait 来取。"
              "现在不用等，这一轮可以结束。")
+CONNECT_HEAD = "已接上草稿纸（{ai}，文件夹「{label}」）。"
+TABLET_OPEN = "平板上开着草稿纸页面。"
+TABLET_CLOSED = "平板现在没开着草稿纸页面。"
+TARGET_HERE = "平板上开着的那本《{nb}》发往这个对话。"
+TARGET_LOCAL = "平板上开着的那本设成了只在本地，不发给 AI。"
+TARGET_UNSET = "平板上开着的那本还没选发往哪个对话：请用户在平板上点「AI」左边的小钮选这个对话。"
+TARGET_OTHER = "平板上开着的那本现在不是发往这个对话：要发到这里，请用户在平板上点「AI」左边的小钮改选。"
+CONNECT_QUEUED = "手边排着 {n} 页：现在调 ink_wait 取（会马上返回），照规则看、用 ink_reply 写回；取完就结束这一轮。"
+CONNECT_WAKE = "现在没有排着的页。之后用户点「AI」交来的页，会有一条以【草稿纸】开头的新消息叫你调 ink_wait 取。这一轮可以结束。"
+WAKE_REFUSED = "上次交页时，草稿纸没能叫醒这个对话。"
+WAKE_UNLIKELY = "从对话编号看，草稿纸可能叫不醒这个对话。"
+WAKE_ADVICE = "要让草稿纸自动叫醒对话，请在「本机 Codex」模式下开对话。也可以继续用这里，交页后说一声「看草稿纸」就能取页。"
+CONNECT_MANUAL = ("现在没有排着的页。用户写完会在这里说一声（或再打一次 /ink），那时再调 ink_wait 取；"
+                  "不用现在挂着等，除非用户明说要你等。这一轮可以结束。")
 IMG_MAX = 5 * 1024 * 1024      # 一张图超过这么大不附（只给路径）
 IMG_TOTAL = 15 * 1024 * 1024   # 一次结果里附的图加起来最多这么大
 IMG_COUNT = 12                 # 一次结果里最多附几张图
@@ -79,7 +97,8 @@ LATE_HEAD = "【草稿纸·回答】刚才等卡片回答的那次调用没把�
 # 给 AI 的说明（initialize 的 instructions 开头；后面接固定规则）
 INTRO = (
     "这是「草稿纸」（ThinkPaper）的一组工具：用户在平板上的草稿纸里用笔写、画、圈，点「AI」把一页交给你这个对话，"
-    "你把回答用蓝字写回纸上。用户说「接上草稿纸」「等我在草稿纸上写的」，或收到【草稿纸】叫你来取的消息时，调 ink_wait。"
+    "你把回答用蓝字写回纸上。用户输入 /ink、ink 或说「接上草稿纸」「连上草稿纸」「看草稿纸」时，调 ink_connect。"
+    "用户说「等我在草稿纸上写的」、收到【草稿纸】叫你来取的消息，或 ink_connect 说手边排着页时，调 ink_wait。"
     "交来的页和图在结果里，照下面的规则看，用 ink_reply 写回纸上。结果会告诉你还有没有要取的、这一轮能结束还是要再调一次接着等。"
     "下面规则里说的「消息」就是 ink_wait（或 ink_snapshot、ink_scan）返回的结果。"
 )
@@ -123,14 +142,38 @@ def instructions():
     return INTRO + "\n\n" + rules()
 
 
-def guess_ai(client_name):
+AGY_NAME = re.compile(r"(?<![a-z0-9])agy(?![a-z0-9])")
+
+
+def is_agy(client_name, client_title=""):
+    """客户端是不是 Antigravity CLI（agy；2026-11-19 实测 1.5.12 报 antigravity-client）。"""
+    for text in (client_name, client_title):
+        low = " ".join(str(text or "").split()).lower()
+        if "codex" in low or "claude" in low:
+            return False
+        if "antigravity" in low or AGY_NAME.search(low):
+            return True
+    return False
+
+
+def known_ai(client_name, client_title=""):
+    """客户端在 initialize 里报的已知名字 → 对应的 AI 名称；认不出返回空串。
+    Antigravity（agy，实测报 antigravity-client）默认记作 Gemini，方便用户在平板上按熟悉的模型名认对话；需要区分时可传 --ai。"""
+    for text in (client_name, client_title):
+        low = " ".join(str(text or "").split()).lower()
+        for key, ai in (("codex", "Codex"), ("gemini", "Gemini"), ("antigravity", "Gemini"), ("claude", "Claude")):
+            if key in low:
+                return ai
+        if AGY_NAME.search(low):
+            return "Gemini"
+    return ""
+
+
+def guess_ai(client_name, client_title=""):
     """客户端在 initialize 里报的名字 → 这个对话是哪个 AI。"""
     n = " ".join(str(client_name or "").split())
-    low = n.lower()
-    for key, ai in (("codex", "Codex"), ("gemini", "Gemini"), ("claude", "Claude")):
-        if key in low:
-            return ai
-    return n[:40] or "AI"
+    t = " ".join(str(client_title or "").split())
+    return known_ai(n, t) or n[:40] or t[:40] or "AI"
 
 
 ABS_PATH = re.compile(r"^([a-zA-Z]:[\\/]|[\\/]{2}|/)")
@@ -215,6 +258,12 @@ def run_codex(path, args, *, version=False):
                           creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
 
 
+class Delivery(NamedTuple):
+    id: str
+    text: str
+    sid: str  # 从哪个队列取的。自己存下的卡片回答没有队列。
+
+
 class Link:
     """这个对话和草稿纸服务的连接：登记、每 1.5 秒报到并取投递，取到的先放在手边，ink_wait 来要时交给 AI 再 ack。
 
@@ -226,19 +275,29 @@ class Link:
         self.started = int(time.time() * 1000)  # 这个对话（这个进程）什么时候开的：平板上选对话的单子里写「今天 14:05 开的」
         self.cond = threading.Condition()
         self.online = None  # 还没试过：第一次连上或连不上都记一笔日志
-        self.registered = False
+        self.registered_ai = None  # 当前编号上次登记用的 AI 名字
+        self.ink = False  # 这个对话调过 ink_connect，以后重新登记也带上
+        self.about = ""  # 最近一次接上时模型给的概括，重新登记时也报给平板
+        self.connecting = set()  # 正在办的 ink_connect 调用（见 tool_started、wake_if_idle）
+        self.registration = threading.RLock()  # 换编号、登记、取页、退出按顺序办，读输入的线程不用这把锁
+        self.conversation_sid = ""  # 按工具调用到达的顺序，只认第一个合格编号
         self.subdir = ""      # 服务的 submissions 文件夹：只从这里面取图附给 AI
-        self.inbox = []       # [(投递编号, 文字)]：取到了、还没交给 AI
-        self.held = {}        # 投递编号 -> (编号, 文字)：ink_wait 拿走了、结果还没写给客户端（写出去了才算交到，见 commit / release）
+        self.inbox = []       # 取到了、还没交给 AI 的投递
+        self.held = {}        # 投递编号 -> ink_wait 拿走了、结果还没写给客户端的投递
         self.handed = set()   # 交给过 AI 的投递编号
-        self.current = ""     # 最近交给 AI 的那一次（报进度：在看、在改文件、这一轮结束）
+        self.current = None   # 最近交给 AI 的那一次（报进度：在看、在改文件、这一轮结束）
         self.waiters = 0      # 正在 ink_wait 里等着的有几个
         self.wake, self.codex = wake, codex
+        self.client_ai = known_ai(ai)  # 认出的客户端 AI，非 Codex 不走 codex queue
+        self.is_agy = is_agy(ai)
         self.thread_id, self.turn_trigger = "", ""
+        self.agy_conversation_id = ""  # 用作本机草稿纸服务的对话编号，不打印，也不触发 codex queue
         self.probe_started = False
         self.codex_version = None  # None 还没查到结果，空元组表示已经查过、不能用
         self.deferred = False   # 查版本期间收到了投递，查完再看是否还要叫
-        self.wake_pending = None  # 最近一次叫醒；AI 来调任一工具就清掉
+        self.wake_pending = None  # 最近一次叫醒；AI 来调连接以外的工具就清掉
+        self.wake_count = 0
+        self.wake_results = {}  # 对话编号 -> (第几次叫醒，是否排成功)，只在这个进程里记
         self.active_calls = set()
         self.done_after = None  # 当前页已写回，最后一个草稿纸工具结束后开始计时
         self.stop = threading.Event()
@@ -248,7 +307,7 @@ class Link:
         self.settling = threading.Lock()  # 一页的结果写给客户端到向服务确认完这一段（见 McpServer.run_tool、round_over）
 
     def wants_wake(self):
-        return self.wake == "auto" and bool(self.thread_id) and self.turn_trigger != "exec"
+        return self.wake == "auto" and self.client_ai in ("", "Codex") and bool(self.thread_id) and self.turn_trigger != "exec"
 
     def can_wake(self):
         return self.wants_wake() and bool(self.codex_version)
@@ -257,24 +316,70 @@ class Link:
         """会话和参数允许叫醒，版本可能还在查。"""
         return self.wants_wake() and self.codex_version != ()
 
-    def tool_started(self, call, meta):
+    def wake_notice(self):
+        """实际排消息的结果优先。没试过时，第 8 版编号只作提示，之后来页照常试。"""
+        with self.cond:
+            sid = self.thread_id.lower() or self.conversation_sid
+            if not sid or self.client_ai not in ("", "Codex"):
+                return ""
+            result = self.wake_results.get(sid)
+            if result is not None:
+                return "" if result[1] else WAKE_REFUSED + WAKE_ADVICE
+            try:
+                work_like = uuid.UUID(sid).version == 8
+            except ValueError:  # 编号不是这种写法（比如还没换成真编号的临时号）：不猜
+                work_like = False
+            if self.wake == "auto" and self.turn_trigger != "exec" and work_like:
+                return WAKE_UNLIKELY + WAKE_ADVICE
+            return ""
+
+    def tool_started(self, call, meta, name=None):
         """按 tools/call 到达的顺序认会话，不能等工具线程争到时间片才记。"""
         meta = meta if isinstance(meta, dict) else {}
         thread_id = meta.get("threadId")
         turn = meta.get("x-codex-turn-metadata")
+        agy_conv = meta.get(AGY_CONV_KEY)
         with self.cond:
             old = self.thread_id
             self.thread_id = thread_id if isinstance(thread_id, str) and THREAD_ID.fullmatch(thread_id) else ""
             self.turn_trigger = turn.get("turn_trigger") if isinstance(turn, dict) else None
-            if old != self.thread_id or not self.wants_wake():
-                self.deferred = False
-                self.done_after = None
-            self.active_calls.add(call)
-            self.wake_pending = None
+            candidate = ""
+            if self.is_agy:
+                if isinstance(agy_conv, str) and THREAD_ID.fullmatch(agy_conv):
+                    self.agy_conversation_id = agy_conv
+                    candidate = agy_conv
+            else:
+                self.agy_conversation_id = ""
+                if self.client_ai in ("", "Codex"):
+                    candidate = self.thread_id
+            if candidate:
+                if not self.conversation_sid:
+                    self.conversation_sid = candidate.lower()
+                elif self.conversation_sid != candidate.lower():
+                    log("这次工具调用带了别的对话编号，草稿纸沿用第一次认出的编号")
+            # 连接只认对话、查状态。已有的叫醒和写回后的收尾计时照常走。
+            if name == "ink_connect":
+                self.connecting.add(call)  # 它数完手边的页（或出错返回）之前到的页不另叫醒：AI 就在这一轮里，结果会叫它来取
+            else:
+                if old != self.thread_id or not self.wants_wake():
+                    self.deferred = False
+                    self.done_after = None
+                self.active_calls.add(call)
+                self.wake_pending = None
             if self.wants_wake() and not self.probe_started:
                 self.probe_started = True
                 threading.Thread(target=self.probe_codex, name="inkpad-version", daemon=True).start()
             self.cond.notify_all()
+
+    def connect_finished(self, call):
+        with self.cond:
+            self.connecting.discard(call)
+
+    def drain(self):
+        """把服务那边排在当前编号名下、报到线程还没来得及取的页取到手边（最多 DRAIN_MAX 条）。调的一方拿着 registration。"""
+        for _ in range(DRAIN_MAX):
+            if self.registered_ai is None or not self.online or not self.tick():
+                break
 
     def tool_finished(self, call):
         with self.cond:
@@ -311,12 +416,13 @@ class Link:
 
     def wake_if_idle(self):
         """在 cond 内决定，一条新投递或迟到回答只走到这里一次。排消息本身交给另一个线程。"""
-        if self.waiters or self.wake_pending or not self.wants_wake() or self.stop.is_set():
+        if self.waiters or self.connecting or self.wake_pending or not self.wants_wake() or self.stop.is_set():
             return
         if self.codex_version is None:
             self.deferred = True
         elif self.can_wake():
-            attempt = self.wake_pending = object()
+            self.wake_count += 1
+            attempt = self.wake_pending = self.wake_count
             threading.Thread(target=self.queue_message, args=(self.thread_id, attempt),
                              name="inkpad-queue", daemon=True).start()
 
@@ -326,6 +432,12 @@ class Link:
             args.append("--resume")
         try:
             result = run_codex(self.codex, args)
+            with self.cond:
+                sid = thread_id.lower()
+                previous = self.wake_results.get(sid)
+                if previous is not None and previous[0] > attempt:
+                    return  # 较新的叫醒已经有结果了
+                self.wake_results[sid] = (attempt, result.returncode == 0)
             if result.returncode == 0:
                 return  # 排进对话只算叫过；只有 ink_wait 的结果写出后才确认投递。
             log(f"叫醒消息没排进去（退出码 {result.returncode}），投递留着")
@@ -337,8 +449,13 @@ class Link:
             if not os.path.isfile(self.codex):
                 self.codex_version = ()
                 log("已找不到 Codex，这次用 ink_wait 等")
-            if self.wake_pending is attempt:
+            if self.wake_pending == attempt:
                 self.wake_pending = None
+            # 只报手边还没交给 AI 的页（已经交到 AI 手里、等确认的不算没送到）。本地暂存的卡片回答没有 sid。
+            # 取出清单就放开锁，报进展不能挡住 ink_wait。
+            pending = [item for item in self.inbox if item.sid]
+        for item in pending:
+            self.progress(item, "unreachable")
 
     # -- 登记、报到
     def start(self):
@@ -354,26 +471,51 @@ class Link:
         if changed:
             log("已连上草稿纸服务" if on else "连不上草稿纸服务（服务没有运行？），之后每几秒再试一次")
 
-    def hello(self):
-        if self.stop.is_set():  # 已经说过 bye：报到的线程这时才回来的那次（服务回「不认识」）不再登记回去
-            return False
-        self.last_try = time.time()
-        r = self.bridge.call("POST", "/bridge/hello", {"sid": self.sid, "label": self.label, "cwd": self.cwd,
-                                                         "ai": self.ai, "started": self.started}, timeout=10)
-        if r.ok:
-            # 回话里还有访问码、地址、二维码：一概不碰，只取投递的文件夹
-            self.subdir = str(r.data.get("submissionsDir") or "")
-            self.registered = True
-            self.set_online(True)
-        elif r.offline:
-            self.set_online(False)
-        else:
-            log("登记没成功：" + r.error)
-        return r.ok
+    def use_conversation_sid(self):
+        """工具线程先办完换号。服务没开也记住新编号，下次登记继续用它。"""
+        with self.registration:
+            sid = self.conversation_sid
+            if not sid or self.sid == sid or self.stop.is_set():
+                return
+            # 临时编号的队列里可能还有报到线程没来得及取的页（用户在 AI 第一次调工具之前就在平板上选了它、交了页）：
+            # 说再见之前先取到手边，不然它们留在一个再也没人来取的队列里。每条照旧记着是从临时编号取的，确认时用临时编号。
+            self.drain()
+            if self.registered_ai is not None:
+                self.bridge.call("POST", "/bridge/bye", {"sid": self.sid}, timeout=5)
+            self.sid = sid
+            self.registered_ai = None
+            self.hello()
+
+    def hello(self, ink=False):
+        with self.registration:
+            if self.stop.is_set():
+                return False
+            ai = self.ai
+            if ink:
+                self.ink = True
+                self.registered_ai = None  # 这次立即重报；失败后报到线程也会再试
+            if self.registered_ai == ai and self.online:
+                return True
+            self.last_try = time.time()
+            payload = {"sid": self.sid, "label": self.label, "cwd": self.cwd,
+                       "ai": ai, "started": self.started, "ink": self.ink}
+            if self.about:
+                payload["hint"] = self.about
+            r = self.bridge.call("POST", "/bridge/hello", payload, timeout=10)
+            if r.ok:
+                # 回话里还有访问码、地址、二维码：一概不碰，只取投递的文件夹
+                self.subdir = str(r.data.get("submissionsDir") or "")
+                self.registered_ai = ai
+                self.set_online(True)
+            elif r.offline:
+                self.set_online(False)
+            else:
+                log("登记没成功：" + r.error)
+            return r.ok
 
     def ensure(self):
         """工具调用前：还没连上就马上试一次。连不上抛 Offline。"""
-        if not (self.registered and self.online) and not self.hello():
+        if not self.hello():
             raise Offline()
 
     def loop(self):
@@ -381,53 +523,87 @@ class Link:
             try:
                 if self.done_after is not None:
                     self.round_over(if_idle=True)
-                if not (self.registered and self.online):
-                    if time.time() - self.last_try >= RETRY_S:
+                with self.registration:
+                    if self.stop.is_set():
+                        return
+                    if self.registered_ai is None or not self.online:
+                        if time.time() - self.last_try >= RETRY_S:
+                            self.hello()
+                    elif self.registered_ai != self.ai:  # 握手比工具调用晚，用握手报的名字重新登记
                         self.hello()
-                else:
-                    self.tick()
+                    else:
+                        self.tick()
             except Exception:  # noqa: BLE001 - 报到不能停：记一笔接着来
                 log("报到时出错：" + traceback.format_exc().strip().splitlines()[-1])
             self.stop.wait(POLL_S)
 
+    def withdrawn_for(self, sid):
+        path = "/bridge/status?" + urllib.parse.urlencode({"sid": sid, "withdrawn": 1})
+        r = self.bridge.call("GET", path, timeout=2)
+        return set(r.data.get("withdrawn", ())) if r.ok else set()
+
+    def discard_withdrawn(self):
+        # 换过对话编号后，手边可能还有用临时编号取的页。每份按取它时的编号查。
+        with self.cond:
+            sids = {item.sid for item in self.inbox if item.sid}
+        for sid in sids:
+            if removed := self.withdrawn_for(sid):
+                with self.cond:
+                    self.inbox[:] = [item for item in self.inbox if item.sid != sid or item.id not in removed]
+
+    def drop_if_withdrawn(self, sub):
+        # 附图时平板也可能重交。写给客户端前再查这份，没写成的正常投递照旧可以放回去。
+        with self.cond:
+            item = self.held.get(sub)
+        if item and item.sid and sub in self.withdrawn_for(item.sid):
+            with self.cond:
+                self.held.pop(sub, None)
+            return True
+        return False
+
     def tick(self):
-        r = self.bridge.call("GET", "/bridge/poll?sid=" + urllib.parse.quote(self.sid) + "&ack=1", timeout=15)
+        """向服务报到并取一条。返回服务这次给没给投递（给了的不一定是新的：已在手边的不再收，交过的只补确认）。"""
+        sid = self.sid
+        self.discard_withdrawn()
+        r = self.bridge.call("GET", "/bridge/poll?sid=" + urllib.parse.quote(sid) + "&ack=1", timeout=15)
         if r.offline:
             self.set_online(False)
-            return
+            return False
         if not r.ok:
-            return
+            return False
         if r.data.get("unknown"):  # 服务重启过：重新登记
-            self.registered = False
+            self.registered_ai = None
             self.hello()
-            return
+            return False
         sub = r.data.get("submission")
         if not isinstance(sub, dict) or not sub.get("id"):
-            return
+            return False
         sub_id = str(sub["id"])
+        item = Delivery(sub_id, str(sub.get("text") or ""), sid)
         with self.cond:
             again = sub_id in self.handed
-            if sub_id in self.held or any(x[0] == sub_id for x in self.inbox):
-                return
+            if sub_id in self.held or any(page.id == sub_id for page in self.inbox):
+                return True
             idle = self.waiters == 0
         if again:  # 交给过 AI、服务没收到确认又给了一次：补一次确认，不再交
-            self.ack(sub_id)
-            return
+            self.ack(item)
+            return True
         # 只有报到线程会从服务取页。先报排队，再把页交给工具，避免平板先收到「在看」又退回「排队中」。
         if idle:
-            self.progress(sub_id, "queued")
+            self.progress(item, "queued")
         with self.cond:
-            self.inbox.append((sub_id, str(sub.get("text") or "")))
+            self.inbox.append(item)
             self.wake_if_idle()
             self.cond.notify_all()
         log("收到草稿纸交来的一页")
+        return True
 
-    def ack(self, sub_id):
-        return self.bridge.call("POST", "/bridge/ack", {"sid": self.sid, "id": sub_id}, timeout=10)
+    def ack(self, item):
+        return self.bridge.call("POST", "/bridge/ack", {"sid": item.sid, "id": item.id}, timeout=10)
 
-    def progress(self, sub_id, stage):
-        if sub_id:
-            self.bridge.call("POST", "/bridge/progress", {"sid": self.sid, "id": sub_id, "stage": stage}, timeout=10)
+    def progress(self, item, stage):
+        if item:
+            self.bridge.call("POST", "/bridge/progress", {"sid": item.sid, "id": item.id, "stage": stage}, timeout=10)
 
     def working(self):
         """改文件、导入：这一轮在做重活（插件按 Write、Edit、ink_import、ink_edit 这些工具报）。"""
@@ -438,7 +614,7 @@ class Link:
         with self.settling, self.cond:
             if if_idle and (self.active_calls or not self.can_wake() or self.done_after is None or time.monotonic() < self.done_after):
                 return
-            cur, self.current, self.done_after = self.current, "", None
+            cur, self.current, self.done_after = self.current, None, None
         if cur:
             self.progress(cur, "done")
 
@@ -453,13 +629,13 @@ class Link:
                 if self.codex_version is None and self.wants_wake() and not self.inbox:
                     self.cond.wait_for(lambda: self.inbox or self.codex_version is not None or not self.wants_wake() or cancel.is_set(),
                                        min(timeout, PROBE_WAIT_S))
-                wake = self.can_wake()
+                wake = self.can_wake() and not self.wake_notice()
                 while True:
                     if cancel.is_set():
                         return None, False
                     if self.inbox:
                         item = self.inbox.pop(0)
-                        self.held[item[0]] = item
+                        self.held[item.id] = item
                         return item, wake
                     if wake:
                         return None, True
@@ -473,18 +649,19 @@ class Link:
     def commit(self, sub_id):
         """这一条的结果已经写给客户端了：记成交过，向服务确认。"""
         with self.cond:
-            if self.held.pop(sub_id, None) is None:
+            item = self.held.pop(sub_id, None)
+            if item is None:
                 return
             self.handed.add(sub_id)
         # commit 在 settling 内。并行的两次 ink_wait 也按实际交到的顺序收尾。
         if self.current:
             self.progress(self.current, "done")
-        self.current, self.done_after = "", None
-        if sub_id.startswith(LATE):  # 自己存下的迟到回答（stash）：服务那边没有这一条，不用确认
+        self.current, self.done_after = None, None
+        if not item.sid:  # 自己存下的迟到回答（stash）：服务那边没有这一条，不用确认
             return
-        self.ack(sub_id)  # 没成（服务正好停了）：编号记在 handed 里，服务以后再给时只补确认
-        self.current = sub_id
-        self.progress(sub_id, "reading")  # 图就附在结果里：交出去就算在看了
+        self.ack(item)  # 没成（服务正好停了）：编号记在 handed 里，服务以后再给时只补确认
+        self.current = item
+        self.progress(item, "reading")  # 图就附在结果里：交出去就算在看了
 
     def release(self, sub_id):
         """这一条没交到（客户端取消了这次调用、结果写不出去、附图时出了错）：放回最前面，下次 ink_wait 再给。"""
@@ -497,15 +674,17 @@ class Link:
     def stash(self, text):
         """卡片上的回答服务已经给了，可是那次调用被客户端取消了、话没送到 AI：存下来，下次 ink_wait 交给它。"""
         with self.cond:
-            self.inbox.append((LATE + uuid.uuid4().hex[:8], LATE_HEAD + text))
+            self.inbox.append(Delivery(LATE + uuid.uuid4().hex[:8], LATE_HEAD + text, ""))
             self.wake_if_idle()
             self.cond.notify_all()
 
     def bye(self):
         self.stop.set()
         self.round_over()
-        if self.registered:
-            self.bridge.call("POST", "/bridge/bye", {"sid": self.sid}, timeout=5)
+        with self.registration:
+            if self.registered_ai is not None:
+                self.bridge.call("POST", "/bridge/bye", {"sid": self.sid}, timeout=5)
+                self.registered_ai = None
 
 
 # ---------------------------------------------------------------- 工具
@@ -532,27 +711,34 @@ REPLY_TYPES = ["write", "note", "question", "underline", "circle", "arrow", "rea
 # 说明照插件（register.tsx）的同名工具写，「Claude」换成不带厂商名的说法，提到别的工具用不带前缀的名字
 TOOLS = [
     {
+        "name": "ink_connect",
+        "description": ("用户输入 /ink、ink，或说「接上草稿纸」「连上草稿纸」「看草稿纸」时调它，接上时填 about。"
+                        "连接这个对话，报告平板状态和手边排着几页；不等待交页，马上返回。结果会告诉你下一步做什么。"),
+        "inputSchema": obj({"about": d(S, "一句话说这个对话在做什么，二十个字以内，例如『整理第三章的证明』。"
+                                          "显示在用户平板的对话列表里，帮用户认出这个对话。不要写用户的隐私、密钥、路径。")}),
+    },
+    {
         "name": "ink_wait",
         "description": (
             "等用户在平板的草稿纸上点「AI」交来的下一页（也可能是别的草稿纸消息：问话卡片、确认卡片晚到的回答，撤回修改的通知）。"
-            "用户说「接上草稿纸」「等我在草稿纸上写的」，或有【草稿纸】新消息叫你来取时调它。取到的消息照固定规则看，用 ink_reply 写回，"
+            "用户说「等我在草稿纸上写的」、有【草稿纸】新消息叫你来取，或 ink_connect 说手边排着页时调它。取到的消息照固定规则看，用 ink_reply 写回，"
             "这一页的图、字帖（有卡片的连卡片的图）附在结果里；第一次还会在前面附上草稿纸的固定规则。"
             "手边没有投递时，结果会说已经接上、这一轮可以结束，或让你再调一次接着等。用户在对话里说了话，先回应用户。"
         ),
-        "inputSchema": obj({"timeout": d(N, f"最多等多少秒，默认 {WAIT_DEFAULT}，最多 {WAIT_MAX}；一般不用填")}),
+        "inputSchema": obj({"timeout": d(N, f"最多等多少秒，默认 {WAIT_DEFAULT}，最多 {WAIT_MAX}（Antigravity 客户端默认和上限都是 {WAIT_AGY}）；一般不用填")}),
     },
     {
         "name": "ink_reply",
         "description": (
             "把回答写回用户平板上的草稿纸，以蓝色手写体出现。放在哪由草稿纸定，你只要把 anchor 指对。"
-            "write：长的回答（可多段，用 \\n 换行；单独一行写成 $$…$$ 的排成公式），用来代替在对话里回答：anchor 填所答的那条红笔（或它讲的那处笔迹），q 填问题原文；空白本子里这段话不太长（约 10 行以内）、旁边又有空，草稿纸把它摊在纸上所答内容的旁边（细线连过去；被用户后来写的字压到就收回圈号）；否则平板在那里标一个圈号，用户点圈号才看到全文，不占纸面。想放在哪用 place（right/below/left/above，或消息图里的像素框），草稿纸先试那里、放不下照常找；只想收着用 fold: true；书页和推送页上一律是圈号；"
-            "note/question：短批注（约 40 字以内；写长了草稿纸会把它收成圈号卡片，工具结果里会说），用细线连到所指的笔迹：空白本子里草稿纸在旁边找空白放下，后来被用户写的字压到就收成一个小蓝点（点一下浮出），书页和推送页上排在右边一栏；"
-            "underline/circle/arrow：画在笔迹上的标记；read：你对一组手写的读法（照写的原样转写，不翻译、不解释），anchor 填组号，每次回都把红笔那几组和这次回应到的那几组的读法各交一条（用户在平板上打开显示读法的开关时，读法以灰色小字显示在那几笔下面；漏了的组，工具结果里会点名）。"
+            "write：长的回答（可多段，用 \\n 换行；单独一行写成 $$…$$ 的排成公式），用来代替在对话里回答：anchor 填所答的那条红笔（或它讲的那处笔迹），q 填问题原文；空白本子里这段话不太长（约 10 行以内）、旁边又有空，草稿纸把它摊在纸上所答内容的旁边（细线连过去；被用户后来写的字压到就收回圈号）；否则平板在那里标一个圈号，用户点圈号才看到全文，不占纸面。想放在哪用 place（right/below/left/above，或消息图里的像素框），草稿纸先试那里、放不下照常找；只想收着用 fold: true；文档页和推送页上一律是圈号；"
+            "note/question：短批注（约 40 字以内；写长了草稿纸会把它收成圈号卡片，工具结果里会说），用细线连到所指的笔迹：空白本子里草稿纸在旁边找空白放下，后来被用户写的字压到就收成一个小蓝点（点一下浮出），文档页和推送页上排在右边一栏；"
+            "underline/circle/arrow：画在笔迹上的标记；read：你对一组手写的读法（照写的原样转写，不翻译、不解释），anchor 填组号，每次回都把红笔那几组和这次回应到的那几组的读法各交一条（用户在平板上打开「AI 读到了什么」时，读法以灰色小字显示在那几笔下面；漏了的组，工具结果里会点名）。"
             "anchor/from/to 用消息图片里的笔迹编号（g1、g2……）；指向印刷文字或无编号处时用 box（消息里那一页的图里的像素坐标 [x0,y0,x1,y1]；不给 submission 时为页面坐标）。回某次投递就带上它的 submission；不给 submission 就写到平板当前打开的那一页（这时笔迹编号用不了，用 box），平板没打开时写到这个对话最近一次投递的那一页。"
             "回答红笔问题：短的（约 40 字以内）用 note，anchor 填那个红笔问题的编号；长的用 write，anchor 也填那个红笔问题的编号。圈号是平板自己标的，不用另画 number 去配，write 的 anchor 也不要写 end（number 仍可用来给步骤排顺序）。"
             "用户用红笔要你改写某条回答：红字写在卡片上的，照下一句接在卡片下面；写在纸上别处的，回一条新的 write（anchor 填那条红笔），旧的那条用户自己擦。"
             "用户在长回答的卡片上用红笔写了批注（消息里附那张卡片的图，写着「圈号 n 的卡片」）：回应用 write，card 填 n，q 填你读到的那句红字，这段接在那张卡片最下面，不出新的圈号；要改写整段，也把改好的写在下面。用户在纸上的短批注上（或紧挨着它）用红笔写了字时，那条短批注照旧留在纸上，书写过程里写明那组红笔写在哪条批注上：照别的红笔问题回，anchor 填那组红笔（以前由短批注收成的卡片上的红字，照上面卡片的办法回）。"
-            "用户采纳了文档上的修改建议（消息里「修改建议的决定」）：先调 ink_edit（在平板上问用户覆盖还是另存，并先留底），按它返回的路径改，用 ink_import 导入改好的那个文件，最后用 result 逐条回报改成了没有。"
+            "用户采纳了文档上的修改建议（消息里「修改建议的决定」）：先调 ink_edit（在平板上问用户覆盖还是另存，并先备份），按它返回的路径改，用 ink_import 导入改好的那个文件，最后用 result 逐条回报改成了没有。"
         ),
         "inputSchema": obj({
             "submission": d(S, "【草稿纸】消息里给的 submission 编号；省略则写到平板当前打开的那一页（这时笔迹编号用不了，用 box 页面坐标），平板没打开时写到这个对话最近一次投递的那一页"),
@@ -562,10 +748,10 @@ TOOLS = [
                 "minItems": 1,
                 "items": obj({
                     "type": dict(S, enum=REPLY_TYPES, description=(
-                        "write 长的回答（空白本子里不太长、旁边有空时摊在纸上，否则平板在 anchor 那处标一个圈号，用户点开看全文；place 说想放哪，fold 收着）；note 短批注（约 40 字以内，写长了收成圈号卡片；用细线连到 anchor 指的笔迹，位置草稿纸自己找）；question 以问句写的短批注；underline 下划线；circle 圈出；arrow 箭头（from、to，连起两处）；read 你对一组手写的读法（anchor 填组号，照原样转写；用户在平板上打开显示读法的开关时显示在那几笔下面）；suggest 要用户同意才动的一处修改，只用在书页、推送页上印刷的内容（框住 anchor/box 那块，text 写改成什么，用户点 ✓/×；指着手写的字或写在空白本子上的，只画成一条短批注）。"
+                        "write 长的回答（空白本子里不太长、旁边有空时摊在纸上，否则平板在 anchor 那处标一个圈号，用户点开看全文；place 说想放哪，fold 收着）；note 短批注（约 40 字以内，写长了收成圈号卡片；用细线连到 anchor 指的笔迹，位置草稿纸自己找）；question 以问句写的短批注；underline 下划线；circle 圈出；arrow 箭头（from、to，连起两处）；read 你对一组手写的读法（anchor 填组号，照原样转写；用户在平板上打开「AI 读到了什么」时显示在那几笔下面）；suggest 要用户同意才动的一处修改，只用在文档页、推送页上印刷的内容（框住 anchor/box 那块，text 写改成什么，用户点 ✓/×；指着手写的字或写在空白本子上的，只画成一条短批注）。"
                         "批改符号（都画在 anchor/box 那块上，只标要紧的）：tick 对 ✓（用户问对不对、或关键的一步才打）；cross 错 ✗（text 写一句为什么）；strike 删除线，该删的（text 写改成什么或为什么删）；insert 插入符 ^，该补的（text 写补的字）；wavy 波浪线表示存疑（text 写一句疑问）；highlight 荧光笔，标关键的；brace 大括号把几行括起来，要合并或归纳时用（text 写一句）；number 圈着的编号，给步骤排顺序（text 写 1、2、3）；cross、strike、wavy 不带 text 的那一条会被退回、不画（工具结果里写明第几条缺什么，同一次的别的照写）。"
                         "概念图（用户把框、圈着的词用箭头连起来）上的四种都是建议，画成虚线，用户点 ✓/×，采纳的变实线：label 给用户画的箭头补关系词（anchor 填那条箭头，text 两三个字），node 建议加一个概念（text 是概念，anchor 填放在哪个旁边，links 列出要连的组），link 建议加一条线（from、to 填组号，text 是关系词），group 建议把几个归成一类（anchors 列出那几组，text 是类名）；概念图里连错的线用 cross 标在那条线上，有疑问用 question，中心概念用 circle。"
-                        "sketch 一张手绘风格的示意图或方框图（方框图、流程、因果关系）：只给结构（nodes 节点、edges 连线、groups 分组），不写坐标，草稿纸排版；text 可写一句图注；草稿纸把它放在 anchor/box 所指内容旁边不压字的地方（空白本子里先看右边再看下面，书页、推送页上在下面），anchor 写 end 或不写就接在页面内容后面。"
+                        "sketch 一张手绘风格的示意图或方框图（方框图、流程、因果关系）：只给结构（nodes 节点、edges 连线、groups 分组），不写坐标，草稿纸排版；text 可写一句图注；草稿纸把它放在 anchor/box 所指内容旁边不压字的地方（空白本子里先看右边再看下面，文档页、推送页上在下面），anchor 写 end 或不写就接在页面内容后面。"
                         "figure 一张你在电脑上生成的图（数据图、函数曲线这类要准确的，matplotlib 等画成 PNG 或 SVG）：path 填文件路径，text 写一句图注，放法和 sketch 一样。formula 一个排版好的公式（tex 写 LaTeX，不带 $），放法和 sketch 一样，平板上排成数学公式。"
                         "result 回报一条采纳的修改改完了没有（在 ink_edit → 改文件 → ink_import 之后）：anchor 填 s 编号，ok 填 true / false，没改成时 text 写一句原因；没回报的，之后的消息里会列出来")),
                     "text": d(S, "write/note/question/read 的文字；suggest 写改成什么（如「改为：……」「删去这句」，最多 120 字）；批改符号旁边的一句话（不超过 40 字），insert 是补的字、number 是编号；arrow 可带不超过 8 字的标签"),
@@ -645,7 +831,7 @@ TOOLS = [
         "description": (
             "把一整份文档导入用户平板的草稿纸，成为一个可以翻页、手写的本子：PDF、PPT/PPTX、Word（DOC/DOCX，用本机 Office 转换）、EPUB、图片、Markdown 和纯文本。"
             "同一个文件再导入，会原地更新原来那本：页按内容对齐，用户的手写跟着对应的页走，平板上能对比新旧版、看到改动处。"
-            "改已导入的文档：动手前先调 ink_edit（它问用户覆盖还是另存，并先留底），按它返回的路径改完，再用这个工具导入改好的那个文件："
+            "改已导入的文档：动手前先调 ink_edit（它问用户覆盖还是另存，并先备份），按它返回的路径改完，再用这个工具导入改好的那个文件："
             "覆盖的导入原文件；另存的导入 ink_edit 新建的那个文件，平板上那本自动换成它（不用 replace）。然后用 ink_reply 的 result 回报采纳的修改建议改成了没有。"
             "用户在对话里打字让你改已导入的文档也一样。不经 ink_edit 另存成新文件名的新版本（如 v47 → v48）用 replace 指定替换哪本。只想推某一页让用户圈画时用 ink_show。"
         ),
@@ -659,7 +845,7 @@ TOOLS = [
     {
         "name": "ink_scan",
         "description": (
-            "检测用户草稿纸上一整本的内容：把一本里写过字的每一页（书页/推送页连同用户的手写、你之前的批注）在电脑上画成图，"
+            "检测用户草稿纸上一整本的内容：把一本里写过字的每一页（文档页/推送页连同用户的手写、你之前的批注）在电脑上画成图，"
             "返回各页的书写过程和图的路径，各页的图也附在结果里（页太多、图太大时只附前面几张，其余的结果里写明）。"
             "用户说「我在好几页上写了」「看看整本」或想知道用户在哪些页留了意见时用。不需要平板开着。"
         ),
@@ -673,7 +859,7 @@ TOOLS = [
     {
         "name": "ink_confirm",
         "description": (
-            "读不准用户的手写（字、符号、下标、数字）时，在平板上弹一张确认卡片问用户：附那一块的截图、你的读法和候选，用户点选或手写更正。"
+            "图里清晰可辨时直接以图为准。只有图里本身读不准、又关系到意思的字迹（字、符号、下标、数字），才在平板上弹确认卡片：附那一块的截图、你的读法和候选，用户点选或手写更正。"
             "会等用户回答（最多约 45 秒），返回用户的读法。还没答时，照结果说的收之后的回答。一次可问几处。"
         ),
         "inputSchema": obj({
@@ -713,19 +899,19 @@ TOOLS = [
     {
         "name": "ink_edit",
         "description": (
-            "改用户电脑上一份已导入草稿纸的文档之前先调它（用户交上来的书页对应的原文件，或用户在对话里点名的）：每一轮动手改之前调一次；"
+            "改用户电脑上一份已导入草稿纸的文档之前先调它（用户交上来的文档页对应的原文件，或用户在对话里点名的）：每一轮动手改之前调一次；"
             "一次只办一个文件，这一轮要改同一个文件的几处合起来只调一次，要改两个文件就调两次，下一轮再改再调。"
             "不带 mode：在用户平板顶上问「覆盖原文件，还是另存一份？」，等用户点选约一分半。用户还没选就先别动这个文件。"
             "照结果说的收之后的选择，到时带上 mode 再调一次。用户点了「忽略」，这次就不改这个文件。平板没打开草稿纸时马上告诉你：在对话里问用户，再带上 mode 调。"
-            "带 mode 就不弹卡片，直接办：overwrite 先把原文件留底，然后你改原文件本身；saveas 在原文件旁边另存一份（如 v47 → v48），返回新文件的路径，你改这个新文件，原文件不要动。留了底，用户在平板上能撤回。"
+            "带 mode 就不弹卡片，直接办：overwrite 先备份原文件，然后你改原文件本身；saveas 在原文件旁边另存一份（如 v47 → v48），返回新文件的路径，你改这个新文件，原文件不要动。有了备份，用户在平板上能撤回。"
             "按返回的路径改完：用 ink_import 导入改好的那个文件（平板上那本原地换成新版；另存的，那本换成新文件），采纳的修改建议再用 ink_reply 的 result 逐条回报改成了没有。"
             "用户在对话里打字让你改已导入的文档也一样先调它：用户已经说了覆盖还是另存，就带上 mode；没说的，在对话里问用户。"
-            "留底在草稿纸数据文件夹（消息里图片所在 submissions 的上一层）的 keep 里：用户要找回旧版或第一次改之前的原件时去那里拿；拿回来要盖掉现在这份时，也算改文件，照样先调它，再拿留底的内容覆盖。"
+            "备份在草稿纸数据文件夹（消息里图片所在 submissions 的上一层）的 keep 里：用户要找回旧版或第一次改之前的原件时去那里拿；拿回来要盖掉现在这份时，也算改文件，照样先调它，再拿备份的内容覆盖。"
         ),
         "inputSchema": obj({
             "path": d(S, "要改的那个原文件的路径（相对路径按当前项目目录解析）"),
             "mode": dict(S, enum=["overwrite", "saveas"],
-                         description="用户已经说了时填：overwrite 覆盖原文件（先留底），saveas 另存一份（改新文件）。不填就在平板上问用户"),
+                         description="用户已经说了时填：overwrite 覆盖原文件（先备份），saveas 另存一份（改新文件）。不填就在平板上问用户"),
         }, ["path"]),
     },
 ]
@@ -751,8 +937,8 @@ class Tools:
     """各工具做的事：照插件 register.tsx 里同名工具的 tool.call 处理写（调哪个 /bridge/*、前后做什么、返回什么话）。
     每个返回 Out（或一句话）。没办成的抛 ToolError（结果里 isError），连不上服务抛 Offline。"""
 
-    def __init__(self, link, cwd, wait_default):
-        self.link, self.cwd, self.wait_default = link, cwd, wait_default
+    def __init__(self, link, cwd, wait_default, wait_set=False):
+        self.link, self.cwd, self.wait_default, self.wait_set = link, cwd, wait_default, wait_set
         self.rules_given = False
 
     def abspath(self, p):
@@ -770,27 +956,80 @@ class Tools:
         out.update({k: v for k, v in kw.items() if v is not None})
         return out
 
-    # -- 等平板交来的下一页（新的，插件那边由插件自己取、交进对话）
-    def ink_wait(self, args, cancel):
+    def wait_limits(self):
+        """返回 (默认等多少秒, 最多等多少秒)。客户端是 agy 时未指定默认 170 秒、上限 170 秒（避开 agy 的 3 分钟工具时限）。"""
+        with self.link.cond:
+            agy = self.link.is_agy
+        if agy:
+            default = min(float(WAIT_AGY), float(self.wait_default)) if self.wait_set else float(WAIT_AGY)
+            return default, float(WAIT_AGY)
+        return float(self.wait_default), float(WAIT_MAX)
+
+    def wait_timeout(self, args):
         try:  # 有的模型把数字写成字符串「"45"」：也认
             t = float(args.get("timeout")) if args.get("timeout") is not None and not isinstance(args.get("timeout"), bool) else 0.0
         except (TypeError, ValueError):
             t = 0.0
-        timeout = max(1.0, min(float(WAIT_MAX), t if t > 0 else float(self.wait_default)))
+        default, cap = self.wait_limits()
+        return max(1.0, min(cap, t if t > 0 else default))
+
+    def ink_connect(self, args, cancel):
+        with self.link.registration:
+            about = args.get("about")
+            if isinstance(about, str) and (about := " ".join(about.split())[:40]):
+                self.link.about = about
+            self.link.ensure()
+            if not self.link.hello(ink=True):
+                raise Offline()
+            # 服务那边排在这个对话名下、报到线程还没来得及取的页（比如重开对话以后留在队列里的）：先取到手边再数
+            self.link.drain()
+            r = self.call("GET", "/bridge/status?sid=" + urllib.parse.quote(self.link.sid))
+        if not r.ok:
+            raise ToolError("没能查到草稿纸的连接状态。")
+        # 状态还含有访问地址和访问码。只取组句所需的字段，只有发往本对话才读书名。
+        text = CONNECT_HEAD.format(ai=self.link.ai, label=self.link.label)
+        if r.data.get("tabletOnline"):
+            text += TABLET_OPEN
+            if r.data.get("isTarget"):
+                text += TARGET_HERE.format(nb=r.data.get("targetNb", ""))
+            elif r.data.get("targetLocal"):
+                text += TARGET_LOCAL
+            elif r.data.get("targetUnset"):
+                text += TARGET_UNSET
+            else:
+                text += TARGET_OTHER
+        else:
+            text += TABLET_CLOSED
+        with self.link.cond:
+            n = len(self.link.inbox)
+            notice = self.link.wake_notice()
+            self.link.connecting.discard(cancel)  # 数完了：这以后到的页照常叫醒（cancel 就是 tool_started 记下的那次调用）
+            if n:
+                return Out(text + notice + CONNECT_QUEUED.format(n=n))
+            if notice:
+                return Out(text + "现在没有排着的页。" + notice)
+            return Out(text + (CONNECT_WAKE if self.link.may_wake() else CONNECT_MANUAL))
+
+    # -- 等平板交来的下一页（新的，插件那边由插件自己取、交进对话）
+    def ink_wait(self, args, cancel):
+        timeout = self.wait_timeout(args)
         if not self.link.may_wake():
             self.link.round_over()  # 仍靠等待的对话，又来等就算上一轮结束
-        if not (self.link.registered and self.link.online):
-            self.link.hello()   # 连不上也不马上回：报到的线程每几秒再试，等的这段时间里服务开了照样收得到
+        self.link.hello()   # 连不上也不马上回：报到的线程每几秒再试，等的这段时间里服务开了照样收得到
+        self.link.discard_withdrawn()
         item, wake = self.link.take(timeout, cancel)
         if item is None:
             if cancel.is_set():
                 return Out("")  # 客户端已经取消：这句不会发出去
             if not self.link.online:
                 raise Offline()
+            notice = self.link.wake_notice()
+            if notice:
+                return Out("现在没有排着的页。" + notice)
             return Out(CONNECTED if wake else NOTHING_YET.format(n=int(round(timeout))))
         # 每个进程第一次等到：固定规则附在前面（不是每家客户端都把 instructions 给模型看）
         first, self.rules_given = not self.rules_given, True
-        return Out(item[1], item[1], first=first, taken=item[0])
+        return Out(item.text, item.text, first=first, taken=item.id)
 
     def ink_reply(self, args, cancel):
         self.link.ensure()
@@ -804,7 +1043,7 @@ class Tools:
             raise ToolError(f"没写成：{r.error}")
         # 客户端可能一看到上一页的结果就写回，这时先等它的 ack 和 reading 都办完。
         with self.link.settling, self.link.cond:
-            if self.link.may_wake() and self.link.current and (not sub or sub == self.link.current):
+            if self.link.may_wake() and self.link.current and (not sub or sub == self.link.current.id):
                 self.link.done_after = time.monotonic() + ROUND_IDLE_S
         later = "" if r.data.get("tabletOnline") else "（平板现在没打开草稿纸，下次打开那一页时会出现）"
         notes = [s for s in r.data.get("notes") or [] if isinstance(s, str) and s]
@@ -897,7 +1136,7 @@ class Tools:
         return Out(CONFIRM_LATE + self.card_followup(confirm=True))
 
     def card_followup(self, confirm=False):
-        wake = self.link.can_wake()
+        wake = self.link.can_wake() and not self.link.wake_notice()
         if confirm:
             return CONFIRM_GUESS + (CONFIRM_WAKE if wake else CARD_WAIT)
         return CARD_WAKE if wake else CARD_WAIT
@@ -1030,9 +1269,9 @@ class McpServer:
         self.out_lock = threading.Lock()
         self.cancels = {}
         self.fixed_ai = opts.ai
-        sid = str(uuid.uuid4())  # 进程活着期间不变
+        sid = str(uuid.uuid4())  # AI 第一次调工具前，先让平板看得到这个对话
         self.link = Link(Bridge(opts.url), sid, opts.label, opts.cwd, opts.ai or "AI", opts.wake, opts.codex)
-        self.tools = Tools(self.link, opts.cwd, opts.wait)
+        self.tools = Tools(self.link, opts.cwd, opts.wait, getattr(opts, "wait_set", False))
 
     # -- 写
     def send(self, msg):
@@ -1107,6 +1346,8 @@ class McpServer:
                 ev = self.cancels.get(json.dumps(params.get("requestId")))
                 if ev:
                     ev.set()
+                    with self.link.cond:
+                        self.link.cond.notify_all()
             return
         if method == "initialize":
             self.initialize(mid, params)
@@ -1117,7 +1358,7 @@ class McpServer:
             self.result(mid, {"tools": TOOLS})
         elif method == "tools/call":
             key, ev = json.dumps(mid), threading.Event()
-            self.link.tool_started(ev, params.get("_meta"))
+            self.link.tool_started(ev, params.get("_meta"), params.get("name"))
             self.link.start()
             self.cancels[key] = ev
             threading.Thread(target=self.run_tool, args=(mid, key, ev, params), name="inkpad-tool", daemon=True).start()
@@ -1128,17 +1369,27 @@ class McpServer:
         asked = params.get("protocolVersion")
         version = asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0]
         info = params.get("clientInfo") if isinstance(params.get("clientInfo"), dict) else {}
-        ai = self.fixed_ai or guess_ai(info.get("name"))
-        changed = ai != self.link.ai
-        self.link.ai = ai
+        client_name, client_title = info.get("name"), info.get("title")
+        known = known_ai(client_name, client_title)
+        agy = is_agy(client_name, client_title)
+        ai = self.fixed_ai or known or guess_ai(client_name, client_title)
+        with self.link.cond:
+            self.link.ai = ai
+            self.link.client_ai = known or known_ai(self.fixed_ai)
+            self.link.is_agy = agy or (not known and is_agy(self.fixed_ai))
+            if not self.link.is_agy:
+                self.link.agy_conversation_id = ""
+            if not self.link.wants_wake():
+                self.link.deferred = False
+                self.link.done_after = None
+            self.link.cond.notify_all()
         self.result(mid, {"protocolVersion": version, "capabilities": {"tools": {}},
                           "serverInfo": {"name": NAME, "version": VERSION}, "instructions": instructions()})
-        if changed and self.link.registered:  # 已经登记过（客户端先调了工具才握手）：用新的名字重新登记
-            self.link.hello()
 
     def run_tool(self, mid, key, ev, params):
         name, args = params.get("name"), params.get("arguments")
         try:
+            self.link.use_conversation_sid()
             if name not in TOOL_NAMES:
                 self.error(mid, -32602, f"Unknown tool: {name}")
                 return
@@ -1153,6 +1404,12 @@ class McpServer:
                 # 手里拿着一页：写出去、向服务确认（或放回去）一气做完——客户端收到结果马上又来 ink_wait 时，
                 # 那边「上一页这一轮结束」的一步（Link.round_over）等这里办完再走，不会抢在「在看」前面
                 with self.link.settling:
+                    if self.link.drop_if_withdrawn(o.taken):
+                        if o.first:
+                            self.tools.rules_given = False
+                        if not ev.is_set():
+                            self.result(mid, {"content": [{"type": "text", "text": "这一页已被收回或改发。用 ink_wait 取下一页。"}]})
+                        return
                     self.settle(o, whole and not ev.is_set() and self.result(mid, res))
                 return
             # 客户端已经取消了这次调用：不再回话。没取消的写出去，写成了才算送到
@@ -1161,7 +1418,10 @@ class McpServer:
                 self.result(mid, res)  # 出错的那句话照样回
             self.settle(o, got)
         finally:
-            self.link.tool_finished(ev)
+            if name == "ink_connect":
+                self.link.connect_finished(ev)
+            else:
+                self.link.tool_finished(ev)
             self.cancels.pop(key, None)
 
     def settle(self, o, got):
@@ -1187,15 +1447,19 @@ class McpServer:
             if not isinstance(o, Out):
                 o = Out(o)
             images, dropped = attach_images(o.images_from, self.link.subdir) if o.images_from else ([], [])
-            body = for_ai(o.text, attached=bool(images)) + dropped_note(dropped)
+            # 连接回话已经是固定措辞；书名、文件夹名里即使含有 Read 也要照原样给。
+            body = o.text if name == "ink_connect" else for_ai(o.text, attached=bool(images)) + dropped_note(dropped)
             if o.first:
                 body = RULES_HEAD + rules() + RULES_SEP + body
             if o.taken:
                 with self.link.cond:
                     remaining = len(self.link.inbox)
+                    notice = self.link.wake_notice()
                     wake = self.link.can_wake()
                 if remaining:
                     body += f"\n\n还有 {remaining} 条在等：回完这一条再调一次 ink_wait，马上返回。"
+                elif notice:
+                    body += "\n\n回完这一条就可以结束。" + notice
                 elif wake:
                     body += "\n\n回完这一条就结束这一轮，下次会有新消息叫你来取。"
                 else:
@@ -1218,7 +1482,8 @@ def options(argv=None):
     ap.add_argument("--codex", default=os.environ.get("INKPAD_CODEX") or "", help="Codex 程序的路径，默认从 PATH 找")
     ap.add_argument("--label", default="", help="平板上显示的文件夹名（默认是 --cwd 的文件夹名）")
     ap.add_argument("--cwd", default="", help="这个对话的项目文件夹（默认是进程的当前目录）")
-    ap.add_argument("--wait", type=float, default=None, help=f"ink_wait 默认等多少秒（默认 {WAIT_DEFAULT}，最多 {WAIT_MAX}）")
+    ap.add_argument("--wait", type=float, default=None,
+                    help=f"ink_wait 默认等多少秒（默认 {WAIT_DEFAULT}，最多 {WAIT_MAX}；Antigravity 客户端未指定时默认 {WAIT_AGY}，上限 {WAIT_AGY}）")
     o = ap.parse_args(argv)
     # 地址只留「http://主机:端口」：有人把平板用的带访问码的地址整个填进来时，问号后面的、路径、用户名密码都丢掉——
     # 这个小程序走的是不要访问码的 /bridge/*，留着它只会在连不上时被写进日志（2026-11-18 审查后加）。写得不像地址的直接不启动，
@@ -1234,13 +1499,16 @@ def options(argv=None):
     o.ai = " ".join(o.ai.split())[:40]
     o.cwd = os.path.abspath(o.cwd or os.getcwd())
     o.label = o.label or Path(o.cwd).name or o.cwd
-    wait = o.wait
-    if wait is None:
-        try:
-            wait = float(os.environ.get("INKPAD_WAIT") or WAIT_DEFAULT)
-        except ValueError:  # 环境变量写错了：照默认的来，不因此起不来
-            wait = WAIT_DEFAULT
-    o.wait = max(1.0, min(float(WAIT_MAX), wait if wait > 0 else WAIT_DEFAULT))
+    raw_wait = o.wait
+    if raw_wait is None:
+        env_wait = (os.environ.get("INKPAD_WAIT") or "").strip()
+        if env_wait:
+            try:
+                raw_wait = float(env_wait)
+            except ValueError:  # 环境变量写错了：照默认的来，不因此起不来
+                raw_wait = None
+    o.wait_set = raw_wait is not None and raw_wait > 0
+    o.wait = max(1.0, min(float(WAIT_MAX), raw_wait if o.wait_set else float(WAIT_DEFAULT)))
     return o
 
 

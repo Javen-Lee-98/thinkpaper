@@ -248,7 +248,7 @@ failIf = (r) => r.url.includes('/api/send');
 await T.cdp('Fetch.enable', { patterns: [{ urlPattern: '*/api/send*', requestStage: 'Request' }] });
 await resetLog();
 await T.tap('#check');
-T.ok('交稿失败：提示没发出去', await T.waitFor(`(window.__toasts || []).some((t) => t.startsWith('没发出去'))`, 8000), await js('window.__toasts'));
+T.ok('交稿失败：提示无法发送', await T.waitFor(`(window.__toasts || []).some((t) => t.startsWith('无法发送'))`, 8000), await js('window.__toasts'));
 async function retryPageIntact() {
   const strokes = await liveStrokes();
   const notes = await Promise.all([NA, NB, NC].map(noteOf));

@@ -238,7 +238,7 @@ class PushBooksTest(unittest.TestCase):
         self.j("POST", "/bridge/bye", {"sid": "P1"})
         st, r = self.send(nb, 2)
         self.assertEqual((st, r.get("gone")), (410, "paper"), r)
-        self.assertIn("推这一页的「paper」对话现在不在了", r["error"])
+        self.assertIn("原对话「paper」已断开", r["error"])
         self.assertEqual(self.queued(), {})
         # 用户在单子里选了 Q（平板先带着这一页的键记下）：P1 推的两页都改发到 Q，P2 推的那页不动；谁推的照旧记着
         st, r = self.j("POST", "/api/notebook/target", {"nb": nb, "sid": "Q", "key": "p0002"})
@@ -264,7 +264,7 @@ class PushBooksTest(unittest.TestCase):
         self.j("POST", "/bridge/bye", {"sid": "Q"})
         st, r = self.send(nb, 0)
         self.assertEqual(st, 410, r)
-        self.assertIn("这一页改发到的「idea」对话现在不在了", r["error"])
+        self.assertIn("原对话「idea」已断开", r["error"])
 
     def test_choosing_in_the_drawer_or_ink_here_moves_the_same_pushers_pages(self):
         self.hello("P1", "paper", "proj/paper")

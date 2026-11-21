@@ -2,10 +2,10 @@
 // 1. 把 mcp_server.py 起成子进程（--url 指向测试服务、--ai Codex，文件夹 paper），按 MCP 协议握手；另有一个普通的 Claude 对话（idea）；
 // 2. 草稿本没选过对话、连着两个：写一笔点「AI」弹出选对话的单子——Codex 那一行小字最前面标着「Codex」、上面那行写「看不到在那里打的话」；
 //    Claude 那一行和以前一样（没有标记，小字里没有 Claude，上面那行「还没打过字」）；
-// 3. 选 Codex：这一页经 MCP 的 ink_wait 交到了它手里（文字、这一页的图，第一次带固定规则），Claude 对话没收到；抽屉里那一行写「这本发往：Codex · paper」；
+// 3. 选 Codex：这一页经 MCP 的 ink_wait 交到了它手里（文字、这一页的图，第一次带固定规则），Claude 对话没收到；抽屉里那一行写「这本发往：Codex paper」；
 // 4. 经 MCP 的 ink_reply 写回：蓝字落到纸上，作者的 AI 是 Codex；存回电脑的页面文件里也是；
 // 5. 把这本改发给 Claude 对话再交：消息里说这几条不是它写的，是「paper」的 Codex 对话写的；
-// 6. 英文界面：单子里那一行的标记是原名 Codex、后面那几段照旧是英文，上面那行是英文；选了以后抽屉那一行是 Sends to: Codex · paper；
+// 6. 英文界面：单子里那一行的标记是原名 Codex、后面那几段照旧是英文，上面那行是英文；选了以后抽屉那一行是 Send to: Codex paper；
 // 7. 关掉小程序（stdin 关上）：它从单子里消失。
 // 只在无头 Edge 里、用这里写的 MCP 客户端试过，没有用真的 Codex、Gemini 试过。
 // 跑法：node tests/run_browser.mjs <临时目录> --only other_ai；有一项不对退出码 1。
@@ -79,15 +79,15 @@ await T.waitFor(`(window.__ink.S.sessions || []).length === 2`, 8000);
 // ================= 2. 写一笔点「AI」：先弹单子；Codex 那一行标出来，Claude 那一行和以前一样
 const rowOf = (sid) => js(`(() => { const b = document.querySelector('#targetPickList button[data-sid="${sid}"]'); if (!b) return null;
   const l2 = b.querySelector('.tp-l2'), tag = l2.querySelector('.tp-ai');
-  return { l1: b.querySelector('.tp-l1').textContent, l2: l2.textContent, tag: tag ? tag.textContent : null, kids: l2.childElementCount }; })()`);
+  return { l1: b.querySelector('.tp-l1').textContent, l2: [...l2.children].map((part) => part.textContent).join(' '), tag: tag ? tag.textContent : null, kids: l2.childElementCount }; })()`);
 await T.pen(T.line(120, 200, 260));
 await sleep(400);
 await T.tap('#check');
 T.ok('（前提）点「AI」先弹出选对话的单子', await T.waitFor(`!document.querySelector('#targetPick').hidden`, 5000));
 const rx = await rowOf(MX), rc = await rowOf('C1');
-T.ok('Codex 那一行：小字最前面标着「Codex」，后面照旧是什么时候开的、多久前活跃', Boolean(rx) && rx.tag === 'Codex' && /^Codex · 今天 \d\d:\d\d 开的 · (刚刚|\d+ 分钟前)活跃$/.test(rx.l2), rx);
-T.ok('Codex 那一行上面那行：看不到在那里打的话（不说「还没打过字」）', Boolean(rx) && rx.l1 === '看不到在那里打的话', rx);
-T.ok('Claude 那一行和以前一样：没有标记，小字里没有 Claude，上面那行「还没打过字」', Boolean(rc) && rc.tag === null && rc.kids === 0 && !rc.l2.includes('Claude') && /^(刚刚|\d+ 分钟前)活跃$/.test(rc.l2) && rc.l1 === '还没打过字', rc);
+T.ok('Codex 那一行：小字最前面标着「Codex」，后面照旧是什么时候开的、多久前活跃', Boolean(rx) && rx.tag === 'Codex' && /^Codex 今天 \d\d:\d\d 开的 (刚刚|\d+ 分钟前)活跃$/.test(rx.l2), rx);
+T.ok('Codex 那一行上面那行：无法预览对话内容（不说「还没发过消息」）', Boolean(rx) && rx.l1 === '无法预览对话内容', rx);
+T.ok('Claude 那一行和以前一样：没有标记，小字里没有 Claude，上面那行「还没发过消息」', Boolean(rc) && rc.tag === null && rc.kids === 1 && !rc.l2.includes('Claude') && /^(刚刚|\d+ 分钟前)活跃$/.test(rc.l2) && rc.l1 === '还没发过消息', rc);
 await T.shot('2-pick.png');
 
 // ================= 3. 选 Codex：经 MCP 的 ink_wait 收到这一页
@@ -102,7 +102,7 @@ await T.waitFor(`(window.__ink.S.nb.target || {}).sid === ${JSON.stringify(MX)}`
 const drawer = async (open) => { if ((await T.visible('#drawer')) !== open) await T.tap('#nbChip'); await sleep(300); };
 await drawer(true);
 const row3 = await T.text('#actTarget');
-T.ok('抽屉里那一行：这本发往：Codex · paper', row3 === '这本发往：Codex · paper ▾', row3);
+T.ok('抽屉里那一行：这本发往：Codex paper', row3 === '这本发往：Codex paper ▾', row3);
 await drawer(false);
 
 // ================= 4. 经 MCP 的 ink_reply 写回：落到纸上，作者是 Codex
@@ -139,13 +139,13 @@ await drawer(true);
 await T.tap('#actTarget');
 T.ok('（前提）英文界面：单子出来了', await T.waitFor(`!document.querySelector('#targetPick').hidden`, 5000));
 const ex = await rowOf(MX), ec = await rowOf('C1');
-T.ok('英文界面：Codex 那一行标着原名 Codex，后面那几段是英文', Boolean(ex) && ex.tag === 'Codex' && /^Codex · opened today \d\d:\d\d · active (just now|\d+ min ago)$/.test(ex.l2), ex);
-T.ok('英文界面：Codex 那一行上面那行是英文', Boolean(ex) && ex.l1 === 'What was typed there is not shown', ex);
-T.ok('英文界面：Claude 那一行没有标记', Boolean(ec) && ec.tag === null && /^active (just now|\d+ min ago)$/.test(ec.l2) && ec.l1 === 'Nothing typed there yet', ec);
+T.ok('英文界面：Codex 那一行标着原名 Codex，后面那几段是英文', Boolean(ex) && ex.tag === 'Codex' && /^Codex Opened today at \d\d:\d\d Active (just now|\d+min ago)$/.test(ex.l2), ex);
+T.ok('英文界面：Codex 那一行上面那行是英文', Boolean(ex) && ex.l1 === 'Message preview unavailable', ex);
+T.ok('英文界面：Claude 那一行没有标记', Boolean(ec) && ec.tag === null && /^Active (just now|\d+min ago)$/.test(ec.l2) && ec.l1 === 'No messages yet', ec);
 await T.shot('6-pick-en.png');
 await T.tap(`#targetPickList button[data-sid="${MX}"]`, 800);
 const row6 = await T.text('#actTarget');
-T.ok('英文界面：选了 Codex，抽屉那一行写 Sends to: Codex · paper', row6 === 'Sends to: Codex · paper ▾', row6);
+T.ok('英文界面：选了 Codex，抽屉那一行写 Send to: Codex paper', row6 === 'Send to: Codex paper ▾', row6);
 await drawer(false);
 
 // ================= 7. 关掉小程序：从单子里消失

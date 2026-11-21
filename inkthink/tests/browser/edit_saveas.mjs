@@ -100,7 +100,7 @@ T.ok('导入新文件：原来那本跟着换成它', up.ok === true && up.id ==
 T.ok('平板上这本换成了 v2，提示条带「撤回这次修改」', await T.waitFor(`window.__ink.S.nb.id === 'book:旅行计划_v2.pdf' && !document.querySelector('#verchip').hidden
   && document.querySelector('#verUndo').textContent === '撤回这次修改' && !document.querySelector('#verUndo').hidden`, 20000), [await nbId(), await T.text('#verchip')]);
 await T.post('/bridge/reply', { sid, submission: sub1.id, items: [{ type: 'result', anchor: 's1', ok: true }] });
-T.ok('纸上那条写「已改」', await T.waitFor(`window.__ink.S.page.ai.some((a) => a.result && a.result.ok)`, 10000) && (await sug())[0].stat === '已改', await sug());
+T.ok('纸上那条写「已修改」', await T.waitFor(`window.__ink.S.page.ai.some((a) => a.result && a.result.ok)`, 10000) && (await sug())[0].stat === '已修改', await sug());
 await T.sleep(600);
 let at = await chipPlaced();
 T.ok('横屏全屏：提示条和左上角那一排同一行，不压幻灯片上的字（右上角的「Plan A」露着），不挡左上角那一排和右下角那一条', at.ok && at.chip.t < at.row.b, at);
@@ -121,7 +121,7 @@ T.ok('顶上问：撤回另存？这本换回原文件，另存出来的留在�
   && JSON.stringify(conf.btns) === '["取消","撤回"]', conf);
 await shot('edit-saveas-undo-confirm.png');
 await T.tap('#qcYes');
-const t4 = await waitToast(/已撤回|没撤回/);
+const t4 = await waitToast(/已撤回|无法撤回/);
 T.ok('撤回了：这本换回 v1，v2 留在电脑上', /已撤回另存：这本换回了《旅行计划_v1\.pdf》，《旅行计划_v2\.pdf》留在电脑上/.test(t4), t4);
 T.ok('平板上这本换回了 v1', await T.waitFor(`window.__ink.S.nb && window.__ink.S.nb.id === 'book:旅行计划_v1.pdf'`, 15000), await nbId());
 T.ok('原文件逐字节没动过；另存出来的 v2 还在、内容是改过的', readFileSync(V1).equals(before) && existsSync(V2) && readFileSync(V2).equals(v2bytes));

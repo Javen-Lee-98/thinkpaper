@@ -83,7 +83,7 @@ const toast3 = await T.evalJS(`document.querySelector('#toast').textContent`);
 await penStrike((M.link.box[0] + M.link.box[2]) / 2, (M.link.box[1] + M.link.box[3]) / 2);
 M = await mapItems();
 T.ok('点 ✓ 同意新概念：虚线变成实线，不变淡', M.node.verdict === 'yes' && M.node.dash === 'none' && / v-yes/.test(M.node.cls) && M.node.opacity === 1, M.node);
-T.ok('提示说决定下次点「AI」时带给 Claude', /采纳/.test(toast3) && /下次点「AI」/.test(toast3), toast3);
+T.ok('提示说决定下次点「AI」时带给 AI', /采纳/.test(toast3) && /下次点「AI」/.test(toast3), toast3);
 T.ok('横划不同意连线：变淡，还是虚线', M.link.verdict === 'no' && / v-no/.test(M.link.cls) && M.link.opacity < 0.6 && M.link.dash !== 'none', M.link);
 T.ok('横划的那一笔没有留在纸上，别的两条还没定', (await strokeCount()) === n0 && !M.label.verdict && !M.group.verdict, [n0, await strokeCount()]);
 

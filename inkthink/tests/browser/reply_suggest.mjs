@@ -76,7 +76,7 @@ await T.fingerTapAt(...S4[1].no);
 T.ok('上一条的提示还显示着、正盖在下一条的 × 上：点 × 点得到（提示不挡点按）', cover && (await verdicts())[1] === 'no', [cover, await verdicts()]);
 S4 = await sug();
 T.ok('手指点 ✓：采纳，钮变实心，框变绿', S4[0].verdict === 'yes' && S4[0].on[0] && / v-yes/.test(S4[0].cls) && S4[0].stroke === 'rgb(47, 122, 62)', S4[0]);
-T.ok('提示说决定下次点「AI」时带给 Claude、撤销可以收回', /采纳/.test(toast3) && /下次点「AI」/.test(toast3) && /撤销/.test(toast3), toast3);
+T.ok('提示说决定下次点「AI」时一并发出', toast3 === '已采纳，下次点「AI」时一并发出', toast3);
 T.ok('手指点 ×：不采纳，钮变实心，整条变淡', S4[1].verdict === 'no' && S4[1].on[1] && / v-no/.test(S4[1].cls) && Number(S4[1].opacity) < 0.6, S4[1]);
 T.ok('交出去以前：不采纳的比采纳的淡', Number(S4[1].opacity) < Number(S4[0].opacity) - 0.1, [S4[0].opacity, S4[1].opacity]);
 await T.fingerTapAt(...S4[0].yes);
@@ -115,7 +115,7 @@ let A = await note('这个记号留着');
 await T.pen(star(A.lay.x + 150, A.lay.y + A.lay.h + 30));
 A = await note('这个记号留着');
 T.ok('蓝字旁画星号：采纳，变深蓝、右上角一颗 ★', A.adopted && / adopted/.test(A.cls) && A.star === '★' && A.fill === 'rgb(31, 61, 122)', A);
-T.ok('星号那一笔没有留在纸上，提示说采纳了、撤销可以收回', (await strokeCount()) === n0 && /采纳：深蓝.*撤销/.test(await toastText()), [await strokeCount(), await toastText()]);
+T.ok('星号那一笔没有留在纸上，提示说采纳了、可以撤销', (await strokeCount()) === n0 && (await toastText()) === '已采纳（可撤销）', [await strokeCount(), await toastText()]);
 await T.tap('#toolsUndo');
 T.ok('撤销：不再是采纳的样子', !(await note('这个记号留着')).adopted && (await note('这个记号留着')).star === '', await note('这个记号留着'));
 await T.pen(star(A.lay.x + 150, A.lay.y + A.lay.h + 30));
@@ -156,17 +156,17 @@ const bl = await blues(sub2.id, meta2.crop, layBox(A.lay)), bn = await blues(sub
 T.ok('采纳的那条蓝字和没采纳的蓝字都画在发给 Claude 的图里', Boolean(bl) && bl[0] + bl[1] > 30 && Boolean(bn) && bn[0] + bn[1] > 30, [bl, bn]);
 T.ok('采纳的蓝字在发给 Claude 的图里是深蓝的（和没采纳的分得开，和几页一起交时服务器画的一样）', share(bl) > share(bn) + 0.25, [bl, bn]);
 S4 = await sug();
-T.ok('带出去以后：这三条不能再点，采纳的写「改着呢」，不采纳的写「不采纳」', S4.slice(0, 3).every((s) => s.sent && s.marks === '' && / sent/.test(s.cls)) && /改着呢/.test(S4[0].stat) && S4[1].stat === '不采纳' && /改着呢/.test(S4[2].stat), S4.map((s) => [s.sent, s.marks, s.stat]));
+T.ok('带出去以后：这三条不能再点，采纳的写「正在应用」，不采纳的写「不采纳」', S4.slice(0, 3).every((s) => s.sent && s.marks === '' && / sent/.test(s.cls)) && /正在应用/.test(S4[0].stat) && S4[1].stat === '不采纳' && /正在应用/.test(S4[2].stat), S4.map((s) => [s.sent, s.marks, s.stat]));
 T.ok('交出去以后：不采纳的仍比采纳的淡', Number(S4[1].opacity) < Number(S4[0].opacity) - 0.1 && Number(S4[1].opacity) < Number(S4[2].opacity) - 0.1,
   S4.slice(0, 3).map((s) => [s.verdict, s.opacity]));
 T.ok('没定的第 4 条还带着 ✓ × 钮', !S4[3].sent && S4[3].marks === '✓×' && S4[3].stat === '', S4[3]);
 
-// 8. Claude 用 result 回报：s1 改成了，s3 没改成（带原因）；纸上标出来，没改成的可以重新定
+// 8. Claude 用 result 回报：s1 改成了，s3 无法修改（带原因）；纸上标出来，无法修改的可以重新定
 const res = await T.post('/bridge/reply', { sid: 'S1', submission: sub2.id, items: [{ type: 'result', anchor: 's1', ok: true }, { type: 'result', anchor: 's3', ok: false, text: '原文件被占用' }] });
 await T.waitFor(`window.__ink.S.page.ai.filter((a) => a.result).length === 2`);
 S4 = await sug();
-T.ok('回报改成了：纸上那条写「已改」', res.ok === true && S4[0].stat === '已改' && S4[0].result.ok === true && S4[0].verdict === 'yes', S4[0]);
-T.ok('回报没改成：纸上写「没改成」和原因，决定清掉，✓ × 钮回来可以重新定', S4[2].stat === '没改成：原文件被占用' && S4[2].verdict === null && !S4[2].sent && S4[2].marks === '✓×', S4[2]);
+T.ok('回报改成了：纸上那条写「已修改」', res.ok === true && S4[0].stat === '已修改' && S4[0].result.ok === true && S4[0].verdict === 'yes', S4[0]);
+T.ok('回报无法修改：纸上写「无法修改」和原因，决定清掉，✓ × 钮回来可以重新定', S4[2].stat === '无法修改：原文件被占用' && S4[2].verdict === null && !S4[2].sent && S4[2].marks === '✓×', S4[2]);
 await T.saved();
 const disk = T.pageFile(shown.nb.replace(':', '-'), 0).ai; // 推送本子的数据在 notebooks/board-<编号>/
 T.ok('存到电脑上的页面文件里有这些决定和回报', disk.filter((a) => a.type === 'suggest').length === 4 && disk.find((a) => a.text === SUG[0]).result.ok === true && disk.find((a) => a.text === SUG[1]).verdict === 'no'

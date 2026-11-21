@@ -301,7 +301,7 @@ await sleep(300);
 T.ok('（前提）卡片开了，底下是「摊在纸上」', ((await cardUp()) || {}).id === w7.id && (await cardUp()).spread.text === '摊在纸上', await cardUp());
 await clearToasts();
 await T.tap('#acSpread');
-T.ok('点「摊在纸上」：说旁边没有空地方，不摊', !(await item(w7.id)).spread && (await toasts()).includes('旁边没有空地方摊开它：先用套索把字挪开一点再试'), await toasts());
+T.ok('点「摊在纸上」：说旁边没有空地方，不摊', !(await item(w7.id)).spread && (await toasts()).includes('旁边空位不够摊开，先用套索把字移开再试'), await toasts());
 await js(`window.__ink.closeCard()`);
 
 // ================= 8. 书页上：短的长回答也只标圈号，卡片上没有「摊在纸上」
@@ -328,5 +328,37 @@ const b8 = await badgeOf(w8.id);
 await T.fingerTapAt(b8.cx, b8.cy);
 cu = await cardUp();
 T.ok('书页上的卡片：没有「摊在纸上」，有「再短点」「展开讲」', Boolean(cu) && cu.spread.hidden && !cu.shorter.hidden && !cu.longer.hidden, cu);
+
+await js('window.__ink.closeCard()');
+await T.openNotebook('scratch', 0);
+if (await S('S.flow')) { await js('window.__ink.toggleFlow()'); await sleep(800); }
+// 普通长回答的末行，只在卡片里还有对红字的回应时带圈号。
+const tailNumber = () => js(`document.querySelector('#aiRoot > .ai-open[data-id="${w1.id}"] .reply-badge text')?.textContent || null`);
+T.ok('没有回应的普通长回答摊开时，末尾没有圈号', Boolean(await drawnOpen(w1.id)) && !(await tailNumber()));
+await T.fingerTapAt(...await T.screenOf(sp1.x + 20, sp1.y + 14));
+T.ok('打开普通长回答的卡片', (await cardUp())?.id === w1.id);
+await T.tool('red');
+const bodyStart = await js(`(() => { const b = document.querySelector('#acBody .ac-line').getBoundingClientRect(); return [b.left + 10, b.bottom - 3]; })()`);
+await mouse('mousePressed', bodyStart, 1);
+for (let i = 1; i <= 12; i++) await mouse('mouseMoved', [bodyStart[0] + i * 5, bodyStart[1] + i % 2], 1);
+await mouse('mouseReleased', [bodyStart[0] + 60, bodyStart[1]], 0);
+const mark = (await item(w1.id)).marks?.[0];
+T.ok('这一笔确实写在卡片主回答上', mark?.blk === 'a' && !mark.req, mark);
+await js('window.__ink.closeCard()');
+await T.tool('pen');
+await T.tap('#check');
+const cardSub = await T.waitSub('S1'), cardMeta = cardSub && T.metaOf(cardSub);
+const scanReply = cardMeta?.kind === 'scan' ? { page: 1 } : {};
+T.ok('交稿带上卡片的图', cardMeta?.kind === 'scan' ? cardSub.text.includes('圈号 1 的卡片上我用红笔写了批注，见图')
+  : cardMeta?.cards?.some((c) => c.id === w1.id && c.marks.includes(mark.id)));
+T.ok('卡片上的红笔已记下这次投递', await T.waitFor(`window.__ink.S.page.ai.find((a) => a.id === "${w1.id}").marks[0].req === "${cardSub.id}"`));
+const redReply = '如果早点到，可以在门口等。';
+const got = await T.post('/bridge/reply', { sid: 'S1', submission: cardSub.id, ...scanReply, items: [{ type: 'write', card: w1.n, q: '早到了呢？', text: redReply }] });
+T.ok('回应接在卡片下，原来摊开的段落收回圈号', got.ok && await T.waitFor(`(() => { const a = window.__ink.S.page.ai.find((a) => a.id === "${w1.id}");
+  return !a.spread && a.more?.some((m) => m.text === ${JSON.stringify(redReply)} && m.on.includes("${mark.id}")); })()`) && Boolean(await badgeOf(w1.id)));
+await S(`(window.__ink.openCard(S.page.ai.find((a) => a.id === "${w1.id}")), 1)`);
+await T.tap('#acSpread');
+T.ok('普通长回答再摊开，纸上还是原话，末行有自己的圈号', (await drawnOpen(w1.id))?.text === W1T.replace('\n', '|') && await tailNumber() === String(w1.n));
+await js('window.__ink.closeCard()');
 
 await T.finish();

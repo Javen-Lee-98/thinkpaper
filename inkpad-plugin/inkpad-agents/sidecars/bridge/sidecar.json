@@ -1,0 +1,9 @@
+{
+  "display_name": "ThinkPaper Bridge",
+  "description": "替接上草稿纸的对话取页，平板交页后叫醒对应的对话。",
+  "command": "python",
+  "args": [
+    "bridge.py"
+  ],
+  "restart_policy": "always"
+}

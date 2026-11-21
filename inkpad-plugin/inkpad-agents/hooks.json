@@ -1,0 +1,43 @@
+{
+  "inkpad-lifecycle": {
+    "enabled": true,
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python scripts/hook.py PreInvocation",
+        "timeout": 12
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "read_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python scripts/hook.py PreToolUse",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file|run_command|.*ink_import|.*ink_edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python scripts/hook.py PostToolUse",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python scripts/hook.py Stop",
+        "timeout": 15
+      }
+    ]
+  }
+}

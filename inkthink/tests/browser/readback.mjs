@@ -1,4 +1,4 @@
-// 「Claude 读到了什么」（阶段 D2，《产品定义》第 3 节）：Claude 每次回都交红笔那几组和回应到的那几组的读法（ink_reply 的 read，anchor 填组号）。
+// 「AI 读到了什么」（阶段 D2，《产品定义》第 3 节）：Claude 每次回都交红笔那几组和回应到的那几组的读法（ink_reply 的 read，anchor 填组号）。
 // （2026-11-17 起空白本子里不太长、旁边有空的长回答会摊在纸上：这里的长回答都带 fold: true，查的是收着（圈号）的样子；摊开的见 open_answer.mjs）
 // 默认不显示；在「⋯」菜单（全屏时在抽屉最下面）打开后，每组的读法用小号灰色印刷体写在那几笔正下方，不压字；
 // 读法跟着那几笔走（接着在旁边写的字不算进去）；那几笔擦掉了就不写，撤销回来又写；同一组后来又交了读法只写新的；
@@ -63,7 +63,7 @@ await T.saved();
 
 // 2. 全屏时（打开时的样子）没有「⋯」：在抽屉最下面打开
 await openDrawerAt('#drReads');
-T.ok('全屏时抽屉最下面有「Claude 读到了什么」', (await T.visible('#drReads')) && /Claude 读到了什么/.test(await js(`document.querySelector('#drReads').parentElement.textContent`)), null);
+T.ok('全屏时抽屉最下面有「AI 读到了什么」', (await T.visible('#drReads')) && /AI 读到了什么/.test(await js(`document.querySelector('#drReads').parentElement.textContent`)), null);
 await T.tap('#drReads');
 await closeDrawer();
 const D1 = await drawn();
@@ -152,7 +152,7 @@ await T.openPage(0);
 // 9. 退出全屏后在「⋯」菜单里关掉：都没了；再打开又有
 await T.tap('#toolsBars', 800);
 await T.tap('#menuBtn');
-T.ok('「⋯」菜单里有「Claude 读到了什么」，勾着', (await T.visible('#optReads')) && (await js(`document.querySelector('#optReads').checked`)), null);
+T.ok('「⋯」菜单里有「AI 读到了什么」，勾着', (await T.visible('#optReads')) && (await js(`document.querySelector('#optReads').checked`)), null);
 await T.tap('#optReads');
 await T.tap('#menuBtn');
 T.ok('在菜单里关掉：小灰字都没了，记下关了', (await drawn()).length === 0 && (await js(`localStorage.getItem('inkthink.reads')`)) === 'false', await drawn());
@@ -186,7 +186,7 @@ await T.tap('#menuBtn');
 await T.tap('#menuBtn');
 await T.tap('#optReads');
 const tt = await js(`document.querySelector('#toast').hidden ? '' : document.querySelector('#toast').textContent`);
-T.ok('这一页没有读法时打开：提示「这一页还没有 Claude 读过的字」', tt === '这一页还没有 Claude 读过的字', tt);
+T.ok('这一页没有读法时打开：提示「这一页还没有 AI 读过的字」', tt === '这一页还没有 AI 读过的字', tt);
 await T.tap('#menuBtn');
 
 await T.finish();

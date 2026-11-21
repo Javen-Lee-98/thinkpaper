@@ -286,7 +286,7 @@ class CopyTest(unittest.TestCase):
         # 复制一页：书页不行（底图是原文件的一页），书里插的空白纸可以
         st, err = self.j("POST", "/api/page/copy", {"nb": book, "page": 0, "key": "p0000"})
         self.assertEqual(st, 400)
-        self.assertIn("只有空白纸能复制", err["error"])
+        self.assertIn("仅空白页可单独复制", err["error"])
         bk = self.keys(book)[1]
         st, r = self.j("POST", "/api/page/copy", {"nb": book, "page": 1, "key": bk})
         self.assertEqual((st, r["page"]), (200, 2), r)
@@ -305,7 +305,7 @@ class CopyTest(unittest.TestCase):
         self.assertEqual(self.app.nb_seq(), seq)
         st, err = self.j("POST", "/api/page/copy", {"nb": board, "page": 0, "key": "p0000"})
         self.assertEqual(st, 400)
-        self.assertIn("只有空白纸能复制", err["error"])
+        self.assertIn("仅空白页可单独复制", err["error"])
 
     # -- 复制一页
 

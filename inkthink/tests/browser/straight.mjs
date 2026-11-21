@@ -75,8 +75,8 @@ const drawerChecks = () => js(`(() => { const d = document.querySelector('#drawe
   d.hidden = was; return r; })()`);
 let R0 = await rowsShown();
 T.ok('先藏着：「⋯」菜单和抽屉最下面都没有「画线停住变直」那一行（hidden，不占位置）', !R0.menuRow && !R0.drawerRow && !R0.menuOn && !R0.drawerOn, R0);
-T.ok('「⋯」菜单里看得见的是：显示批注、Claude 读到了什么、手指书写、回放、整页 / 适配宽度、清除批注、再看一遍新手引导', (await menuRows()) === 'optAi,optReads,optFinger,actReplay,actFit,actClearAi,actGuide', await menuRows());
-T.ok('抽屉最下面的勾选框只剩「Claude 读到了什么」', (await drawerChecks()) === 'drReads', await drawerChecks());
+T.ok('「⋯」菜单里看得见的是：显示批注、AI 读到了什么、手指书写、回放、整页 / 适配宽度、清除批注、新手引导', (await menuRows()) === 'optAi,optReads,optFinger,actReplay,actFit,actClearAi,actGuide', await menuRows());
+T.ok('抽屉最下面的勾选框只剩「AI 读到了什么」', (await drawerChecks()) === 'drReads', await drawerChecks());
 const n00 = await T.strokes();
 const [c00, s00] = await heldStroke(seg([120, 200], [420, 260], 30, 5));
 T.ok('默认：画线停住半秒不变直（不看停住），存下的点和抬笔前逐点一致', !c00.armed && !c00.on && same(s00.pts, c00.pts) && (await T.strokes()) === n00 + 1, { armed: c00.armed, on: c00.on });

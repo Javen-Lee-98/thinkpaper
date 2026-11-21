@@ -2,7 +2,7 @@
 长回答是一个圈号（圆圈批注加数字），全文是挂在圈号位置的便签）。
 
 写进去的批注作者（/T）都以「InkThink」开头：再存一次时先删掉它们再写，不会越叠越多；导入 PDF 时也靠它
-把这些批注去掉，书页底图里不会把字再画一遍。PDF 里别人加的批注不动。
+把这些批注去掉，文档页底图里不会把字再画一遍。PDF 里别人加的批注不动。
 """
 import os
 import re
@@ -325,11 +325,11 @@ def save(src, items, keeper, work_dir, owner="local", legacy=False):
     """把 items（[(PDF 页号, 页面数据)]）写进 src：先删掉这本本子（owner）上次写的，再写这次的，都标上 owner。
     legacy：这份文件在改版前存回过，那时写的批注没有归属标记，也一起换掉。调用方持有 pages.FITZ_LOCK。
 
-    换上之前先用 keeper（keep.Keeper，和改文件同一个留底文件夹）把原文件留底，能在平板上撤回；留底没做成就不写原文件
+    换上之前先用 keeper（keep.Keeper，和改文件同一个备份文件夹）备份原文件，能在平板上撤回；备份没做成就不写原文件
     （2026-11-14 起；以前的办法是在 data/backups 里另存几份，那些旧备份留着不动）。
 
-    返回 {ink, marks, notes, outside, outside_ai, removed, kept（这次留底的记录，见 keep.Keeper.keep）}。文件被别的程序占用、
-    带密码、存的过程中被别的程序改了、留底没做成时抛 ValueError，原文件不动。
+    返回 {ink, marks, notes, outside, outside_ai, removed, kept（这次备份的记录，见 keep.Keeper.keep）}。文件被别的程序占用、
+    带密码、存的过程中被别的程序改了、备份没做成时抛 ValueError，原文件不动。
     """
     src, work_dir = Path(src), Path(work_dir)
     busy = ValueError("文件正被别的程序占用（比如 Acrobat 开着它）：关掉后再存")
@@ -375,7 +375,7 @@ def save(src, items, keeper, work_dir, owner="local", legacy=False):
             try:
                 stats["kept"] = keeper.keep(src, "存回 PDF 前")
             except ValueError as e:  # keep.KeepError：留底没做成，不写原文件
-                raise ValueError(f"存之前没能把原文件留底（{e}），这次没写进去，原文件没动") from None
+                raise ValueError(f"无法备份原文件（{e}），未写入，原文件未改动") from None
             try:
                 os.replace(stage, src)
             except PermissionError:

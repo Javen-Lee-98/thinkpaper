@@ -41,8 +41,8 @@ T.ok('（再点本子名：抽屉收起）', !(await drawerOpen()));
 await T.tap('#chipPage', 500);
 let B = await box();
 T.ok('点页码：出小框，不开抽屉', Boolean(B) && !(await drawerOpen()), B);
-T.ok('小框：「翻到第 [  ] 页（共 12 页）」和「去」；输入框只收数字（inputmode=numeric），已经点进去了，空着、浅字写着现在的第 1 页',
-  Boolean(B) && B.text.startsWith('翻到第') && B.total === '页（共 12 页）' && B.go === '去' && B.mode === 'numeric' && B.type === 'text' && B.focused && B.value === '' && B.ph === '1', B);
+T.ok('小框：「翻到第 [  ] 页（共 12 页）」和「前往」；输入框只收数字（inputmode=numeric），已经点进去了，空着、浅字写着现在的第 1 页',
+  Boolean(B) && B.text.startsWith('翻到第') && B.total === '页（共 12 页）' && B.go === '前往' && B.mode === 'numeric' && B.type === 'text' && B.focused && B.value === '' && B.ph === '1', B);
 T.ok('输入框的字不小于 16 像素（iPad 上小于 16 像素一点输入框就把页面放大）', B.font >= 16, B.font);
 T.ok('小框在左上角那一排下面、屏幕上方（数字键盘从下面弹出，挡不住），整个在屏幕里，里面的东西没出框', B.t >= B.rowBottom && B.b < B.vh * 0.4 && inScreen(B) && B.fits, B);
 T.ok('还没从别处跳过：没有「回到第 N 页」', B.back === null, B.back);
@@ -67,7 +67,7 @@ T.ok('点的事件算在整块身上时，位置在页码上：出小框，不�
 // ================= 2. 输入 7 点「去」：翻到第 7 页；不会当成快捷键、点「AI」
 await type('7');
 await T.tap('#pjGo', 300);
-T.ok('输入 7 点「去」：翻到第 7 页，小框收起', (await at(6)) && !(await box()) && (await T.text('#chipPage')) === '7/12');
+T.ok('输入 7 点「前往」：翻到第 7 页，小框收起', (await at(6)) && !(await box()) && (await T.text('#chipPage')) === '7/12');
 
 // ================= 3. 超出范围：框里说一句、不翻；只收数字；回车也算「去」
 await T.tap('#chipPage', 500);
@@ -76,14 +76,14 @@ T.ok('从第 1 页跳过来：框里多一行「回到第 1 页」；浅字写�
 await type('13');
 await T.tap('#pjGo', 400);
 B = await box();
-T.ok('输入 13（这本只有 12 页）点「去」：框里说「要输入 1 到 12 之间的页码」，不翻、框还开着', Boolean(B) && B.err === '要输入 1 到 12 之间的页码' && (await S('S.idx')) === 6, B);
+T.ok('输入 13（这本只有 12 页）点「前往」：框里说「输入 1 到 12 之间的页码」，不翻、框还开着', Boolean(B) && B.err === '输入 1 到 12 之间的页码' && (await S('S.idx')) === 6, B);
 await type('0');
 await key('Enter', 'Enter');
 B = await box();
-T.ok('输入 0 按回车：一样说一句、不翻', Boolean(B) && B.err === '要输入 1 到 12 之间的页码' && (await S('S.idx')) === 6, B);
+T.ok('输入 0 按回车：一样说一句、不翻', Boolean(B) && B.err === '输入 1 到 12 之间的页码' && (await S('S.idx')) === 6, B);
 await type('');
 await T.tap('#pjGo', 400);
-T.ok('什么都没输点「去」：一样说一句、不翻', ((await box()) || {}).err === '要输入 1 到 12 之间的页码' && (await S('S.idx')) === 6);
+T.ok('什么都没输点「前往」：一样说一句、不翻', ((await box()) || {}).err === '输入 1 到 12 之间的页码' && (await S('S.idx')) === 6);
 await type('3');
 for (const [k, code] of [['e', 'KeyE'], ['l', 'KeyL']]) { // 输入框里按字母键（e、l 平时是换橡皮、套索的快捷键）
   await T.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: k, code, text: k, windowsVirtualKeyCode: k.toUpperCase().charCodeAt(0) });
@@ -91,9 +91,12 @@ for (const [k, code] of [['e', 'KeyE'], ['l', 'KeyL']]) { // 输入框里按字�
 }
 await sleep(200);
 B = await box();
-T.ok('输入框里按字母键：字母去掉，只留下「3」；也不当快捷键（还是黑笔）', Boolean(B) && B.value === '3' && B.err === null && (await S('S.tool')) === 'pen', [B, await S('S.tool')]);
+T.ok('输入框里按字母键：保留「3el」让人能改；也不当快捷键（还是黑笔）', Boolean(B) && B.value === '3el' && B.err === null && (await S('S.tool')) === 'pen', [B, await S('S.tool')]);
 await key('Enter', 'Enter');
-T.ok('按回车：翻到第 3 页，小框收起', (await at(2)) && !(await box()));
+T.ok('字母夹在页码里：回车报错，留在第 7 页', (await box())?.err === '输入 1 到 12 之间的页码' && (await S('S.idx')) === 6);
+await type('3');
+await key('Enter', 'Enter');
+T.ok('改成数字再按回车：翻到第 3 页，小框收起', (await at(2)) && !(await box()));
 await sleep(500);
 T.ok('回车没有当成点「AI」（没有交上去）', !(await T.poll('S1')));
 
@@ -150,7 +153,7 @@ for (const [w, h, name] of [[1194, 834, '横着'], [834, 1194, '转回竖着']])
     Boolean(R) && R.value === '12' && R.t >= R.rowBottom && R.t >= p.bottom && R.l <= p.cx && R.r >= p.cx && inScreen(R), [R, p]);
 }
 await T.tap('#pjGo', 300);
-T.ok('输入 12 点「去」：翻到最后一页，顶栏页码「12/13」', (await at(11)) && (await T.text('#pageNo')) === '12/13');
+T.ok('输入 12 点「前往」：翻到最后一页，顶栏页码「12/13」', (await at(11)) && (await T.text('#pageNo')) === '12/13');
 await T.tap('#pageNo', 500);
 await T.tap('#pageNo', 400);
 T.ok('再点一下顶栏上的页码：收起', !(await box()));

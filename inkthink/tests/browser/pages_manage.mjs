@@ -38,7 +38,6 @@ const st = () => js(`(() => { const S = window.__ink.S, th = [...document.queryS
 const at = async (i, n) => { const ok = await T.waitFor(`window.__ink.S.page && window.__ink.S.idx === ${i} && window.__ink.S.nb.pages === ${n}`); await T.sleep(400); return ok; };
 const thumb = async (i, n) => { await drawer(true); await tap(`#thumbs .th:nth-child(${i + 1})`, 300); return at(i, n); }; // 点第 i + 1 页的缩略图
 const write = async (y, n = 1) => { await drawer(false); for (let k = 0; k < n; k++) await T.pen(T.line(150, y + k * 60, 300)); await T.saved(); return (await st()).ink; }; // 收起抽屉，在这一页写 n 笔，等存上
-const answer = (val) => js(`window.__asked = []; window.confirm = (m) => { window.__asked.push(m); return ${JSON.stringify(val)}; }; 1`); // 确认框换成自己的：记下问了什么
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const near = (a, b, eps = 0.2) => Math.hypot(a[0] - b[0], a[1] - b[1]) <= eps;
 const lay = (dir) => JSON.parse(readFileSync(join(NB, dir, 'layout.json'), 'utf8')); // 电脑上记的页面顺序
@@ -56,7 +55,7 @@ for (const id of ['#actTurnL', '#actTurnR', '#actAddPortrait', '#actAddLandscape
 T.ok('抽屉里「页面」那一行有五个图标：左转、右转、加竖版页、加横版页、删除', icons.every(Boolean), icons);
 await tap('#actDelPage', 300);
 const info1 = await T.apiJson('/api/notebook?nb=scratch');
-T.ok('只有一页时点删除：提示「最后一页不能删」，页还在', (await T.text('#toast')) === '最后一页不能删' && (await T.visible('#toast')) && (await st()).pages === 1 && info1.pages === 1 && info1.hidden === 0, [await T.text('#toast'), info1.pages, info1.hidden]);
+T.ok('只有一页时点删除：提示「无法删除最后一页」，页还在', (await T.text('#toast')) === '无法删除最后一页' && (await T.visible('#toast')) && (await st()).pages === 1 && info1.pages === 1 && info1.hidden === 0, [await T.text('#toast'), info1.pages, info1.hidden]);
 const A = await write(260);
 await drawer(true);
 await tap('#actAddPortrait', 200);
@@ -87,12 +86,9 @@ await thumb(1, 3);
 s = await st();
 T.ok('点第 2 页的缩略图：跳到第 2 页，上面是第二笔', s.idx === 1 && same(s.ink, B) && s.curThumb === 1 && s.chip === '2/3' && (await T.visible('#drawer')), s);
 
-// 4. 删除这一页（写过字的先问一句）；后面的页顶上来
-await answer(false);
+// 4. 有笔迹也直接删，提示条能还原；后面的页顶上来
 await tap('#actDelPage');
-T.ok('删写过字的页先问一句（说了可以还原）；点取消就不删', same((await js(`window.__asked`)).map((m) => /写过字/.test(m) && /还原/.test(m)), [true]) && (await st()).pages === 3, await js(`window.__asked`));
-await answer(true);
-await tap('#actDelPage', 200);
+T.ok('点了直接删，没有确认卡片，提示条上能还原', !(await T.visible('#qcard')) && (await T.text('#toast button')) === '还原');
 await at(1, 2);
 s = await st();
 const L4 = lay('scratch');
@@ -114,12 +110,11 @@ T.ok('点「恢复」：回到原来的位置（第 2 页），上面的笔迹�
 
 // 没写过字的页（第 3 页）：不问就删；名单里不标「写过字」；还原回来还在最后
 await thumb(2, 3);
-await answer(true);
 await tap('#actDelPage', 200);
 await at(1, 2);
 await tap('#actHidden');
 const rows5 = await js(`[...document.querySelectorAll('#hiddenList .hr span')].map((x) => x.textContent)`);
-T.ok('没写过字的页不问就删；已删的名单里不标「写过字」', (await js(`window.__asked.length`)) === 0 && (await st()).pages === 2 && same(rows5, ['空白页']), [await js(`window.__asked`), rows5]);
+T.ok('没写过字的页不问就删；已删的名单里不标「写过字」', !(await T.visible('#qcard')) && (await st()).pages === 2 && same(rows5, ['空白页']), rows5);
 await tap('#hiddenList .hr button', 200);
 await at(2, 3);
 s = await st();

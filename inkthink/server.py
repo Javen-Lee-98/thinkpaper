@@ -14,6 +14,7 @@ import atexit
 import base64
 import difflib
 import faulthandler
+import gzip
 import hashlib
 from html import escape as escape_html
 import json
@@ -31,10 +32,11 @@ import traceback
 import unicodedata
 import uuid
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import backup
 import folders
@@ -248,7 +250,7 @@ def convert_to_pdf(src, out, owners=(), legacy=False):
             text_to_pdf(src, out)
         return []
     if ext not in WORD_EXT | SLIDE_EXT:
-        raise ValueError(f"不支持的文件类型：{ext}（可以导入 {IMPORT_KINDS}）")
+        raise ValueError(f"不支持的文件类型：{ext}（仅支持 {IMPORT_KINDS}）")
     # 只转换副本：原文件可能正开在用户的 Word / PowerPoint 里，按原路径打开再关闭会连带关掉用户那份
     with tempfile.TemporaryDirectory() as tmp:
         copy = Path(tmp) / f"inkthink-import{ext}"
@@ -347,7 +349,7 @@ def _office_to_pdf(src, out, ext):
                 shutil.copyfile(made, out)
                 return [k - 1 for k in pptx_hidden(src)] if ext == ".pptx" else []
         errors.append("LibreOffice 没有转出 PDF")
-    raise ValueError("没能把它转成 PDF：" + "；".join(errors or ["本机没有 Office 或 LibreOffice"]))
+    raise ValueError("无法转为 PDF：" + "；".join(errors or ["本机没有 Office 或 LibreOffice"]))
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
     ".js": "application/javascript; charset=utf-8",
@@ -371,9 +373,13 @@ class PageGone(Exception):
 
 
 # 平板说的那一页已经删掉了（多半是在别的设备上删的）：交给 Claude、在它后面加页时都这样说
-PAGE_DELETED = "这一页已经从这本里删掉了（可能是在别的设备上删的），可以在抽屉的「显示已删的页」里还原"
+PAGE_DELETED = "这一页已删除，可在侧边栏的「显示已删的页」里还原"
 # 平板存的那一页是这本书更新以前的，新版里对不上了（那一页在新版里没了等，见 App.key_now）：没存进本子，另存了一份
-BOOK_PAGE_GONE = "这本在你写的时候更新成了新版，这一页在新版里没有了，刚写的没存进本子。你这边没存上的字另存在电脑上：data/conflicts/{}"
+BOOK_PAGE_GONE = "写作期间这本已更新且新版不含这一页，刚写的字已另存在电脑上：data/conflicts/{}"
+
+
+class OnceGone(ValueError):
+    """这次指定的对话已经断开。"""
 
 
 class TargetGone(ValueError):
@@ -381,13 +387,7 @@ class TargetGone(ValueError):
     pushed 为 False 而是推送页的，是这一页改发到的那个不在了。"""
 
     def __init__(self, label, pushed=None):
-        if pushed is True:
-            text = f"推这一页的「{label}」对话现在不在了。选一个对话再发。"
-        elif pushed is False:
-            text = f"这一页改发到的「{label}」对话现在不在了。选一个对话再发。"
-        else:
-            text = f"这本原来发往「{label}」，那个对话现在不在了。选一个对话再发。"
-        super().__init__(text)
+        super().__init__(f"原对话「{label}」已断开，请另选对话再发")
         self.label = label
 
 
@@ -437,7 +437,7 @@ class TargetUnset(ValueError):
     """这本还没选过发往哪个对话、又连着不止一个对话：先在平板上选（返回 410，带 pick；2026-11-17 用户定）。"""
 
     def __init__(self):
-        super().__init__("这本还没选发往哪个对话：在抽屉里点「这本发往」选一个再发")
+        super().__init__("还没选发往的对话：在侧边栏点「这本发往」选一个再发")
 
 
 class ClientGone(Exception):
@@ -461,7 +461,8 @@ class Bridge:
         self.preferred = None  # 平板上手动选（或 /ink here 指定）的目标对话；存在文件里，服务重启后还记得
         self.pref_file = None
         self.state_file = None
-        self.persist_lock = threading.Lock()
+        self.single_pages = {}  # 只登记平板单页投递的 {nb, key}
+        self.enqueued_at = {}   # 这笔进入当前队列的时刻，只在内存里
         self.events = []
         self.seq = 0
         self.tablet_seen = 0.0
@@ -470,20 +471,25 @@ class Bridge:
         self.asks = {}         # cid -> 一张问话卡片（要用户回答的问题，或纸上放不下的结果；见 App.post_card）
         self.where = None      # 平板当前打开的 {nb, page}
         self.leases = {}       # 投递编号 -> 交出去的时刻：已交给对话、等它确认收到
+        self.withdrawn = {}    # (原对话, 投递编号) -> 收回通知的到期时刻，只在内存里留十分钟
 
     def persist(self):
         """排队待取的投递、还没回答的确认卡片和问话卡片存到文件：服务重启（比如更新代码）后接着用。"""
         if not self.state_file:
             return
         # 几个请求可能同时来存：排队一个个写；Windows 上文件被别的程序短暂占用时重试几次，实在不行就算了（只是备份）
-        with self.persist_lock:
-            with self.cond:
-                state = {"queues": {k: v for k, v in self.queues.items() if v},
-                         "confirms": [{k: v for k, v in c.items() if k != "done"}
-                                      for c in self.confirms.values() if c["answers"] is None],
-                         # 问话卡片：等答案的事件、答了以后调用的回调不存（只在内存里）
-                         "asks": [{k: v for k, v in c.items() if k not in ("done", "on_answer")}
-                                  for c in self.asks.values() if c["answer"] is None]}
+        with self.cond:
+            queues = {sid: q for sid, q in self.queues.items() if q}
+            state = {
+                "queues": queues,
+                "single_pages": {sub: self.single_pages[sub] for q in queues.values()
+                                 for sub in q if sub in self.single_pages},
+                "confirms": [{k: v for k, v in c.items() if k != "done"}
+                             for c in self.confirms.values() if c["answers"] is None],
+                # 问话卡片：等答案的事件、答了以后调用的回调不存（只在内存里）
+                "asks": [{k: v for k, v in c.items() if k not in ("done", "on_answer")}
+                         for c in self.asks.values() if c["answer"] is None],
+            }
             tmp = self.state_file.with_suffix(".tmp")
             for attempt in range(5):
                 try:
@@ -502,6 +508,10 @@ class Bridge:
         except ValueError:
             return
         self.queues = {k: list(v) for k, v in state.get("queues", {}).items()}
+        now = time.time()
+        self.enqueued_at = {sub: now for q in self.queues.values() for sub in q}
+        self.single_pages = {sub: page for sub, page in state.get("single_pages", {}).items()
+                             if sub in self.enqueued_at}
         for c in state.get("confirms", []):
             # 重启前在等回答的那次工具调用已经断了：之后的回答作为新消息送进对话
             c.update(done=threading.Event(), late=True)
@@ -576,10 +586,11 @@ class Bridge:
             self.sessions.pop(sid, None)
             if not self.queues.get(sid):  # 还有没送到的留着：接着这个对话（--resume 编号不变）时照样送到，不转给别的对话
                 self.queues.pop(sid, None)
+            self.cond.notify_all()
         self.emit("sessions")
 
-    def alive(self):
-        now = time.time()
+    def alive(self, now=None):
+        now = time.time() if now is None else now
         with self.cond:
             return sorted((dict(s) for s in self.sessions.values() if now - s["seen"] < SESSION_ALIVE_S),
                           key=lambda s: -s["active"])
@@ -591,29 +602,99 @@ class Bridge:
             return self.preferred
         return ids[0] if ids else None
 
-    def enqueue(self, sid, sub_id):
+    def enqueue(self, sid, sub_id, page=None):
         with self.cond:
             self.queues.setdefault(sid, []).append(sub_id)
+            self.enqueued_at[sub_id] = time.time()
+            if page is not None:
+                self.single_pages[sub_id] = page
+            self.cond.notify_all()
         self.persist()
 
-    def pop(self, sid, lease=False):
-        """取一条给这个对话。lease：先不删，等 ack 确认收到；LEASE_S 秒没确认就再给一次（插件那边按编号去重）。
-        不带 lease：取走就删（插件取时都带 lease；测试脚本直接取时不带）。"""
+    def in_flight(self, sub, now=None):
         with self.cond:
-            q = self.queues.get(sid) or []
-            now, sub = time.time(), None
-            for x in q:
-                if now - self.leases.get(x, 0) >= LEASE_S:
-                    sub = x
-                    break
-            if sub and lease:
-                self.leases[sub] = now
-                return sub
-            if sub:
-                q.remove(sub)
-        if sub:
+            since = self.leases.get(sub)
+            return since is not None and (time.time() if now is None else now) - since < LEASE_S
+
+    def _remove(self, sid, sub):
+        self.queues[sid].remove(sub)
+        self.leases.pop(sub, None)
+        self.enqueued_at.pop(sub, None)
+        self.single_pages.pop(sub, None)
+
+    def recent_withdrawn(self, sids):
+        with self.cond:
+            now = time.monotonic()
+            result = {}
+            for (sid, sub), until in list(self.withdrawn.items()):
+                if until <= now:
+                    del self.withdrawn[sid, sub]
+                elif sid in sids:
+                    result.setdefault(sid, []).append(sub)
+            return result
+
+    def withdraw(self, sid, sub, *, force=False):
+        with self.cond:
+            if not force and self.in_flight(sub):
+                return False
+            if not self.ack(sid, sub):
+                return False
+            self.withdrawn[sid, sub] = time.monotonic() + 600
+            return True
+
+    def move(self, sid, sub, target):
+        with self.cond:
+            if sub not in self.queues.get(sid, ()) or self.in_flight(sub):
+                return False
+            self.queues[sid].remove(sub)
+            self.queues.setdefault(target, []).append(sub)
+            self.withdrawn.pop((target, sub), None)  # 改发回原对话时，它可以再接这一页
+            self.withdrawn[sid, sub] = time.monotonic() + 600
+            self.leases.pop(sub, None)
+            self.enqueued_at[sub] = time.time()
+            self.cond.notify_all()
             self.persist()
+            return True
+
+    def pop(self, sid, lease=False):
+        """直接取队列，包括还没重新登记的对话。"""
+        return self.wait_pop(sid, lease=lease, wait=0)
+
+    def wait_pop(self, sid, lease=False, wait=0.0):
+        _, sub, _ = self.poll_queues([sid], lease, wait, registered_only=wait > 0)
         return sub
+
+    def poll_queues(self, sids, lease=False, wait=0.0, *, registered_only=True):
+        """等到有页可取、对话需要重新登记，或时间到了。几个对话都有页时先取排得早的。"""
+        deadline = time.monotonic() + min(10.0, max(0.0, wait))
+        with self.cond:
+            while True:
+                now = time.time()
+                unknown = []
+                ready = []
+                for sid in sids:
+                    if registered_only:
+                        if sid not in self.sessions:
+                            unknown.append(sid)
+                            continue
+                        self.sessions[sid]["seen"] = now
+                    for sub in self.queues.get(sid, ()):
+                        if not self.in_flight(sub, now):
+                            ready.append((self.enqueued_at.get(sub, 0), sid, sub))
+                            break
+                if ready:
+                    _, sid, sub = min(ready)
+                    if lease:
+                        self.leases[sub] = now
+                        return sid, sub, unknown
+                    self._remove(sid, sub)
+                    break
+                remaining = deadline - time.monotonic()
+                if unknown or not sids or remaining <= 0:
+                    return None, None, unknown
+                self.cond.wait(min(remaining, 1.0))  # 租约也可能在等待期间到期
+        self.persist()
+        return sid, sub, unknown
 
     def ack(self, sid, sub):
         """对话确认收到了这条投递：从队列里删掉。"""
@@ -621,8 +702,7 @@ class Bridge:
             q = self.queues.get(sid) or []
             hit = sub in q
             if hit:
-                q.remove(sub)
-            self.leases.pop(sub, None)
+                self._remove(sid, sub)
         if hit:
             self.persist()
         return hit
@@ -644,7 +724,7 @@ class App:
         self.code = self._access_code()
         self.pdf_lock = pages.FITZ_LOCK  # PyMuPDF 只能一个线程一个线程地用
         pages.FIG_DIR = self.data / "figures"  # Claude 放上来的图（figure）
-        self.file_lock = threading.Lock()
+        self.file_lock = threading.RLock()  # 全文页要把建本、排队、登记页放在同一次加锁里
         # 每次投递（整本的按页）Claude 已经交了哪几组的读法、回应到了哪几组：{(投递编号, 页的键): {"read": set, "hit": set}}，
         # 只在内存里（服务重启后最多多提醒一次）；见 reads_owed
         self.reads_seen = {}
@@ -652,6 +732,7 @@ class App:
         self.folder_lock = threading.Lock()  # 抽屉里的文件夹（notebooks/folders.json）：读改写不让别的请求插进来
         self.settings_lock = threading.Lock()  # 本子设置（settings.json）：读改写不让别的请求插进来（见 set_setting）
         self.push_lock = threading.Lock()  # 推页面：找这个文件夹的推送本子、没有就新开一本、加页，一次只办一件（不各开一本）
+        self.send_lock = threading.RLock()  # 单页选收件人到实际入队之间，不让另一次交页或换发往插进来
         self._rounds = {}  # 投递编号 -> 已经记过的进展
         self.page_lock = threading.Lock()
         self.dev_seen = {}  # 设备 id -> (最近一次请求的时刻, IP)，只在内存里  # 存页面：比版本号和写文件之间不让别的请求插进来
@@ -974,7 +1055,7 @@ class App:
 
     def bind_page_target(self, nb, key, sid):
         """推送本子里，眼前这一页（页的键）所在的那一组改发到 sid 这个（连着的）对话。哪一组（2026-11-17 用户定）：
-        这一页现在发往的对话还在——同一个对话推的那些页（用户在抽屉里点「这本发往」主动换，或电脑上 /ink here）；
+        这一页现在发往的对话还在——同一个对话推的那些页（用户在侧边栏里点「这本发往」主动换，或电脑上 /ink here）；
         不在了——这一本里所有原本也该发给那个不在了的对话的页（点「AI」时先问的那种）。
         每页另记一个「改发到」（to），「谁推的」（by）不改；改发到的就是推它的那个时去掉 to。
         返回那个对话；它不在了、这一页不是记了谁推的推送页：None。"""
@@ -1074,7 +1155,7 @@ class App:
 
     def set_source(self, name, src, **extra):
         """记下（或更新）这本的原文件；原文件没换时保留 Zotero 信息和存回时间，extra 另外记上。
-        t 是记下的时刻（Claude 原地更新时据此看「上次导入之后有没有先留底」，见 import_remind）。"""
+        t 是记下的时刻（Claude 原地更新时据此看「上次导入之后有没有先备份」，见 import_remind）。"""
         s = self.sources()
         st = Path(src).stat()
         old, path = s.get(name) or {}, str(Path(src).resolve())
@@ -1291,11 +1372,11 @@ class App:
         return p if p and p.suffix.lower() == ".pdf" and p.is_file() else None
 
     def save_pdf(self, nb):
-        """抽屉里「存回 PDF」：把这本书上的手写和 Claude 的批注写进原 PDF（再存时替换上次写的）。写之前先留底
-        （和改文件同一个留底文件夹，2026-11-14 起；以前 data/backups 里的旧备份留着不动），留底没做成就不写；
+        """侧边栏里「存回 PDF」：把这本书上的手写和 Claude 的批注写进原 PDF（再存时替换上次写的）。写之前先备份
+        （和改文件同一个备份文件夹，2026-11-14 起；以前 data/backups 里的旧备份留着不动），备份没做成就不写；
         存完能在平板上撤回（undo 为真）。
 
-        只写书页上的：插入的空白页上的组数记在 blank 里。返回 pdfsave.save 的统计，加上 file、name、blank、undo。
+        只写文档页上的：插入的空白页上的组数记在 blank 里。返回 pdfsave.save 的统计，加上 file、name、blank、undo。
         """
         if not nb.startswith("book:"):
             raise ValueError("只有导入的 PDF 能存回")
@@ -1376,7 +1457,7 @@ class App:
         title = "".join(c for c in str(title or "") if c.isprintable() and c not in '<>:"/\\|?*').strip()
         title = " ".join(title.split())[:80]
         if not title:
-            raise ValueError("名字是空的")
+            raise ValueError("请输入名称")
         if nb.startswith("pad:"):
             with self.file_lock:
                 items = self.pads()
@@ -1393,7 +1474,7 @@ class App:
                 self.set_setting(nb, "title", title[:40])
             return nb
         if not nb.startswith("book:"):
-            raise ValueError("草稿本不能改名")
+            raise ValueError("草稿本无法改名")
         name = nb[5:]
         self.book_path(name)
         new = f"{title}.pdf"
@@ -1439,7 +1520,7 @@ class App:
             self.folders_touch(lambda fs: folders.forget(fs, nb), seq)
             return title
         if not nb.startswith("book:"):
-            raise ValueError("草稿本不能删")
+            raise ValueError("无法删除草稿本")
         name = nb[5:]
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         with self.file_lock:
@@ -1465,25 +1546,25 @@ class App:
         changed = sorted(int(j) + 1 for j, p in ch["pages"].items() if p["status"] == "changed")
         added = sorted(int(j) + 1 for j, p in ch["pages"].items() if p["status"] == "new")
 
-        def describe(chg, add):
+        def describe(chg, add, removed_label):
             parts = []
             if chg:
                 parts.append(f"第 {'、'.join(map(str, chg))} 页有改动")
             if add:
                 parts.append(f"新增第 {'、'.join(map(str, add))} 页")
             if ch["removed"]:
-                parts.append(f"删掉了旧版第 {'、'.join(str(i + 1) for i in ch['removed'])} 页"
+                parts.append(f"{removed_label}旧版第 {'、'.join(str(i + 1) for i in ch['removed'])} 页"
                              + ("（上面的手写另存了）" if ch.get("removed_with_ink") else ""))
             return "；".join(parts) or "内容没有变化"
 
-        file_text, text, page = describe(changed, added), None, 0
+        file_text, text, page = describe(changed, added, "删掉了"), None, 0
         if changed or added:
             lay = self.layout_of(nb)
             here = lambda ns: sorted(k + 1 for k in (lay.index_of(f"p{n - 1:04d}") for n in ns) if k is not None)  # noqa: E731
             chg, add = here(changed), here(added)
             if chg or add:
-                text, page = describe(chg, add), (chg + add)[0] - 1
-        text = text or file_text
+                text, page = describe(chg, add, "删除了"), (chg + add)[0] - 1
+        text = text or describe(changed, added, "删除了")
         renamed = bool(ch.get("from") and ch.get("to") and ch["from"] != ch["to"])
         headline = f"从《{ch['from']}》换成了《{ch['to']}》：{file_text}" if renamed else file_text
         old_id = f"book:{ch['from']}.pdf" if ch.get("from") else nb
@@ -1516,7 +1597,7 @@ class App:
         if not src.is_file():
             raise ValueError(f"找不到文件：{src}")
         if src.suffix.lower() not in IMPORT_EXT:
-            raise ValueError(f"不支持的文件类型：{src.suffix}（可以导入 {IMPORT_KINDS}）")
+            raise ValueError(f"不支持的文件类型：{src.suffix}（仅支持 {IMPORT_KINDS}）")
         same = self.book_of_source(src) if register and not as_new else None
         if same:
             self.update_document("book:" + same, src)
@@ -1543,10 +1624,91 @@ class App:
         self.folders_touch(lambda fs: folders.forget(fs, "book:" + dest.name))
         return "book:" + dest.name
 
+    def answer_full(self, nb, key, aid, client, gen=None, rev=None):
+        """从原页取全文。先排好回写，再公布新页，最后记回原卡片。重复请求沿原出处找同一页。"""
+        with self.push_lock, self.file_lock, self.page_lock:
+            if gen is not None and nb.startswith("book:"):
+                nb = self.current_nb(nb)
+                key = self.key_now(nb, key, gen)
+            if not key or not aid:
+                raise ValueError("缺少原页或回答")
+            if self.is_local(nb):
+                raise ValueError("这本只在本地，不能把回答放到推送本子")
+            i = self.page_now(nb, 0, key)
+            f = self._key_file(nb, key)
+            page = json.loads(read_whole(f)) if f.exists() else {}
+            a = next((a for a in page.get("ai", []) if is_badge(a) and a.get("id") == aid and not a.get("full")), None)
+            if not a or not str(a.get("text") or "").strip():
+                raise KeyError("原页上找不到这条回答")
+            if rev is not None and rev != page.get("rev", 0) and client != page.get("by"):
+                # 另一台刚把同一条放好：这次只读回去向，不改它的页面版本。
+                moved = a.get("moved")
+                if isinstance(moved, dict) and isinstance(moved.get("nb"), str) and moved.get("key"):
+                    try:
+                        if self.index_of_key(moved["nb"], moved["key"]) is not None:
+                            return moved
+                    except KeyError:
+                        pass
+                raise Conflict("原页在别的设备上改过了，请重新打开后再试")
+            author = a.get("author") or self.author_of(self._sub_reader(a.get("req"), {}))
+            if not isinstance(author, dict) or not author.get("sid"):
+                raise ValueError("找不到写这条回答的对话")
+            by = dict(self.author_of(author["sid"]) or {}, **author)
+            if "cwd" not in by and by["sid"] not in self.bridge.sessions:
+                raise ValueError("找不到写这条回答的对话所在的文件夹")
+            board = self.push_book_of(by.get("cwd"))
+            if board and self.is_local(board):
+                raise ValueError("这个推送本子只在本地，不能放入回答")
+            fresh = board is None
+            if fresh:
+                board = self.new_push_book(by)
+            try:
+                idx = self.board_index(board)
+                lay = self.layout_of(board)
+                origin = {"nb": nb, "key": key, "id": aid, "q": a.get("q", ""), "n": a.get("n"),
+                          "title": self.nb_title(nb), "page": i + 1}
+                if nb.startswith("book:"):
+                    origin["gen"] = self.book_gen(nb)
+                dest = None
+                for e in lay.pages:
+                    p = idx["pages"][e["board"]] if "board" in e else {}
+                    old = p.get("fullOrigin") or {}
+                    if old.get("id") == aid and (a.get("moved") == {"nb": board, "key": e["key"]} or
+                                                 all(old.get(k) == origin[k] for k in ("nb", "key"))):
+                        dest = e["key"]
+                        break
+                if dest is None:
+                    dest = f'p{len(idx["pages"]):04d}'
+                    item = {"type": "write", "id": uuid.uuid4().hex, "full": True, "origin": origin, "text": a["text"]}
+                    entry = {"items": [item], "author": author, "t": int(time.time() * 1000), "fullId": item["id"], "fullKey": dest}
+                    pending = self._key_file(board, dest, ".pending.json")
+                    write_whole(pending, json.dumps([entry], ensure_ascii=False))
+                    idx["pages"].append({"title": a.get("q") or "回答全文", "by": by, "h": SCRATCH_H,
+                                         "t": datetime.now().isoformat(timespec="seconds"), "fullOrigin": origin})
+                    try:
+                        write_whole(self._board_dir(board) / "index.json", json.dumps(idx, ensure_ascii=False, indent=1))
+                    except Exception:
+                        pending.unlink(missing_ok=True)
+                        raise
+                    self.bridge.emit("fullPage", nb=board)
+            except Exception:
+                if fresh:
+                    self.drop_push_book(board)
+                raise
+            moved = {"nb": board, "key": dest}
+            if a.get("moved") != moved or "spread" in a:
+                a["moved"] = moved
+                a.pop("spread", None)
+                page.update(rev=int(page.get("rev") or 0) + 1, by=client)
+                write_whole(f, json.dumps(page, ensure_ascii=False, separators=(",", ":")))
+            return moved
+
     def board_image(self, i, nb="board"):
         idx = self.board_index(nb)["pages"]
         if not 0 <= i < len(idx):
             raise KeyError("没有这一页")
+        if idx[i].get("fullOrigin"):
+            raise KeyError("回答全文页没有底图")
         return (self._board_dir(nb) / idx[i]["file"]).read_bytes()
 
     def board_ids(self):
@@ -1637,10 +1799,10 @@ class App:
         删掉的页不带（书里删掉的原文件页照旧删着，不然会自己回来）。先在一个临时文件夹里做好再换上，出错不留半截的本子。
         排在原来那本后面、在同一个文件夹里（草稿本的副本排在最上面，草稿本下面）。"""
         if mode not in COPY_MODES:
-            raise ValueError("复制时带什么要是 all（全部照样）、noai（不带 AI 的蓝字）或 ink（只留黑笔）")
+            raise ValueError("复制选项无效，请重新选择")
         kind = self.kind_of(nb)
         if kind == "board":
-            raise ValueError("推送的本子还不能复制（它的页是对话推来的图，每页记着发回哪个对话）")
+            raise ValueError("推送的本子还不能复制")
         if kind not in ("scratch", "pad", "book"):
             raise KeyError(f"没有这个本子：{nb}")
         if nb not in self.nb_ids():
@@ -1713,22 +1875,22 @@ class App:
 
     def copy_page(self, nb, i, key=None, mode="all"):
         """把第 i 页复制一份，接在它后面，返回新页的页码。只复制空白纸（空白本子的页、书和推送本子里插进去的空白纸）：
-        书页、推送的页的底图是原文件的一页、推来的一张图，按页的键对应着，复制不干净。带什么见 copy_page_data；
+        文档页、推送的页的底图是原文件的一页、推来的一张图，按页的键对应着，复制不干净。带什么见 copy_page_data；
         新页有自己的键（插进去的空白纸那种），纸的方向、挪页时记下的高度照原来那一页。key：平板以为第 i 页是哪一页，按它找。
         先写好新页的文件再改页序，页序没改成就把文件拿掉。"""
         if mode not in COPY_MODES:
-            raise ValueError("复制时带什么要是 all（全部照样）、noai（不带 AI 的蓝字）或 ink（只留黑笔）")
+            raise ValueError("复制选项无效，请重新选择")
         with self.file_lock, self.page_lock:
             lay = self.layout_of(nb)
             if key:
                 if not layout.KEY_RE.match(str(key)):
-                    raise ValueError("页的键不对")
+                    raise ValueError("页面信息已过期，请刷新重试")
                 i = lay.index_of(key)
                 if i is None:
                     raise ValueError(PAGE_DELETED)
             e = lay.entry(int(i))
             if "pdf" in e or "board" in e:
-                raise ValueError("只有空白纸能复制：书页、推送的页还不能复制（可以复制整本）")
+                raise ValueError("仅空白页可单独复制；文档页和推送页请复制整本")
             src = self._key_file(nb, e["key"])
             page = json.loads(src.read_text("utf-8")) if src.exists() else {"v": 1, "strokes": [], "ai": [], "reads": []}
             ne = layout.new_blank(e.get("orient"))
@@ -1777,7 +1939,7 @@ class App:
     # -- 抽屉里的文件夹（folders.py）：只是归类，不动本子的数据
 
     def nb_seq(self):
-        """现在列表里有的本子的 id，按 notebooks() 的先后（不读各本的设置）：抽屉里「原来的顺序」（folders.py）。"""
+        """现在列表里有的本子的 id，按 notebooks() 的先后（不读各本的设置）：侧边栏里「原来的顺序」（folders.py）。"""
         seq = ["scratch"] + ["pad:" + p["id"] for p in self.pads()] + self.board_ids()
         if fitz is not None:
             seq += ["book:" + n for n in self.book_names()]
@@ -1788,13 +1950,13 @@ class App:
         return set(self.nb_seq())
 
     def folder_list(self, fs=None, seq=None):
-        """给平板的文件夹：items 里只留现在还在的本子（删掉的、对不上的照旧留在文件里，不报错），按抽屉里从上到下的先后
+        """给平板的文件夹：items 里只留现在还在的本子（删掉的、对不上的照旧留在文件里，不报错），按侧边栏里从上到下的先后
         （在文件夹里排过的按排的，没排过的按 notebooks() 的先后，2026-11-18）。"""
         seq = self.nb_seq() if seq is None else seq
         return [dict(f, items=folders.folder_items(f, seq)) for f in (folders.load(self.data) if fs is None else fs)]
 
     def folder_view(self):
-        """给平板的抽屉结构：folders（同 folder_list）和 top——最外层从上到下的顺序（文件夹的 id 和不在文件夹里的本子的 id
+        """给平板的侧边栏结构：folders（同 folder_list）和 top——最外层从上到下的顺序（文件夹的 id 和不在文件夹里的本子的 id
         混排，草稿本不在里面），由服务排好，各台设备看到的一样（2026-11-18）。"""
         seq, fs = self.nb_seq(), folders.load(self.data)
         return {"folders": self.folder_list(fs, seq), "top": folders.top_order(fs, seq)}
@@ -1844,7 +2006,7 @@ class App:
         「拦住，也不列名字」）。不给就写《书名》：平板上用户自己点「AI」时，和 Claude 写全了名字的整本检测（名字是它自己写的）。"""
         if nb and self.is_local(nb):
             who = which or f"《{self.nb_title(nb)}》"
-            raise ValueError(f"{who}设为「只在本地」，不发给 Claude。要发的话，在平板抽屉里点「这本发往」选一个对话。")
+            raise ValueError(f"{who}当前只在本地；要发给 AI，请在侧边栏点「这本发往」选择对话")
 
     def ensure_writable(self, nb, which, doing, again, tail=""):
         """设为「只在本地」的本子，Claude 一侧（/bridge/*）也不往里放东西、不换掉它：写回批注（用户 2026-11-12 定）；
@@ -1854,12 +2016,12 @@ class App:
         用户自己在平板上的导入、更新、替换（/api/*）不经过这里，照常。"""
         if nb and self.is_local(nb):
             raise ValueError(f"{which}只在本地：用户设了不发给 Claude，Claude 也不{doing}。"
-                             f"要{again}的话，请用户在平板抽屉里点「这本发往」选一个对话（就取消了只在本地）。{tail}")
+                             f"要{again}的话，请用户在平板侧边栏里点「这本发往」选一个对话（就取消了只在本地）。{tail}")
 
     def set_setting(self, nb, key, value):
         f = self._nb_dir(nb) / "settings.json"
         # 读、改、写一气做完：两个请求同时改同一本的两项设置（一个设「只在本地」、一个改别的）时，后写的不会拿着旧的一份
-        # 把前一个刚写的盖掉（2026-11-18，审查后加）。这把锁只在这里用，里面不拿别的锁
+        # 把前一个刚写的盖掉（2026-11-18，审查后加）。这把锁里面不拿别的锁；别处只有 echo_full_reply 在拿着 file_lock 时用它（先 file_lock 后这把，没有反过来的）
         with self.settings_lock:
             s = json.loads(read_whole(f)) if f.exists() else {}
             s[key] = value
@@ -1867,7 +2029,7 @@ class App:
 
     # -- 发往哪个对话：每本记住自己的对话，不随「最近打字」漂移
 
-    ROUND_STAGES = ("sent", "queued", "delivered", "reading", "working", "replied", "done")
+    ROUND_STAGES = ("sent", "queued", "unreachable", "dropped", "moved", "delivered", "reading", "working", "replied", "done")
 
     def progress(self, sub_id, stage, sid=""):
         """这一轮到哪一步了：平板显示，时刻写进 data/metrics/rounds.jsonl（每次投递每一步只记第一次）。
@@ -1880,17 +2042,33 @@ class App:
             seen = self._rounds.setdefault(sub_id, set())
             if stage in seen:
                 return False
-            seen.add(stage)
-            if len(self._rounds) > 500:  # 只留最近的
-                for k in list(self._rounds)[:100]:
-                    del self._rounds[k]
             t = int(time.time() * 1000)
             f = self.data / "metrics" / "rounds.jsonl"
             f.parent.mkdir(parents=True, exist_ok=True)
             with f.open("a", encoding="utf-8") as fp:
                 fp.write(json.dumps({"id": sub_id, "stage": stage, "t": t, "sid": sid}, ensure_ascii=False) + "\n")
-        self.bridge.emit("progress", id=sub_id, stage=stage, t=t)
+            seen.add(stage)
+            with self.bridge.cond:
+                if len(self._rounds) > 500:
+                    # 排着的页还会被巡查，保留它们的记录，免得重复提示。
+                    finished = [k for k in self._rounds if k != sub_id and k not in self.bridge.enqueued_at]
+                    for k in finished[:100]:
+                        del self._rounds[k]
+                self.bridge.emit("progress", id=sub_id, stage=stage, t=t)
         return True
+
+    def sweep_unreachable(self, now=None):
+        now = time.time() if now is None else now
+        b = self.bridge
+        b.recent_withdrawn(())  # 没有桥来取页时也清掉过期的记录
+        with self.file_lock, b.cond:
+            online = {s["sid"] for s in b.alive(now)}
+            for sid, queue in b.queues.items():
+                if sid not in online:
+                    for sub in queue:
+                        # 没记进队列时刻的（不该有）按刚进来算：宁可晚说，不让这个巡查的线程出错停掉
+                        if now - b.enqueued_at.get(sub, now) >= SESSION_ALIVE_S and not b.in_flight(sub, now):
+                            self.progress(sub, "unreachable", sid)
 
     def store_figure(self, path):
         """Claude 在电脑上生成的图（PNG、JPG、SVG）存进 data/figures，统一画成白底 PNG（最宽 1600 像素）。
@@ -1934,13 +2112,50 @@ class App:
     def bind_target(self, nb, sid, only_new=False):
         """把这本记成发往这个（连着的）对话；only_new：这本已经绑了别的就不动。返回那个对话，不在了返回 None。"""
         s = next((x for x in self.bridge.alive() if x["sid"] == sid), None)
-        if not nb or not s or (only_new and self.nb_target(nb)):
+        if not nb or not s:
             return s
-        t = {"sid": sid, "label": s["label"], "cwd": s["cwd"]}
-        if self.nb_target(nb) != t:
+        with self.send_lock:
+            old = self.nb_target(nb)
+            t = {"sid": sid, "label": s["label"], "cwd": s["cwd"]}
+            if old == t or (only_new and old):
+                return s
             self.set_setting(nb, "target", t)
-            self.bridge.emit("target", nb=nb, target=t)
+            b = self.bridge
+            with self.file_lock, b.cond:
+                moved = []
+                if old and old["sid"] != sid:
+                    for source, sub, meta in self.waiting_pages(nb, sid=old["sid"]):
+                        if b.in_flight(sub):
+                            continue
+                        try:
+                            self.retarget_submission(sub, meta, sid)
+                        except Exception as e:  # 单页重写不成，留给原对话，接着办其余的页
+                            print(f"[改发] {sub} 留在原对话：{e}")
+                            continue
+                        b.move(source, sub, sid)
+                        self._rounds.setdefault(sub, set()).difference_update(("queued", "unreachable", "moved"))
+                        self.progress(sub, "moved", sid)
+                        moved.append(sub)
+                b.emit("target", nb=nb, target=t, **({"moved": moved} if moved else {}))
         return s
+
+    def waiting_pages(self, nb, key=None, sid=None):
+        """调用者持有 bridge.cond，从队列副本逐笔检查；缺记录、无法读回的投递留在原处。"""
+        b = self.bridge
+        for source, queue in list(b.queues.items()):
+            if sid is not None and source != sid:
+                continue
+            for sub in list(queue):
+                page = b.single_pages.get(sub)
+                if not page or page["nb"] != nb or (key is not None and page["key"] != key):
+                    continue
+                try:
+                    meta = self.load_submission(sub)
+                except (KeyError, OSError, ValueError) as e:
+                    print(f"[投递] {sub} 无法读取，留在原对话：{e}")
+                    continue
+                if not (meta.get("cards") or meta.get("verdicts") or meta.get("snapshot")):
+                    yield source, sub, meta
 
     def target_unset(self, nb, key=None):
         """这本还没选过发往哪个对话、又连着不止一个对话：第一次点「AI」时要用户在平板上选（2026-11-17 用户定）。
@@ -1956,16 +2171,20 @@ class App:
             return t["sid"] if any(s["sid"] == t["sid"] for s in self.bridge.alive()) else None
         return None if self.target_unset(nb) else self.bridge.default_target()
 
-    def send_target(self, nb, want="", key=None):
-        """发送用哪个对话，并记成这本的对话（投递时就定下，之后不再转给别的对话）。
+    def send_target(self, nb, want="", key=None, once=""):
+        """发送用哪个对话，并记成这本的对话；只有用户改发往时才带走还没人接的单页。
         want：平板上刚选的。原对话不在了先问：抛 TargetGone。这本没选过对话、连着不止一个、平板又没带选的：
         不替用户定，抛 TargetUnset（同一个文件夹下可能开着几个对话，最近活跃的那个不一定是该收的那个）。
         key：眼前这一页的键（这一页或几页一起交，都按眼前这一页算）。推送本子里记了是谁推的页：发回推它的对话（改发过的发到改发到的），
         不记成整本的对话；那个对话不在了先问（TargetGone 说的是推这一页的那个）；带了 want 而这一页原本不发给它的，
-        按 bind_page_target 把那一组改发到它。"""
+        按 bind_page_target 把那一组改发到它。once 只选这次的收件对话，跳过两处绑定。"""
         alive = {s["sid"]: s for s in self.bridge.alive()}
+        if once:
+            if once not in alive:
+                raise OnceGone("临时选的对话已断开，已取消本次指定")
+            return alive[once]
         if not alive:
-            raise ValueError("没有连上的 Claude Code 对话。在电脑上打开一个装了 inkpad 插件的对话再试。")
+            raise ValueError("还没有连上的对话：在电脑上的 Claude Code 对话里输入 /ink")
         pt = self.push_target(nb, key)
         if pt:
             if want and want != pt["sid"]:
@@ -2023,7 +2242,7 @@ class App:
         if not key:
             return int(i)
         if not layout.KEY_RE.match(str(key)):
-            raise ValueError("页的键不对")
+            raise ValueError("页面信息已过期，请刷新重试")
         j = self.index_of_key(nb, key)
         if j is None:
             raise ValueError(PAGE_DELETED)
@@ -2068,14 +2287,14 @@ class App:
     def notebook_info(self, nb):
         kind = self.kind_of(nb)
         if kind == "board" and not self.board_index(nb)["pages"]:
-            raise KeyError("Claude 还没有推送过页面")
+            raise KeyError("AI 还没有推送过页面")
         lay = self.layout_of(nb)
         board = self.board_index(nb)["pages"] if kind == "board" else []
         pdf_h = []
         if kind == "book":
             with self.pdf_lock:
                 pdf_h = [round(PAGE_W * p.rect.height / p.rect.width, 1) for p in self._doc(nb[5:])]
-        sizes, page_info = [], []
+        sizes, page_info, source_layouts = [], [], {}
         paper = self.setting(nb, "paper", "portrait")
         hidden = set((self.doc_info(nb) or {}).get("hidden") or []) if kind == "book" else set()
         d = self._nb_dir(nb)
@@ -2089,6 +2308,22 @@ class App:
             sizes.append({"w": PAGE_W, "h": h})
             page_info.append({"key": e["key"], "pdf": e.get("pdf"), "board": e.get("board"),
                               "blank": "pdf" not in e and "board" not in e, "hiddenSlide": e.get("pdf") in hidden})
+            if "board" in e and board[e["board"]].get("fullOrigin"):
+                origin = dict(board[e["board"]]["fullOrigin"])
+                # 按原页的键找现在的页码。一本里可能有很多条来自同一本的回答，页序只读一次。
+                src = self.current_nb(origin["nb"])
+                if src not in source_layouts:
+                    try:
+                        source_layouts[src] = (self.nb_title(src), self.layout_of(src))
+                    except KeyError:
+                        source_layouts[src] = None
+                if source_layouts[src]:
+                    title, order = source_layouts[src]
+                    key = self.key_now(src, origin["key"], origin["gen"]) if "gen" in origin else origin["key"]
+                    pos = order.index_of(key)
+                    if pos is not None:
+                        origin.update(title=title, page=pos + 1)
+                page_info[-1].update(blank=True, fullOrigin=origin)
             by = self._pusher(board[e["board"]]) if "board" in e else None
             if by:  # 推送的页记着是谁推的（2026-11-17 起）：平板据此算这一页发往谁（改发过的看 to），抽屉里那一行翻页跟着变
                 page_info[-1]["push"] = {k: by.get(k) for k in ("sid", "label", "cwd", "ai")}
@@ -2174,14 +2409,14 @@ class App:
         return i
 
     def move_page(self, nb, i, j, key=None):
-        """把第 i 页挪到第 j 页（j 按挪完以后的位置算；抽屉里拖缩略图，2026-11-16 用户定）。只改页序（layout.json），
+        """把第 i 页挪到第 j 页（j 按挪完以后的位置算；侧边栏里拖缩略图，2026-11-16 用户定）。只改页序（layout.json），
         页的键不变，各页的笔迹文件不动、不改名。key：平板以为第 i 页是哪一页（页的键）；对不上说明页序在别处改过了，不挪。
-        书里的横版空白纸和前面最近一页书页一样大（blank_height）：挪完前面换了一页、算出来的高度变了的，把原来的高度记进它的页序，
+        书里的横版空白纸和前面最近一页文档页一样大（blank_height）：挪完前面换了一页、算出来的高度变了的，把原来的高度记进它的页序，
         纸不因挪页变大变小（转过的页、写到纸边的字都还对得上）。返回挪完后它是第几页。"""
         with self.file_lock:
             lay = self.layout_of(nb)
             if key and lay.entry(int(i))["key"] != key:
-                raise ValueError("页的先后在别处改过了：重新打开这本再挪")
+                raise ValueError("页面顺序已在别处改动，重新打开后再移动")
             before = self._blank_heights(nb, lay)
             j = lay.move(int(i), int(j))
             after = self._blank_heights(nb, lay)
@@ -2255,7 +2490,7 @@ class App:
           哪里都没有（不认识的键、书更新后没了的页）：一个字都不写，这份另存到 data/conflicts/，抛 PageGone。
         不带 key 的（还开着的旧页面）照旧按页码 i 存。版本冲突的处理两种一样。
 
-        gen（2026-11-17 用户定，书页才带）：平板取这一页时这本书更新过几次。书在那之后原地更新过（平板还没换成新版就存了），
+        gen（2026-11-17 用户定，文档页才带）：平板取这一页时这本书更新过几次。书在那之后原地更新过（平板还没换成新版就存了），
         先按新旧页对照把键换成新版里的键（key_now），再照上面的规矩存：更新时这一页以前的笔迹已经挪到了新键上，平板这份是在它上面
         接着写的，就存到那里；别的设备在更新以后改过它，照旧算冲突另存。换不过来的（那一页在新版里没了……）一个字都不写，
         另存到 data/conflicts/，抛 PageGone。书换新版时跟着改了名的，存到改名以后的那本（current_nb）。
@@ -2267,7 +2502,7 @@ class App:
             at, deleted, gen_now = int(i), False, None
             if key:
                 if not layout.KEY_RE.match(str(key)):
-                    raise ValueError("页的键不对")
+                    raise ValueError("页面信息已过期，请刷新重试")
                 if gen is not None:  # 不带 gen 的（这以前的页面）照旧：不跟改名，不换键
                     nb = self.current_nb(nb)
                 gen_now = self.book_gen(nb)
@@ -2286,7 +2521,7 @@ class App:
                     if not deleted:
                         keep = self._keep_aside(f, body)
                         print(f"[存页] 《{self.nb_title(nb)}》里已经没有平板要存的那一页（{key}）；这份另存为 {keep.name}")
-                        raise PageGone(f"这一页已经不在这本里了，刚写的没存进本子。你这边没存上的字另存在电脑上：data/conflicts/{keep.name}")
+                        raise PageGone(f"这一页已不存在，刚写的字已另存在电脑上：data/conflicts/{keep.name}")
             else:
                 f = self._page_file(nb, i)
             cur = {}
@@ -2302,6 +2537,20 @@ class App:
                 where = self.page_label(nb, at) if at is not None else f"《{self.nb_title(nb)}》里删掉的一页"
                 print(f"[冲突] {where} 在别的设备上改过了；这份另存为 {keep.name}")
                 raise Conflict(f"这一页在别的设备上改过了。你这边没存上的改动另存在电脑上：data/conflicts/{keep.name}")
+            if isinstance(base, int) and base < cur_rev and cur_by == client:
+                # 同一台设备在建全文页前发出的存盘，可能比建页请求晚到。保留服务刚记下的去向。
+                links = {a["id"]: a["moved"] for a in cur.get("ai") or [] if is_badge(a) and a.get("id")
+                         and isinstance(a.get("moved"), dict) and isinstance(a["moved"].get("nb"), str) and a["moved"].get("key")}
+                for a in page.get("ai") or []:
+                    if is_badge(a) and a.get("id") in links and not a.get("moved"):
+                        dest = links[a["id"]]
+                        try:
+                            exists = self.index_of_key(dest["nb"], dest["key"]) is not None
+                        except KeyError:
+                            exists = False
+                        if exists:
+                            a["moved"] = dest
+                            a.pop("spread", None)
             page["rev"], page["by"] = cur_rev + 1, client
             tmp = f.with_suffix(".tmp")
             tmp.write_text(json.dumps(page, ensure_ascii=False, separators=(",", ":")), "utf-8")
@@ -2309,7 +2558,21 @@ class App:
             self.schedule_paper(nb)
             if deleted:
                 print(f"[存页] 《{self.nb_title(nb)}》里删掉的一页（{key}）上又写了字：存进了那一页，还原后能看到")
-            return {"rev": page["rev"], "at": None if deleted else at, "deleted": deleted, "key": key, "gen": gen_now}
+            result = {"rev": page["rev"], "at": None if deleted else at, "deleted": deleted, "key": key, "gen": gen_now}
+        # 落盘后再从队列拿掉全文。先放开存页锁，和其他地方一样按文件锁、存页锁的顺序办。
+        full_ids = {a.get("id") for a in page.get("ai") or [] if isinstance(a, dict) and a.get("full")}
+        if full_ids:
+            with self.file_lock:
+                pending = f.with_suffix(".pending.json")
+                if pending.exists():
+                    entries = json.loads(read_whole(pending))
+                    keep = [p for p in entries if not isinstance(p, dict) or p.get("fullId") not in full_ids]
+                    if len(keep) != len(entries):
+                        if keep:
+                            write_whole(pending, json.dumps(keep, ensure_ascii=False))
+                        else:
+                            pending.unlink()
+        return result
 
     def _keep_aside(self, f, body):
         """没存进本子的那份（版本冲突、那一页已经不在了）另存到 data/conflicts/，返回文件路径。"""
@@ -2398,7 +2661,7 @@ class App:
                 if z:  # 从 Zotero 导入的：说明是哪篇文献，Claude 需要时可以按条目号去查
                     who = " · ".join(x for x in (z.get("creators"), z.get("year"), z.get("type")) if x)
                     cite = f"；Zotero 文献：{who}《{z.get('title')}》，条目 {z.get('item')}"
-                return f"《{title}》第 {i + 1} 页（书页{orig}{hid}{cite}，我在上面写写画画）"
+                return f"《{title}》第 {i + 1} 页（文档页{orig}{hid}{cite}，我在上面写写画画）"
             prev = next((x["pdf"] for x in reversed(lay.pages[:i]) if "pdf" in x), None)
             where = f"插在原文件第 {prev + 1} 页后" if prev is not None else "插在最前面"
             return f"《{title}》第 {i + 1} 页（{where}的空白纸）"
@@ -2422,10 +2685,14 @@ class App:
         if kind == "board":
             if "board" not in e:
                 return {"page": "blank"}
-            by = self._pusher(self.board_index(nb)["pages"][e["board"]])
+            p = self.board_index(nb)["pages"][e["board"]]
+            by = self._pusher(p)
+            role = {"page": "board"}
             if by and reader and by["sid"] != reader:
-                return {"page": "board_other", "by": by.get("label") or ""}
-            return {"page": "board"}
+                role = {"page": "board_other", "by": by.get("label") or ""}
+            if p.get("fullOrigin"):
+                role["fullOrigin"] = p["fullOrigin"]
+            return role
         if kind != "book" or "pdf" not in e:
             return {"page": "blank"}
         info = self.sources().get(nb[5:]) or {}
@@ -2437,7 +2704,7 @@ class App:
         return {"page": "pdf", "src": src} if src else {"page": "pdf"}
 
     def page_text(self, nb, i):
-        """这一页的书本原文；不是书页（空白纸、推送页）返回空串。"""
+        """这一页的书本原文；不是文档页（空白纸、推送页）返回空串。"""
         if nb.startswith("book:") and fitz is not None:
             e = self.page_entry(nb, i)
             if "pdf" in e:
@@ -2445,8 +2712,8 @@ class App:
         return ""
 
     def page_thumb(self, nb, i):
-        """抽屉里的页面缩略图（底图 + 笔迹，宽约 170 像素），按页文件和底图的版本缓存。
-        书页、推送页只画到正文区的右边（PAGE_W）；空白本子整页是纸，写到原来那一栏位置的字也画进来（阶段 E；缓存的键带 b2，换掉以前的）。"""
+        """侧边栏里的页面缩略图（底图 + 笔迹，宽约 170 像素），按页文件和底图的版本缓存。
+        文档页、推送页只画到正文区的右边（PAGE_W）；空白本子整页是纸，写到原来那一栏位置的字也画进来（阶段 E；缓存的键带 b2，换掉以前的）。"""
         e = self.page_entry(nb, i)
         f = self._key_file(nb, e["key"])
         blank = self.blank_nb(nb)
@@ -2473,12 +2740,57 @@ class App:
             items.append(entry)
             f.write_text(json.dumps(items, ensure_ascii=False), "utf-8")
 
+    def echo_full_reply(self, nb, key, entry, originals):
+        """全文页照常收下整轮。只把带话的几条排到原页，圈号等平板落下时再认。"""
+        if self.kind_of(nb) != "board":
+            return
+        with self.file_lock:
+            origin = (self.push_entry(nb, key) or {}).get("fullOrigin")
+            if not origin:
+                return
+
+            def anchor(it):
+                a = _anchor_of(it)
+                return "g" + a if a.isdigit() else a
+
+            items = entry["items"]
+            reads = {anchor(it): it["text"] for it in items if it["type"] == "read" and it.get("anchor")}
+            copies = []
+            repeats = {}
+            for it, original in zip(items, originals):
+                if it["type"] not in ("write", "note", "question", "cross", "strike", "wavy", "insert",
+                                      "brace", "tick", "highlight") or not it.get("text"):
+                    continue
+                # 太长的短批注会转成长回答，重写还会去掉锚点。抄件仍按它交来时所指的红字找读法。
+                q = it.get("q", "") if original["type"] == "write" else reads.get(anchor(original), "")
+                # 纸上的 id 要到平板排版时才有。同批同问同答的各留一份，其他话的先后不影响重发去重。
+                word = (q, it["text"])
+                part = repeats.get(word, 0)
+                repeats[word] = part + 1
+                copies.append({"type": "write", "cid": origin["id"], "card": origin["n"], "text": it["text"],
+                               "q": q, "echo": {"nb": nb, "key": key, "part": part}})
+            if not copies:
+                return
+            src = self.current_nb(origin["nb"])
+            try:
+                dest = self.key_now(src, origin["key"], origin["gen"]) if "gen" in origin else origin["key"]
+                if not dest or self.index_of_key(src, dest) is None:
+                    return
+                with self.settings_lock:
+                    if self.is_local(src):
+                        return
+                    copy = {k: entry[k] for k in ("req", "author", "t") if k in entry}
+                    self.add_pending(src, dest, dict(copy, echo=True, items=copies))
+            except KeyError:  # 原本已经删了
+                return
+        self.bridge.emit("fullEcho", nb=src, key=dest)
+
     def take_pending(self, nb, i, key=None, gen=None):
         """取走第 i 页待处理的批注。key（2026-11-17 起的平板页面都带）：平板手上那一页的键，按键取——页序在别处改过、平板还没刷新时，
-        不把别的页的回答取来落到它这一页上。gen（书页才带）：平板取那一页时这本书更新过几次；书在那之后更新过，按新旧页对照换成
+        不把别的页的回答取来落到它这一页上。gen（文档页才带）：平板取那一页时这本书更新过几次；书在那之后更新过，按新旧页对照换成
         新键再取（待处理文件更新时跟着笔迹挪到了新键上）；换不过来（那一页在新版里没了……）就不取，留给新版的页。"""
         if key and not layout.KEY_RE.match(str(key)):
-            raise ValueError("页的键不对")
+            raise ValueError("页面信息已过期，请刷新重试")
         with self.file_lock:
             if key and gen is not None:
                 nb = self.current_nb(nb)
@@ -2490,7 +2802,13 @@ class App:
             if not f.exists():
                 return []
             items = json.loads(f.read_text("utf-8"))
-            f.unlink()
+            # 全文要等平板量完、存好才算落下。取完就刷新、两个平板同时打开，都能再取到同一条。
+            keep = [p for p in items if isinstance(p, dict) and p.get("fullId")]
+            if keep:
+                if len(keep) != len(items):
+                    write_whole(f, json.dumps(keep, ensure_ascii=False))
+            else:
+                f.unlink()
             return items
 
     def reply_waiting(self, nb, key):
@@ -2504,7 +2822,7 @@ class App:
             entries = json.loads(f.read_text("utf-8"))
         except (OSError, ValueError):
             return False
-        return isinstance(entries, list) and any(isinstance(e, dict) and shown_items(e.get("items")) for e in entries)
+        return isinstance(entries, list) and any(isinstance(e, dict) and not e.get("echo") and shown_items(e.get("items")) for e in entries)
 
     def answer_count(self, f):
         """页的数据文件 f 上没擦掉的长回答（带圈号的 write，和平板 isBadge 一样认）有几条（2026-11-16 夜，卡片里的上一条、
@@ -2540,38 +2858,59 @@ class App:
         d = self.data / "submissions" / sub_id
         d.mkdir(parents=True)
         # 这一页的图：消息里列的就是它，Claude 给的 box 也按它的像素算。以前平板另画的整页概览（overview）不再要，旧页面发来了也不存
-        paths = {"crop": str(d / "crop.jpg")}
-        Path(paths["crop"]).write_bytes(base64.b64decode(cr))
+        (d / "crop.jpg").write_bytes(base64.b64decode(cr))
         nb, i = str(req.get("nb") or "scratch"), int(req.get("page") or 0)
-        meta = {k: v for k, v in req.items() if k != "images"}
+        meta = {k: v for k, v in req.items() if k not in ("images", "reader_context")}
         meta.update(nb=nb, page=i, page_key=self.page_key(nb, i), id=sub_id, snapshot=snapshot,
                     created=now.isoformat(timespec="seconds"), role=self.page_role(nb, i, reader or meta.get("target")))
         page = json.loads(self.load_page(nb, i))
+        groups = meta.get("groups") or []
+        only = meta.get("only") and not snapshot
+        for g in groups:
+            g.pop("aside", None)  # 只对本次未圈中的红笔生效，不认平板带来的标记。
+            if only and not g.get("inSel") and prompt.asking(g):
+                g["aside"] = True
+        if only:
+            meta.pop("verdicts", None)
+
+        def run_reco():
+            start = time.perf_counter()
+            self.attach_reco(nb, i, groups, only=lambda g: g.get("inSel") or prompt.asking(g), page=page)
+            return time.perf_counter() - start
+
         t0 = time.perf_counter()
-        self.attach_reco(nb, i, meta.get("groups") or [], only=lambda g: g.get("inSel") or prompt.asking(g), page=page)
-        t1 = time.perf_counter()
-        self.attach_sheet(meta.get("groups") or [], page, d, paths)
-        t2 = time.perf_counter()
-        if t2 - t0 > 1:  # 认字慢了：记一句，真机时好查
-            print(f"[认字] Windows 识别 {t1 - t0:.1f} 秒，字帖和 PP-OCR {t2 - t1:.1f} 秒")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            reco = pool.submit(run_reco)
+            sheet_start = time.perf_counter()
+            picked = inksheet.pick(groups, page)
+            self.attach_lines(groups, dict(picked))
+            self.attach_sheet(groups, picked, d / "sheet.png")
+            sheet_time = time.perf_counter() - sheet_start
+            reco_time = reco.result()
+        elapsed = time.perf_counter() - t0
+        if elapsed > 1:
+            print(f"[认字] 并行总计 {elapsed:.1f} 秒（Windows 识别 {reco_time:.1f} 秒，字帖和 PP-OCR {sheet_time:.1f} 秒）")
         meta.pop("cards", None)  # 卡片由服务端按存好的这一页挑，不认平板发来的
-        for k in ("others", "prev_by"):  # 这两样由服务端按存好的这一页算（mark_others），不认平板发来的
-            meta.pop(k, None)
         me, who_cache = reader or meta.get("target") or "", {}
-        if not snapshot:  # 长回答卡片上的红字（还没交的、交了还没被回应的）：每张卡片画一张图，连同红字一起交
+        if not snapshot and not only:  # 整页交时，每张长回答卡片的红字随卡片图一起交。
             cards = self.card_images(page, d, me=me, cache=who_cache)
             if cards:
                 meta["cards"] = cards
-        self.mark_others(meta, page, me, who_cache)
+        shown = pages.ai_shown(page)
+        self.mark_others(meta, page, me, who_cache, shown)
         self.mark_note_reds(page, meta.get("groups") or [])  # 红笔写在纸上的短批注上：书写过程里写明是哪条（2026-11-18）
         book_text = self.page_text(nb, i)
         meta["corrections"] = self.corrections_for(meta.get("groups") or [], (book_text,))
         meta["vocab"] = self.vocab_for(nb, reader or meta.get("target") or "", book_text)
         if not snapshot:  # 之前采纳了、Claude 还没回报改成了没有的修改：这次消息里列出来（B 组⑤）
             meta["owed"] = self.owed_for(meta.get("target") or "", skip={v.get("ref") for v in meta.get("verdicts") or [] if isinstance(v, dict)})
-        e = self.page_entry(nb, i) if nb.startswith("book:") else {}
-        src = (str(self.book_path(nb[5:])), e["pdf"] + 1) if "pdf" in e else None
-        text = prompt.build_message(meta, paths, self.page_label(nb, i, reader or meta.get("target")), book_text, sub_id, snapshot, src=src)
+        if not (snapshot or meta.get("cards") or meta.get("verdicts")):
+            # 改发时按交页当时的蓝字重算作者。笔迹、截图和字帖不必再存一份。
+            ai = page.get("ai") or []
+            visible = {id(a) for a in shown}
+            meta["reader_context"] = {"original_target": me, "ai": ai, "shown": [j for j, a in enumerate(ai) if id(a) in visible],
+                                      "book_text": book_text}
+        text = self.submission_message(meta, d, me, book_text)
         if snapshot:  # 快照：卡片、小蓝点上还没交的红字图里看不到，也不附卡片的图——如实说一句（放在最后那句「写回用……」前面）
             unsent = snapshot_unsent(*pages.unsent_on_page(page))
             if unsent:
@@ -2582,6 +2921,56 @@ class App:
         if not snapshot:  # 这次采纳的、在文档上的修改：记下，Claude 没用 result 回报就在之后的消息里提醒
             self.record_owed(sub_id, meta.get("target"), nb, self.owed_rows(meta.get("verdicts"), meta["page_key"]))
         return sub_id, text
+
+    def submission_message(self, meta, d, reader, book_text):
+        nb, i = meta["nb"], meta["page"]
+        paths = {"crop": str(d / "crop.jpg")}
+        if (d / "sheet.png").is_file():
+            paths["sheet"] = str(d / "sheet.png")
+        e = self.page_entry(nb, i) if nb.startswith("book:") else {}
+        src = (str(self.book_path(nb[5:])), e["pdf"] + 1) if "pdf" in e else None
+        return prompt.build_message(meta, paths, self.page_label(nb, i, reader), book_text,
+                                    meta["id"], meta["snapshot"], src=src)
+
+    def mark_submission_seen(self, meta, sid):
+        groups = meta.get("groups") or []
+        if meta.get("only"):
+            since = self.page_baselines(meta["nb"], sid).get(meta["page_key"], (0, True))[0]
+            for g in groups:
+                if g.get("inSel"):
+                    continue
+                if (g.get("erasedAt") or 0) > since or (g.get("n", 0) > g.get("erased", 0) and (g.get("t1") or 0) > since):
+                    return  # 圈外还有新写或新擦的笔迹，留到下次交。
+        stamps = [max(g.get("t1") or 0, g.get("erasedAt") or 0) for g in groups]
+        if stamps:
+            self.mark_seen(meta["nb"], {meta["page_key"]: max(stamps)}, sid)
+
+    def retarget_submission(self, sub, meta, sid):
+        """用这一笔交出去的内容重写消息；两份文件和已读位置写好以后才能交给新对话。"""
+        nb = meta["nb"]
+        i = self.page_now(nb, meta["page"], meta["page_key"])
+        meta.update(target=sid, page=i, role=self.page_role(nb, i, sid))
+        context = meta["reader_context"]
+        self.mark_others(meta, context, sid, {}, [context["ai"][j] for j in context["shown"]])
+        book_text = context["book_text"]
+        meta["vocab"] = self.vocab_for(nb, sid, book_text)
+        writes = []
+        meta["owed"] = self.owed_for(sid, pending_writes=writes)
+        d = self.data / "submissions" / sub
+        text = self.submission_message(meta, d, sid, book_text)
+        writes.extend([(d / "message.txt", text), (d / "meta.json", json.dumps(meta, ensure_ascii=False, indent=1))])
+        # 每份先写临时文件再换上。后一步失败时，连同「已经提醒过几次」一起还原。
+        rollback = []
+        try:
+            for path, content in writes:
+                before = path.read_text("utf-8")
+                write_whole(path, content)
+                rollback.append((path, before))
+            self.mark_submission_seen(meta, sid)
+        except Exception:
+            for path, before in reversed(rollback):
+                write_whole(path, before)
+            raise
 
     def card_images(self, page, d, prefix="", me="", cache=None):
         """这一页上要连同红字一起交的长回答卡片：每张画成 d/<prefix>card-<圈号>.png（pages.render_card）。
@@ -2649,7 +3038,9 @@ class App:
             return None
         if req not in cache:
             try:
-                cache[req] = str(self.load_submission(req).get("target") or "") or None
+                meta = self.load_submission(req)
+                # 旧蓝字只记了它回的编号。改发更新收件人，不能把先前那条蓝字算给新对话。
+                cache[req] = str((meta.get("reader_context") or {}).get("original_target") or meta.get("target") or "") or None
             except (KeyError, OSError, ValueError, AttributeError):
                 cache[req] = None
         return cache[req]
@@ -2683,7 +3074,7 @@ class App:
         same = label == mine.get("label") and bool(cwd) and real_dir(cwd) == real_dir(mine.get("cwd") or "")
         return f"「{label}」的{'另一个' if same else ''}{tag}对话"
 
-    def others_on(self, page, me, sid2g=None, listed=(), cache=None):
+    def others_on(self, page, me, sid2g=None, listed=(), cache=None, shown=None):
         """这一页纸上看得见的蓝字里不是 me 这个对话写的（交给 me 的消息里说明用，prompt.others_line）。看得见：和发给 AI 的图里
         画出来的一样（pages.ai_shown，长回答要有圈号）；长回答卡片下面接着回的每一段也各算一条。listed：消息里另有一份字的列表
         （单页交时「之前写回的批注」、整本消息里的长回答和小蓝点）里列出的条目 id——那几条在列表里标出来，这里只数个数；
@@ -2693,7 +3084,7 @@ class App:
             return None
         cache = {} if cache is None else cache
         listed, n, who, bare, nlisted = set(listed or ()), 0, {}, [], 0
-        for it in pages.ai_shown(page):
+        for it in (pages.ai_shown(page) if shown is None else shown):
             if it.get("type") == "proposal" or not pages.ai_box(it):
                 continue
             parts = [(it, prompt.item_brief(it, sid2g))]
@@ -2714,15 +3105,18 @@ class App:
             return None
         return {"n": n, "who": [[w, c] for w, c in who.items()], "listed": nlisted, "bare": bare}
 
-    def answered_elsewhere(self, groups, page, me, cache):
-        """书写过程里的「回答过」（平板发来的 answered：那组红笔的每一笔都有蓝字指着）：指着它的蓝字都是别的对话写的，
-        标上 answered_by = "other"（消息里写「回答过：别的对话答的」）。有一笔没有蓝字指着（以前记的 faded）、
-        有一条是 me 写的或查不出是谁写的，都不标。"""
+    @staticmethod
+    def answer_cover(page):
+        """每一笔有哪些没被划掉的蓝字指着；和平板 answeredIds 一样同时看 on、on2。"""
         cover = {}
         for a in page.get("ai") or []:
             if isinstance(a, dict) and not a.get("dismissed"):
                 for x in list(a.get("on") or []) + list(a.get("on2") or []):
                     cover.setdefault(x, []).append(a)
+        return cover
+
+    def answered_elsewhere(self, groups, cover, me, cache):
+        """回答过的红笔里，每一笔都被其他对话的蓝字指着才标明作者；只有 faded 或作者不明时只写「回答过」。"""
         for g in groups:
             if not (isinstance(g, dict) and g.get("red") and g.get("answered") and isinstance(g.get("ids"), list) and g["ids"]):
                 continue
@@ -2736,14 +3130,18 @@ class App:
             if kinds == {"other"}:
                 g["answered_by"] = "other"
 
-    def mark_others(self, meta, page, me, cache):
+    def mark_others(self, meta, page, me, cache, shown=None):
         """单页交（和快照）的消息里，这一页上别的对话写的蓝字（2026-11-17）：书写过程里谁答的红笔（answered_elsewhere）、
         「之前写回的批注」里哪几条不是 me 写的（prev_by，和平板带的 prev_notes 一一对应，按平板一起带的 prev_ids 找到那一条）、
         修改建议的决定里哪几条是别的对话提的（verdicts 的 other）、总的那一句（others）。me 是空的（不知道交给谁）什么都不加。"""
+        meta.pop("others", None)
+        meta.pop("prev_by", None)
+        groups = [g for g in meta.get("groups") or [] if isinstance(g, dict)]
+        for g in groups:
+            g.pop("answered_by", None)
         if not me:
             return
-        groups = [g for g in meta.get("groups") or [] if isinstance(g, dict)]
-        self.answered_elsewhere(groups, page, me, cache)
+        self.answered_elsewhere(groups, self.answer_cover(page), me, cache)
         by_id = {a.get("id"): a for a in page.get("ai") or [] if isinstance(a, dict) and a.get("id")}
         notes, ids = meta.get("prev_notes"), meta.get("prev_ids")
         listed = set()
@@ -2768,7 +3166,7 @@ class App:
             if it and self.who_wrote(it, me, cache)[0] == "other":
                 v["other"] = True
         sid2g = {x: g["id"] for g in groups if g.get("id") for x in g.get("ids") or [] if isinstance(x, str)}
-        others = self.others_on(page, me, sid2g, listed, cache)
+        others = self.others_on(page, me, sid2g, listed, cache, shown)
         if others:
             meta["others"] = others
 
@@ -2787,7 +3185,9 @@ class App:
                    for g in groups if isinstance(g.get("ids"), list)}
         want = {g["id"]: g for g in groups if isinstance(g.get("id"), str) and prompt.asking(g) and vis.get(g["id"])}
         for gid, a in pages.red_on_notes(page, [(k, vis[k]) for k in want]).items():
-            want[gid]["note_on"] = " ".join(str(a.get("text") or "").split())
+            want.pop(gid)["note_on"] = " ".join(str(a.get("text") or "").split())
+        for gid, line in pages.red_on_full(page, [(k, vis[k]) for k in want]).items():
+            want[gid]["note_on"] = line
 
     def unplaced_others(self, nb, me, cache):
         """{页序号: 条数}：还在排队等平板落下的回写里，别的对话写的（整本消息里「还在排队」那句不全算在收消息的对话头上）。"""
@@ -2851,24 +3251,24 @@ class App:
                 groups[a], gx[a] = groups[gid], gx.get(gid) or {}
         return groups, gx
 
-    def attach_sheet(self, groups, page, d, paths):
-        """字帖（sheet.png）：交上来的每组笔迹裁出来、统一字高排成一张，认字看它；
-        本机装了 PP-OCR 就逐块识别，读法放进 g["ocr"]，和 Windows 识别一起当旁证。"""
-        picked = inksheet.pick(groups, page)
-        rows = {gid: len(inksheet.lines(ss)) for gid, ss in picked}
-        for g in groups:  # 一组写了几行：消息里写明，Claude 只想指其中一行时用 g3:1
-            if rows.get(g.get("id"), 1) > 1:
-                g["lines"] = rows[g["id"]]
+    def attach_lines(self, groups, strokes):
+        """只按笔画分行，不画图。写了几行的组可以用 g3:1 这样的锚点。"""
+        for g in groups:
+            n = len(inksheet.lines(strokes.get(g.get("id"), [])))
+            if n > 1:
+                g["lines"] = n
+
+    def attach_sheet(self, groups, picked, path):
+        """把选中的组排成一张字帖；本机装了 PP-OCR 时，再把读法加进书写过程。"""
         cells = [(gid, im) for gid, im in ((gid, inksheet.cell(ss)) for gid, ss in picked) if im is not None]
         if not cells:
             return
-        p = d / "sheet.png"
-        inksheet.sheet(cells).save(p)
-        paths["sheet"] = str(p)
+        inksheet.sheet(cells).save(path)
         got = ocr.recognize(picked)
         for g in groups:
             if g.get("id") in got:
                 g["ocr"] = got[g["id"]]
+        return str(path)
 
     # -- 认字的帮手：更正表（记住你的字）和领域词表
 
@@ -2996,7 +3396,7 @@ class App:
             loc["key"] = self.page_key(loc["nb"], loc["page"])
         now = self.index_of_key(loc["nb"], loc["key"])
         if now is None:
-            raise ValueError("那一页已经从本子里删掉了（可以在平板抽屉的「显示已删的页」里还原）")
+            raise ValueError("那一页已删除，可在侧边栏的「显示已删的页」里还原")
         loc["page"] = now
         return loc
 
@@ -3037,7 +3437,8 @@ class App:
                 r = self._doc(nb[5:])[e["pdf"]].rect
             return turn(round(PAGE_W * r.height / r.width, 1)), self.book_page_jpeg(nb[5:], e["pdf"])
         if "board" in e:
-            return turn(self.board_index(nb)["pages"][e["board"]]["h"]), self.board_image(e["board"], nb)
+            p = self.board_index(nb)["pages"][e["board"]]
+            return turn(p["h"]), None if p.get("fullOrigin") else self.board_image(e["board"], nb)
         lay, pdf_h = self.layout_of(nb), []
         if nb.startswith("book:"):
             with self.pdf_lock:
@@ -3056,9 +3457,19 @@ class App:
         return {sid: {(f"p{int(k):04d}" if k.isdigit() else k): v for k, v in d.items()} for sid, d in by.items()}
 
     def seen(self, nb, sid=None):
-        """{页的键: 这个对话看到哪一笔为止}：按对话记，换了对话「只发新写的」从它没看过的算起。"""
+        """读取这个对话的原始记录；旧本子还没分给对话的记录放在「_」。"""
         by = self._seen_by(nb)
         return by.get(sid or "_", by.get("_", {}))
+
+    def page_baselines(self, nb, sid):
+        """按页取（起算时刻，是否第一次看）：自己看过是 False，只有别的对话看过是 "other"；缺页按（0，True）算。"""
+        by = self._seen_by(nb)
+        latest = {}
+        for stamps in by.values():
+            for key, t in stamps.items():
+                latest[key] = max(latest.get(key, 0), t)
+        own = by.get(sid or "_", {})
+        return {key: (own[key], False) if key in own else (t, "other") for key, t in latest.items()}
 
     def mark_seen(self, nb, stamps, sid=None):
         """记下每页这个对话已经看到哪一笔为止（平板时钟），下次只把之后的标成新写的。stamps：{页的键: 时刻}。"""
@@ -3069,7 +3480,7 @@ class App:
             s = by.setdefault(k, {})
             for key, t in stamps.items():
                 s[key] = max(s.get(key, 0), t)
-            self._seen_file(nb).write_text(json.dumps({"by": by}), "utf-8")
+            write_whole(self._seen_file(nb), json.dumps({"by": by}))
 
     def scan(self, nb, page_nos=None, only_new=False, region=None, target=None, origin="claude", only_keys=None, size=None):
         """把一本里写过字的页（或指定的页）画成图，写成一条消息。返回（投递编号, 消息, 页数）。
@@ -3090,7 +3501,7 @@ class App:
             idxs = [i for i in idxs if lay0.entry(i)["key"] in only_keys]
         if region and len(idxs) != 1:
             raise ValueError("region 只能配合单独一页使用")
-        seen = self.seen(nb, target)
+        baselines = self.page_baselines(nb, target)
         unplaced = self.unplaced(nb)
         who_cache = {}  # 蓝字是谁写的：按投递编号记着交给了哪个对话（App.who_wrote），这一次里只读一遍
         unplaced_other = self.unplaced_others(nb, target, who_cache) if unplaced else {}
@@ -3101,12 +3512,12 @@ class App:
             fresh_cards = self.unsent_card_marks(nb, lay.entry(i)["key"], page)  # 长回答卡片上有还没交的红字：也算有新东西
             if not page_nos and not pages.has_ink(page) and not fresh_cards:
                 continue
-            groups = self.new_groups(page, seen.get(lay.entry(i)["key"], 0))
+            t_seen, _ = baselines.get(lay.entry(i)["key"], (0, True))
+            groups = self.new_groups(page, t_seen)
             if (only_new and not page_nos and not any(g["inSel"] for g in groups)
                     and not self.unsent_verdicts(nb, lay.entry(i)["key"], page) and not fresh_cards):
                 skipped_old += 1
                 continue
-            self.attach_reco(nb, i, groups, page=page)
             picked.append((i, page, groups))
         truncated = max(0, len(picked) - SCAN_MAX_PAGES)
         picked = picked[:SCAN_MAX_PAGES]
@@ -3114,6 +3525,7 @@ class App:
         entries, infos, stamps, sent, msent, lsent = {}, [], {}, {}, {}, {}
         blank = self.blank_nb(nb)  # 空白本子：图里整页是纸、没有右边那一栏，范围包住这一页上所有的东西（pages.blank_rect）
         for i, page, groups in picked:
+            self.attach_reco(nb, i, groups, page=page)
             base_h, bg = self.page_base(nb, i, page)
             for g in groups:
                 g["on"] = pages.group_on(page, g["bbox"], base_h, bg is not None)
@@ -3137,16 +3549,30 @@ class App:
             pages.render_page(page, str(img), base_h, bg, labelled, scale, clip, blank=blank)
             key = lay.entry(i)["key"]
             vis = dict(pages.group_strokes(pages.ink(page)))
+            self.attach_lines(groups, vis)
+            # 和单页交一样：还在的每一笔都答过，整组才标「回答过」。仍有问题的页才配字帖。
+            cover = self.answer_cover(page)
+            for g in groups:
+                strokes = vis.get(g["id"])
+                if g["red"] and strokes:
+                    g["ids"] = [s["id"] for s in strokes]
+                    g["answered"] = all(s.get("faded") or s["id"] in cover for s in strokes)
+            if target:  # 不知道是哪个对话来取的（没带 sid）：分不出「别的对话」，只标回答过
+                self.answered_elsewhere(groups, cover, target, who_cache)
+            open_red =any(prompt.asking(g) and g["id"] in vis for g in groups)
+            sheet = None
+            if origin == "tablet" and open_red:
+                sheet = self.attach_sheet(groups, inksheet.pick(groups, page), d / f"p{i + 1:03d}-sheet.png")
             self.mark_note_reds(page, groups, vis)  # 红笔写在纸上的短批注上：书写过程里写明是哪条（2026-11-18）
             gx = {g["id"]:{"ids": [s["id"] for s in vis[g["id"]]], "red": g["red"], "sel": g["inSel"]} for g in groups if g["id"] in vis}
             # 只是划线、圈、箭头的组不用交读法（mark_like；2026-11-17 用户定：几页一起交时也免，和单页交一样）。
-            # 这条路上没有 PP-OCR 的读法，只凭本机手写识别判断；没认过字的组照旧要
+            # 有字帖的页也参考 PP-OCR；没认过字的组照旧要
             bare = [g["id"] for g in groups if g["n"] > g["erased"] and mark_like(g)]
             entries[str(i + 1)] = {"page": i, "key": key, "groups": {g["id"]: g["bbox"] for g in groups}, "gx": gx,
                                    "crop": {"x0": x0, "y0": y0, "scale": scale}, "rot": page.get("rot") or 0,
                                    "vx": {v["id"]: v["ref"] for v in verdicts},
-                                   # 回的时候要交读法的：这一页上次之后新写的红笔（App.reads_owed）；没全擦掉的组
-                                   "reds": [g["id"] for g in groups if g["red"] and g["inSel"] and g["n"] > g["erased"] and g["id"] not in bare],
+                                   # 要交读法的是起算时刻之后写过或擦改过、还有笔迹的红笔问题。
+                                   "reds": [g["id"] for g in groups if prompt.asking(g) and g["inSel"] and g["id"] in vis and g["id"] not in bare],
                                    "live": [g["id"] for g in groups if g["n"] > g["erased"]], "marks": bare}
             # 别的对话写的蓝字（2026-11-17）：长回答、小蓝点的列表里标出来，修改建议标出是别的对话提的，这一页另说一句（others）
             who = (lambda x: self.who_wrote(x, target, who_cache)[0] == "other") if target else (lambda x: False)
@@ -3162,9 +3588,9 @@ class App:
                 if who(next((a for a in page.get("ai") or [] if isinstance(a, dict) and a.get("id") == v["ref"]), None)):
                     v["other"] = True
             info = {"no": i + 1, "image": str(img), "label": self.page_label(nb, i, target), "scale": scale, "h": h, "y0": y0,
-                    "groups": groups, "now": pages.last_touch(page), "first": key not in seen,
+                    "groups": groups, "now": pages.last_touch(page), "first": baselines.get(key, (0, True))[1],
                     "clip": clip if region else None, "base_h": base_h, "role": self.page_role(nb, i, target),
-                    "verdicts": verdicts, "answers": answers}
+                    "verdicts": verdicts, "answers": answers, "sheet": sheet}
             others = self.others_on(page, target, {s["id"]: gid for gid, ss in vis.items() for s in ss},
                                     {a.get("id") for a in pages.answers_of(page) + pages.dot_items(page)}, who_cache) if target else None
             if others:
@@ -3197,8 +3623,13 @@ class App:
             next(p["verdicts"] for p in infos if p["no"] == int(no)), e["key"], int(no))]
         # 之前采纳了、还没回报的修改：用户点「AI」几页一起交时列出来（Claude 自己整本检测取来的不列）（B 组⑤）
         owed = self.owed_for(target, skip={r["ref"] for r in owe_now}) if origin == "tablet" and infos else []
+        memory = {}
+        if infos:
+            texts = [self.page_text(nb, i) for i, _, _ in picked]
+            memory["corrections"] = self.corrections_for((g for _, _, groups in picked for g in groups), texts)
+            memory["vocab"] = self.vocab_for(nb, target or "", "\n".join(texts))
         text = prompt.build_scan_message(title, infos, sub_id, origin=origin, only_new=only_new,
-                                         skipped_old=skipped_old, truncated=truncated, owed=owed, size=size)
+                                         skipped_old=skipped_old, truncated=truncated, owed=owed, size=size, memory=memory)
         meta = {"id": sub_id, "kind": "scan", "nb": nb, "target": target,
                 "created": datetime.now().isoformat(timespec="seconds"), "pages": entries}
         if origin == "tablet" and size in ("brief", "clear", "full"):
@@ -3216,18 +3647,18 @@ class App:
         return sub_id, text, len(infos)
 
     def new_groups(self, page, t_seen):
-        """这一页的笔迹分组；inSel 表示 Claude 上次看过之后新写或擦改的。"""
+        """这一页的笔迹分组；inSel 表示从这一页的起算时刻之后新写或擦改的。"""
         groups = pages.compute_groups(pages.ink(page))
         for g in groups:
             g["inSel"] = g["t1"] > t_seen or (g.get("erasedAt") or 0) > t_seen
         return groups
 
     def new_pages(self, nb, sid=None, keys=None, only=None):
-        """这本里有新笔迹（这个对话上次看过之后新写或擦改）的页：平板点「AI」时，除了当前页还有别的页就几页一起交。
+        """这本里有新笔迹的页（起算时刻见 page_baselines）：平板点「AI」时，除了当前页还有别的页就几页一起交。
         给了 keys（一个列表）：同样几页的键按顺序放进去（和页码是同一次读的页序）。only：只看这些键的页（push_group_keys）。"""
         if self.is_local(nb):
             return []
-        seen, lay, out = self.seen(nb, sid), self.layout_of(nb), []
+        baselines, lay, out = self.page_baselines(nb, sid), self.layout_of(nb), []
         for i, e in enumerate(lay.pages):
             if only is not None and e["key"] not in only:
                 continue
@@ -3235,7 +3666,8 @@ class App:
             if not f.exists():
                 continue
             page = json.loads(f.read_text("utf-8"))
-            if pages.has_ink(page) and (any(g["inSel"] for g in self.new_groups(page, seen.get(e["key"], 0)))
+            t_seen, _ = baselines.get(e["key"], (0, True))
+            if pages.has_ink(page) and (any(g["inSel"] for g in self.new_groups(page, t_seen))
                                         or self.unsent_verdicts(nb, e["key"], page)):
                 out.append(i)
             elif self.unsent_card_marks(nb, e["key"], page):  # 纸上没写新字，只在长回答的卡片上写了红字：也算有新东西
@@ -3407,7 +3839,7 @@ class App:
         a = next((a for a in (page or {}).get("ai") or [] if isinstance(a, dict) and a.get("id") == r["ref"]), None)
         return bool(a) and a.get("verdict") == "yes" and not a.get("result") and not a.get("dismissed") and not a.get("erasedAt")
 
-    def owed_for(self, sid, skip=()):
+    def owed_for(self, sid, skip=(), pending_writes=None):
         """要写进这次消息的「还没回报的修改」：发给这个对话的、还该提醒的（skip：这次消息里刚带上的，不算），按那次投递分组：
         [{sub, page, ids}]。每列出一次记一次，满 OWED_TELLS 次就不再提；那条建议没了、改了决定的也不再提。"""
         skip = set(skip)
@@ -3426,7 +3858,11 @@ class App:
                 if r["told"] < self.OWED_TELLS:
                     keep.append(r)
             if keep != rows or out:
-                self._owed_file().write_text(json.dumps(keep, ensure_ascii=False), "utf-8")
+                path, content = self._owed_file(), json.dumps(keep, ensure_ascii=False)
+                if pending_writes is None:
+                    write_whole(path, content)
+                else:  # 改发的消息写成功，才算把这次提醒交给了新对话
+                    pending_writes.append((path, content))
         num = lambda s: int(s[1:]) if str(s)[1:].isdigit() else 0  # noqa: E731
         return [{"sub": sub, "page": page, "ids": sorted(ids, key=num)} for (sub, page), ids in out.items()]
 
@@ -3560,7 +3996,7 @@ class App:
             (d / "answer.png").write_bytes(raw)
             answer = {"image": str(d / "answer.png")}
         else:
-            raise ValueError("回答是空的：点一个选项，或用笔写了再交")
+            raise ValueError("回答不能为空：请点一个选项，或手写后再发")
         with b.cond:
             if c["answer"] is not None:
                 raise KeyError("这张卡片已经回答过或过期了")
@@ -3612,8 +4048,8 @@ class App:
         os.replace(tmp, f)
 
     def record_edit(self, rec, chain, mode, path, saved_as=None, sid=""):
-        """记下一次修改（留底记录 rec 记在 chain 名下）。同一条留底记录已经记过（Claude 没改文件就又调了一次 ink_edit，
-        留底没多留一份）：返回原来那条，还没导入过的话时刻和对话换成这一次的。"""
+        """记下一次修改（备份记录 rec 记在 chain 名下）。同一条备份记录已经记过（Claude 没改文件就又调了一次 ink_edit，
+        没有重复备份）：返回原来那条，还没导入过的话时刻和对话换成这一次的。"""
         ck = path_key(chain)
         with self.file_lock:
             items = self.edits()
@@ -3640,7 +4076,7 @@ class App:
             return hit
 
     def edit_for(self, chain, rec_id):
-        """留底记录 rec_id（记在 chain 名下）是哪一次修改，没记过返回 None。"""
+        """备份记录 rec_id（记在 chain 名下）是哪一次修改，没记过返回 None。"""
         ck = path_key(chain)
         return next((e for e in reversed(self.edits()) if e.get("rec") == rec_id and path_key(e.get("chain")) == ck), None)
 
@@ -3648,7 +4084,7 @@ class App:
         return [e["eid"] for e in self.edits() if e.get("undone")]
 
     def edit_target(self, path):
-        """Claude 要改的文件：完整路径、得是个文件、不能是草稿纸自己的数据（导入后转成的 PDF、留底……）。返回解开后的绝对路径。"""
+        """Claude 要改的文件：完整路径、得是个文件、不能是草稿纸自己的数据（导入后转成的 PDF、备份……）。返回解开后的绝对路径。"""
         raw = str(path or "").strip()
         if not raw:
             raise ValueError("缺少 path（要改的那个文件的完整路径）")
@@ -3690,9 +4126,9 @@ class App:
         raise ValueError(f"给 {Path(src).name} 另存时找不到空着的新名字")
 
     def begin_edit(self, sid, path, mode):
-        """ink_edit 带着 mode 来（或用户在卡片上选好了）：覆盖前留底，或另存一份新文件；文件内容由 Claude 自己改。
+        """ink_edit 带着 mode 来（或用户在卡片上选好了）：覆盖前备份，或另存一份新文件；文件内容由 Claude 自己改。
         返回 {done, mode, target（该改的文件）, original, book（平板上对应的本子名，没导入过是 None）, eid, text（给 Claude 的话）}。
-        留底没做成抛 ValueError（说清楚别动原文件）。这个文件没导入过草稿纸：不拦，照样留底。"""
+        备份没做成抛 ValueError（说清楚别动原文件）。这个文件没导入过草稿纸：不拦，照样备份。"""
         if mode not in ("overwrite", "saveas"):
             raise ValueError("mode 只能是 overwrite（覆盖原文件）或 saveas（另存一份）")
         real = self.edit_target(path)
@@ -3705,14 +4141,14 @@ class App:
                 try:
                     rec = self.keeper.keep(real, NOTE_OVERWRITE)
                 except KeepError as e:
-                    raise ValueError(f"覆盖前没能把原文件留底（{e}）：原文件不要动，先告诉用户。") from None
+                    raise ValueError(f"覆盖前无法备份原文件（{e}）：原文件不要动，先告诉用户。") from None
                 target, saved_as = real, None
             else:
                 target = saved_as = self._fresh_copy(real)
                 try:
                     rec = self.keeper.keep(real, NOTE_SAVEAS, saved_as=target)
                 except KeepError as e:
-                    raise ValueError(f"另存的新文件 {target} 已经建好（和原文件一模一样），但留底记录没写成（{e}），"
+                    raise ValueError(f"另存的新文件 {target} 已经建好（和原文件一模一样），但备份记录没写成（{e}），"
                                      "平板上撤不回这次另存：这次先别改任何文件，告诉用户。") from None
             e = self.record_edit(rec, target, mode, real, saved_as, sid)
         self.withdraw_edit_cards(real)
@@ -3789,7 +4225,7 @@ class App:
         return hit[-1]["eid"] if hit else None
 
     def import_remind(self, nb, path):
-        """Claude 原地更新一本时：原文件自上次导入之后变了，留底里却没有那之后的记录（多半是没先调 ink_edit 就改了）→
+        """Claude 原地更新一本时：原文件自上次导入之后变了，备份里却没有那之后的记录（多半是没先调 ink_edit 就改了）→
         返回提醒的一句话（不拦）；不是这种情况返回 None。"""
         name = nb[5:] if str(nb).startswith("book:") else ""
         info = self.sources().get(name)
@@ -3855,7 +4291,7 @@ class App:
 
     def undo_info(self, nb):
         """平板上点「撤回」时先问：{can, id, kind, mode, file, back, left, t, changed}。changed：文件在那次修改之后又改过
-        （撤回会连后来的改动一起回退，确认时要说明，撤回前另留一份）；另存那种撤回不写文件，不算。"""
+        （撤回会连后来的改动一起回退，确认时要说明，撤回前另存一份备份）；另存那种撤回不写文件，不算。"""
         name, src = self._book_src(nb)
         u = self.undo_brief(src)
         if not u:
@@ -3877,7 +4313,7 @@ class App:
                 return {"ok": False, "action": "nothing", "message": "没有可撤回的修改了。", "warning": None, "id": nb,
                         "file": info["file"], "left": 0}
             if rid and rid != info["id"]:
-                raise Conflict("要撤回的那一次已经变了（可能在别的设备上撤回过）：没撤回。再点一次撤回看看。")
+                raise Conflict("撤回记录已变化（可能已在其他设备撤回），未执行操作，请重试")
             if expect_changed is not None and bool(expect_changed) != info["changed"]:
                 raise Conflict("这个文件在你确认之后又改过了：没撤回。再点一次撤回，确认时会说明。")
             aside = None
@@ -3885,7 +4321,7 @@ class App:
                 try:
                     aside = self.keeper.aside(src, NOTE_ASIDE)
                 except KeepError as e:
-                    raise ValueError(f"撤回前没能把现在这份另留一份（{e}）：没撤回，文件没动。") from None
+                    raise ValueError(f"无法备份当前版本（{e}），已取消撤回，文件未改动") from None
             r = self.keeper.undo(src)
             out = {"ok": bool(r["ok"]), "action": r["action"], "message": r["message"], "id": nb, "mode": info["mode"],
                    "file": info["file"], "back": info.get("back"), "left": r["left"], "aside": aside["copy"] if aside else None,
@@ -3898,7 +4334,7 @@ class App:
                     try:
                         out["summary"] = self.update_document(nb, src, undo=True)
                     except (ValueError, OSError) as e:
-                        warns.append(f"电脑上的文件已经撤回了，但平板上这本没换成（{e}）：点右上角的「更新这本」再试")
+                        warns.append(f"电脑上的文件已经撤回了，但平板上的这本无法更新（{e}）：点右上角的「更新这本」再试")
             elif r["action"] == "switched":
                 orig = Path(r["path"])
                 if orig.is_file():
@@ -4600,8 +5036,32 @@ def qr_svg(text):
 
 # ---------------------------------------------------------------- HTTP
 
+# 压缩哪些回话：文字类的（页面、脚本、样式、JSON）。图片、字体本来就是压过的，不再压。
+GZIP_TYPES = ("text/", "application/json", "application/javascript", "application/manifest+json", "image/svg+xml")
+GZIP_MIN = 1024      # 比这还小的不压：省不了多少
+GZIP_LEVEL = 5
+STATIC_GZ = {}       # 静态文件压好的结果：路径 → (ETag, 压好的字节)，文件变了重压
+
+
+def static_etag(f):
+    """静态文件的版本记号：改动时间加大小。文件没变，浏览器带着它来问，回「没变」（304），不用重下。"""
+    st = f.stat()
+    return f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+
+
+def etag_matches(header, etag):
+    """If-None-Match 里有没有这个记号（按弱比较：不管 W/ 前缀）。"""
+    want = etag.strip().removeprefix("W/")
+    return any(part.strip().removeprefix("W/") in (want, "*") for part in (header or "").split(","))
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "InkThink/0.2"
+    # HTTP/1.1：一条连接上接着来好几次请求。默认的 1.0 每个请求都重新建连接，在家里的局域网感觉不出来，
+    # 远程（2026-11-21 用户从外面经中转连回家，一来一回约 0.75 秒）每个文件、每次翻页都多等一个来回。
+    # 这样写的前提：每句回话都带 Content-Length（都经 send_bytes），请求体都读完（_drain）。
+    protocol_version = "HTTP/1.1"
+    timeout = 120  # 连接闲着这么久没有下一个请求就关掉，不让线程一直占着
     app: App = None
 
     def log_message(self, fmt, *args):
@@ -4673,6 +5133,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": str(e), "conflict": True}, 409)
         except PageGone as e:
             self.send_json({"error": str(e), "pageGone": True}, 410)
+        except OnceGone as e:
+            self.send_json({"error": str(e), "onceGone": True}, 410)
         except TargetGone as e:
             self.send_json({"error": str(e), "gone": e.label}, 410)
         except TargetUnset as e:
@@ -4700,27 +5162,50 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._body_read = True
         try:
-            left = min(int(self.headers.get("Content-Length") or 0), 64 * 1024 * 1024)
+            total = int(self.headers.get("Content-Length") or 0)
+            left = min(total, 64 * 1024 * 1024)
+            if total > left or self.headers.get("Transfer-Encoding"):
+                self.close_connection = True  # 请求体没法读干净：这条连接回完话就关，不接着用
             while left > 0:
                 chunk = self.rfile.read(min(left, 65536))
                 if not chunk:
                     break
                 left -= len(chunk)
         except (ValueError, OSError):
-            pass
+            self.close_connection = True
+
+    def accepts_gzip(self):
+        return "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
 
     def send_bytes(self, data, ctype, status=200, headers=None):
         self._drain()
+        headers = dict(headers or {})
+        # 文字类的回话，客户端说能解压就压了再发（页面脚本、本子和笔迹的 JSON 能小七八成）
+        if ("Content-Encoding" not in headers and len(data) >= GZIP_MIN and ctype.startswith(GZIP_TYPES)
+                and self.accepts_gzip()):
+            data = gzip.compress(data, GZIP_LEVEL)
+            headers.update({"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
         try:
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
-            for k, v in (headers or {}).items():
+            for k, v in headers.items():
                 self.send_header(k, v)
             self.end_headers()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError) as e:
             raise ClientGone() from e
         self._write(data)
+
+    def send_not_modified(self, headers):
+        """回「没变」（304）：没有正文，浏览器接着用它存着的那一份。"""
+        self._drain()
+        try:
+            self.send_response(304)
+            for k, v in headers.items():
+                self.send_header(k, v)
+            self.end_headers()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError) as e:
+            raise ClientGone() from e
 
     def send_json(self, obj, status=200):
         body = obj if isinstance(obj, (bytes, str)) else json.dumps(obj, ensure_ascii=False)
@@ -4745,9 +5230,24 @@ class Handler(BaseHTTPRequestHandler):
         f = (STATIC / rel).resolve()
         if STATIC.resolve() not in f.parents or not f.is_file():
             return self.send_json({"error": "not found"}, 404)
+        # 字体不会变，让浏览器一直存着。别的文件每次都来问一声（no-cache），带着版本记号：没变就回 304，不重下
+        # （以前没有记号，每次打开页面都把一兆左右的脚本和样式整个重下一遍）。
         cache = "public, max-age=31536000, immutable" if f.suffix == ".woff2" else "no-cache"
-        self.send_bytes(f.read_bytes(), CONTENT_TYPES.get(f.suffix, "application/octet-stream"), 200,
-                        {"Cache-Control": cache})
+        etag = static_etag(f)
+        ctype = CONTENT_TYPES.get(f.suffix, "application/octet-stream")
+        headers = {"Cache-Control": cache, "ETag": etag}
+        zipped = ctype.startswith(GZIP_TYPES) and self.accepts_gzip()
+        if ctype.startswith(GZIP_TYPES):
+            headers["Vary"] = "Accept-Encoding"
+        if etag_matches(self.headers.get("If-None-Match"), etag):
+            return self.send_not_modified(headers)
+        data = f.read_bytes()
+        if zipped and len(data) >= GZIP_MIN:
+            kept = STATIC_GZ.get(f)
+            if not kept or kept[0] != etag:
+                kept = STATIC_GZ[f] = (etag, gzip.compress(data, GZIP_LEVEL))
+            data, headers["Content-Encoding"] = kept[1], "gzip"
+        self.send_bytes(data, ctype, 200, headers)
 
     def qr_page(self):
         if not self.is_local:
@@ -4756,7 +5256,7 @@ class Handler(BaseHTTPRequestHandler):
         blocks = []
         for n, ip in enumerate(lan_ips()):
             url = f"http://{ip}:{app.port}/?k={app.code}"
-            hint = "先试这个（这次的 IP 地址）" if n == 0 else "上面那个打不开再试"
+            hint = "先试这个（这次的 IP 地址）" if n == 0 else "上一个打不开再试"
             blocks.append(f'<div class="b"><div class="q">{qr_svg(url)}</div><p><b>{hint}</b><br><code>{url}</code></p></div>')
         stable = app.stable_url()
         if stable:
@@ -4766,14 +5266,14 @@ class Handler(BaseHTTPRequestHandler):
         html = f"""<!doctype html><meta charset="utf-8"><title>ThinkPaper 连接平板</title>
 <style>body{{font:16px/1.5 "Microsoft YaHei",sans-serif;margin:32px;color:#222;background:#faf8f3}}
 .b{{display:inline-block;margin:0 32px 24px 0;vertical-align:top}}.q svg{{width:260px;height:260px;background:#fff}}
-code{{font-size:15px;user-select:all}}</style>
+h2,h3{{font-size:16px;font-weight:600}}code{{font-size:16px;user-select:all}}</style>
 <h2>用平板扫码打开草稿纸</h2>
-<p>平板和这台电脑要连同一个 Wi-Fi。已连上的 Claude Code 对话：{escape_html(names)}</p>
+<p>平板和这台电脑要连同一个 Wi-Fi。已连上的对话：{escape_html(names)}</p>
 {''.join(blocks) or '<p>没找到局域网地址，检查电脑是否连着 Wi-Fi。</p>'}
 <p style="color:#777">扫了打不开时：确认 Windows 防火墙已允许（见 inkthink\\README.md 的「出了问题」一节）；有些公共/校园 Wi-Fi 禁止设备互访，可改用电脑开的移动热点。</p>
 <h3>设备与安全</h3>
-<p style="color:#555">扫码打开过的设备会换到一个只属于它的凭据。断开一台设备时会同时换访问码（它可能还记着旧地址）；你别的设备照常用，新设备扫新的二维码。</p>
-<div id="devs">读取中…</div>
+<p style="color:#555">每台扫码设备都会获得独立授权。断开某台设备时会同时更换访问码；其他已连设备不受影响，新设备需重新扫码。</p>
+<div id="devs">加载中…</div>
 <p><button onclick="act('/bridge/code/rotate','换了访问码之后，新设备要扫新的二维码。确定换？')">更换访问码</button>
  <button onclick="act('/bridge/stop','停止草稿纸服务？平板会连不上，插件也不会自动重新启动；要再用就在对话里输入 /ink。')">停止服务</button></p>
 <script>
@@ -4781,7 +5281,7 @@ async function act(path, ask, body) {{
   if (!confirm(ask)) return;
   const r = await fetch(path, {{method: 'POST', headers: {{'Content-Type': 'application/json'}}, body: JSON.stringify(body || {{}})}});
   if (path === '/bridge/stop') {{ document.body.innerHTML = '<h2>服务已停止</h2><p>要再用，在 Claude Code 对话里输入 /ink。</p>'; return; }}
-  if (!r.ok) {{ alert((await r.json()).error || '没成功'); return; }}
+  if (!r.ok) {{ alert((await r.json()).error || '无法完成操作'); return; }}
   location.reload();
 }}
 fetch('/bridge/devices').then(r => r.json()).then(d => {{
@@ -4804,7 +5304,7 @@ fetch('/bridge/devices').then(r => r.json()).then(d => {{
   box.appendChild(table);
 }});
 </script>
-<p style="color:#777"><a href="?lang=zh">中文</a> · <a href="?lang=en">English</a></p>
+<p style="color:#777"><a href="?lang=zh">中文</a> / <a href="?lang=en">English</a></p>
 <script src="/static/i18n.js"></script>"""
         self.send_bytes(html.encode("utf-8"), "text/html; charset=utf-8", 200, {"Cache-Control": "no-store"})
 
@@ -4850,7 +5350,25 @@ def api_notebooks(h, q):
 
 
 def api_notebook(h, q):
-    h.send_json(h.app.notebook_info(q.get("nb", "scratch")))
+    nb, key = q.get("nb", "scratch"), q.get("key")
+    gen = _gen_arg(q)
+    if key and gen is not None and nb.startswith("book:"):
+        nb = h.app.current_nb(nb)
+        key = h.app.key_now(nb, key, gen)
+        if key is None:
+            raise KeyError("原来那一页已经不在了")
+    info = h.app.notebook_info(nb)
+    if key:
+        info["at"] = next((i for i, p in enumerate(info["pageInfo"]) if p["key"] == key), None)
+        if info["at"] is None:
+            raise KeyError("找不到那一页")
+    h.send_json(info)
+
+
+def api_answer_full(h, q):
+    req = h.read_json()
+    h.send_json(h.app.answer_full(str(req.get("nb") or ""), str(req.get("key") or ""), str(req.get("id") or ""),
+                                  h.headers.get("X-Client", "")[:40], _gen_arg(req), req.get("rev")))
 
 
 def api_add_page(h, q):
@@ -4859,7 +5377,7 @@ def api_add_page(h, q):
 
 def api_get_page(h, q):
     """第 i 页的数据；回话头 X-Page-Key 是这一页的键（2026-11-17）：平板记住手上这一页是哪一页，存的时候按键存。
-    书页另有 X-Page-Gen：这时这本书原地更新过几次，平板存这一页、取它的回答时带回来（书在那之后更新过，服务按新旧页对照换键）。"""
+    文档页另有 X-Page-Gen：这时这本书原地更新过几次，平板存这一页、取它的回答时带回来（书在那之后更新过，服务按新旧页对照换键）。"""
     key, gen, text = h.app.page_for_tablet(q.get("nb", "scratch"), int(q.get("i", 0)))
     head = {"Cache-Control": "no-store", "X-Page-Key": key}
     if gen is not None:
@@ -4873,13 +5391,13 @@ def _gen_arg(q):
     if g in (None, ""):
         return None
     if not str(g).isdigit():
-        raise ValueError("gen 不对")
+        raise ValueError("页面版本已过期，请刷新重试")
     return int(g)
 
 
 def api_put_page(h, q):
     """存一页。带 key（这一页的键，2026-11-17 起的平板页面都带）就按键存（App.put_page）：回话里 at 是它现在是第几页，
-    那一页已经删掉了时 deleted 为 true（字存进了删掉的那一页）。书页再带 gen：书在平板取那一页之后更新过，按新旧页对照换键再存，
+    那一页已经删掉了时 deleted 为 true（字存进了删掉的那一页）。文档页再带 gen：书在平板取那一页之后更新过，按新旧页对照换键再存，
     回话里 key 是实际存到的键、gen 是现在更新过几次。不带 key 的旧页面照旧按页码存，回话照旧。"""
     key = q.get("key") or None
     res = h.app.put_page(q.get("nb", "scratch"), int(q.get("i", 0)), h.read_body(limit=40 * 1024 * 1024),
@@ -4903,7 +5421,7 @@ def api_pending(h, q):
 def api_book_page(h, q):
     nb = q.get("nb", "")
     if not nb.startswith("book:") or fitz is None:
-        raise KeyError("不是书页")
+        raise KeyError("不是文档页")
     e = h.app.page_entry(nb, int(q.get("i", 0)))
     if "pdf" not in e:
         raise KeyError("这一页是插入的空白纸，没有底图")
@@ -4961,7 +5479,7 @@ def api_page_delete(h, q):
 
 
 def api_page_move(h, q):
-    """抽屉里拖缩略图换页序：{nb, from, to, key}，把第 from 页挪到第 to 页（都从 0 起，to 按挪完以后的位置算）。
+    """侧边栏里拖缩略图换页序：{nb, from, to, key}，把第 from 页挪到第 to 页（都从 0 起，to 按挪完以后的位置算）。
     只改页序，各页的笔迹文件不动；key 是平板以为第 from 页是哪一页，对不上就不挪（400）。和插页、删页一样返回挪完后的页号和这本的样子。"""
     app = h.app
     req = h.read_json()
@@ -4972,7 +5490,7 @@ def api_page_move(h, q):
 
 def api_page_copy(h, q):
     """复制这一页（2026-11-18）：{nb, page, key, mode}，接在它后面；key 是平板以为第 page 页是哪一页，按它找。
-    mode：all 全部照样、noai 不带 AI 的蓝字、ink 只留黑笔。只复制空白纸（书页、推送的页 400）。返回新页的页码和这本的样子。"""
+    mode：all 全部照样、noai 不带 AI 的蓝字、ink 只留黑笔。只复制空白纸（文档页、推送的页 400）。返回新页的页码和这本的样子。"""
     app = h.app
     req = h.read_json()
     nb = str(req.get("nb") or "scratch")
@@ -4983,7 +5501,7 @@ def api_page_copy(h, q):
 
 def api_notebook_copy(h, q):
     """复制这本（2026-11-18）：{nb, mode, base, suffix}。base、suffix：副本的名字「base suffix」（平板按界面的语言给，
-    英文界面是「Notes copy」；不给就是「原名 副本」），重名的再加 2、3……。返回 {id, title} 和抽屉的样子（folders、top）。"""
+    英文界面是「Notes copy」；不给就是「原名 副本」），重名的再加 2、3……。返回 {id, title} 和侧边栏的样子（folders、top）。"""
     app = h.app
     req = h.read_json()
     nb = str(req.get("nb") or "")
@@ -5038,7 +5556,7 @@ def api_upload(h, q):
     raw = (q.get("name") or "文档.pdf").replace("\\", "/").split("/")[-1]
     name = "".join(c for c in raw if c.isprintable() and c not in '<>:"|?*').strip() or "文档.pdf"
     if Path(name).suffix.lower() not in IMPORT_EXT:
-        raise ValueError(f"可以导入 {IMPORT_KINDS}")
+        raise ValueError(f"仅支持 {IMPORT_KINDS}")
     body = h.read_body(limit=400 * 1024 * 1024)
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / name
@@ -5085,22 +5603,35 @@ def api_send(h, q):
     req = json.loads(h.read_body(limit=30 * 1024 * 1024))
     nb = str(req.get("nb") or "scratch")
     app.ensure_shareable(nb)
+    if req.pop("only", False):
+        req["only"] = True
+        if not any(g.get("inSel") and g.get("n", 0) > g.get("erased", 0) for g in req.get("groups") or []):
+            raise ValueError("没有选中笔迹")
     # 平板带了这一页的键（2026-11-17）：按键找它现在是第几页，页序在别处改过、平板还没刷新时也交对那一页；删掉了就不交
     req["page"] = app.page_now(nb, req.get("page") or 0, req.pop("key", None))
     # 这本的对话；原对话不在了先问。推送本子里记了是谁推的页：发回推这一页的对话（2026-11-17）
-    s = app.send_target(nb, str(req.get("target") or ""), app.page_key(nb, req["page"]))
-    target = req["target"] = s["sid"]
-    sub_id, _ = app.save_submission(req)
-    b.enqueue(target, sub_id)
-    app.progress(sub_id, "sent", target)
-    stamps = [max(g.get("t1") or 0, g.get("erasedAt") or 0) for g in req.get("groups") or []]
-    if stamps:  # 整页都交上去了：这个对话再整本检测时，这一页之前的笔迹不再算新写的
-        app.mark_seen(nb, {app.page_key(nb, int(req.get("page") or 0)): max(stamps)}, target)
+    with app.send_lock:
+        s = app.send_target(nb, str(req.get("target") or ""), app.page_key(nb, req["page"]), once=str(req.pop("once", "") or ""))
+        target = req["target"] = s["sid"]
+        sub_id, _ = app.save_submission(req)
+        meta = app.load_submission(sub_id)
+        key = meta["page_key"]
+        with app.file_lock, b.cond:
+            previous = [] if meta.get("only") else [
+                (source, old) for source, old, pending in app.waiting_pages(nb, key) if not pending.get("only")]
+            b.enqueue(target, sub_id, {"nb": nb, "key": key})
+            replaced = 0
+            for source, old in previous:
+                if b.withdraw(source, old, force=True):
+                    app.progress(old, "dropped", source)
+                    replaced += 1
+            app.progress(sub_id, "sent", target)
+            app.mark_submission_seen(meta, target)
     label = s["label"]
     print(f"[投递] → {label} · {sub_id}")
     # 连同交上去的长回答卡片上的红字：{长回答 id: [红字 id]}，平板记下这一轮（圈号上的红点没了）
-    cards = {c["id"]: c["marks"] for c in app.load_submission(sub_id).get("cards") or [] if c.get("id")}
-    h.send_json({"id": sub_id, "target": target, "label": label, "cards": cards})
+    cards = {c["id"]: c["marks"] for c in meta.get("cards") or [] if c.get("id")}
+    h.send_json({"id": sub_id, "target": target, "label": label, "cards": cards, "replaced": replaced})
 
 
 def api_events(h, q):
@@ -5133,7 +5664,9 @@ def api_new_pages(h, q):
     nb, keys, key = q.get("nb", "scratch"), [], q.get("key") or None
     # key：平板眼前这一页的键（2026-11-17）。推送本子里各页可能发往不同的对话：按眼前这一页发往的那个算「新写的」，
     # 只数和它发往同一个对话的页（几页一起交时都交给它）
-    h.send_json({"pages": h.app.new_pages(nb, h.app.seen_sid(nb, key), keys, h.app.push_group_keys(nb, key)), "keys": keys})
+    # 临时交给另一个对话时，按它看过哪些笔迹算新页，推送页的分组照旧。
+    sid = q.get("once") or h.app.seen_sid(nb, key)
+    h.send_json({"pages": h.app.new_pages(nb, sid, keys, h.app.push_group_keys(nb, key)), "keys": keys})
 
 
 def api_send_all(h, q):
@@ -5144,7 +5677,7 @@ def api_send_all(h, q):
     app.ensure_shareable(nb)
     # key：平板眼前这一页的键（2026-11-17）：推送本子里几页一起交，按眼前这一页发往的对话算
     key = req.get("key") if isinstance(req.get("key"), str) and layout.KEY_RE.match(req["key"]) else None
-    s = app.send_target(nb, str(req.get("target") or ""), key)
+    s = app.send_target(nb, str(req.get("target") or ""), key, once=str(req.get("once") or ""))
     target = s["sid"]
     sub_id, _, count = app.scan(nb, only_new=bool(req.get("only_new")), target=target, origin="tablet",
                                 only_keys=app.push_group_keys(nb, key), size=req.get("size"))
@@ -5177,7 +5710,7 @@ def api_redo(h, q):
     page = json.loads(app.load_page(nb, i))
     a = next((x for x in page.get("ai") or [] if isinstance(x, dict) and x.get("id") == req.get("id")), None)
     if not a or not is_badge(a) or a.get("dismissed") or not str(a.get("text") or "").strip():
-        raise ValueError("这一页上没有这条回答了（可能擦掉了），没法重写")
+        raise ValueError("这一页上没有这条回答了（可能已擦掉），无法重写")
     author = a.get("author") if isinstance(a.get("author"), dict) else {}
     alive = {s["sid"]: s for s in b.alive()}
     s = alive.get(str(author.get("sid") or "")) or app.send_target(nb, str(req.get("target") or ""), key)
@@ -5376,7 +5909,7 @@ def api_notebook_delete(h, q):
 
 
 def api_folders(h, q):
-    """抽屉里的文件夹（只是归类）：folders [{id, name, items, folded?, ordered?}]，items 里只有现在还在的本子、按抽屉里的先后；
+    """侧边栏里的文件夹（只是归类）：folders [{id, name, items, folded?, ordered?}]，items 里只有现在还在的本子、按侧边栏里的先后；
     top 是最外层从上到下的顺序（2026-11-18，见 folder_view）。"""
     h.send_json(h.app.folder_view())
 
@@ -5386,7 +5919,7 @@ def api_folder_new(h, q):
     app, req = h.app, h.read_json()
     nb = str(req.get("nb") or "")
     if nb and (nb in folders.FIXED or nb not in app.nb_ids()):
-        raise ValueError("草稿本不能放进文件夹" if nb in folders.FIXED else f"没有这个本子：{nb}")
+        raise ValueError("草稿本无法移入文件夹" if nb in folders.FIXED else f"没有这个本子：{nb}")
 
     def make(items):
         fd = folders.create(items, req.get("name"))
@@ -5408,8 +5941,23 @@ def api_folder_rename(h, q):
 def api_folder_delete(h, q):
     """删文件夹：里面的本子回到外面，本子本身不动（最外层排过顺序的，排在文件夹原来的位置上）。"""
     app, req = h.app, h.read_json()
-    seq = app.nb_seq()
-    fd = app.change_folders(lambda items: folders.delete(items, str(req.get("id") or ""), seq))
+    fid = str(req.get("id") or "")
+
+    class FolderNotEmpty(Exception):
+        pass
+
+    def remove(items):
+        # 在改文件夹的同一把锁里再看一次，别的平板刚放进来的本子也算。
+        seq = app.nb_seq()
+        fd = folders.find(items, fid)
+        if req.get("onlyEmpty") and folders.folder_items(fd, seq):
+            raise FolderNotEmpty(dict(fd, items=folders.folder_items(fd, seq)))
+        return folders.delete(items, fid, seq)
+
+    try:
+        fd = app.change_folders(remove)
+    except FolderNotEmpty as e:
+        return h.send_json({"folder": e.args[0]}, 409)
     print(f"[文件夹] 删掉「{fd['name']}」，{len(fd['items'])} 本回到外面")
     h.send_json(app.folder_view())
 
@@ -5426,7 +5974,7 @@ def api_folder_move(h, q):
 
 
 def api_folder_place(h, q):
-    """改上下顺序（2026-11-18：抽屉里拖动、「⋯」里的上移下移）：把 id（一本或一个文件夹）排到 into 这一层（空是最外层，
+    """改上下顺序（2026-11-18：侧边栏里拖动、「⋯」里的上移下移）：把 id（一本或一个文件夹）排到 into 这一层（空是最外层，
     文件夹的 id 是那个文件夹里）的 after 后面；after 为空排在最前，after 不在那一层里就排在 before 前面，都不在排在最后。
     本子换了层的顺带放进、移出文件夹。顺序记在 folders.json，各台设备一样。"""
     app, req = h.app, h.read_json()
@@ -5554,18 +6102,36 @@ def bridge_status_of(app, sid):
 
 
 def bridge_status(h, q):
+    if q.get("withdrawn") == "1":
+        sid = q.get("sid", "")
+        h.send_json({"withdrawn": h.app.bridge.recent_withdrawn([sid]).get(sid, [])})
+        return
     h.send_json(bridge_status_of(h.app, q.get("sid", "")))
 
 
 def bridge_poll(h, q):
-    app, sid = h.app, q.get("sid", "")
-    if not app.bridge.touch(sid):
-        return h.send_json({"unknown": True})
-    sub_id = app.bridge.pop(sid, lease=q.get("ack") == "1")
-    if not sub_id:
-        return h.send_json({})
-    text = (app.data / "submissions" / sub_id / "message.txt").read_text("utf-8")
-    h.send_json({"submission": {"id": sub_id, "text": text}})
+    multi = "sids" in q
+    if multi:
+        # 查询参数已经解码过一层。先按逗号分开，再还原每个编号里的逗号、百分号等字符。
+        sids = list(dict.fromkeys(unquote(sid) for sid in q["sids"].split(",") if sid))
+    else:
+        sids = [q.get("sid", "")]
+    try:
+        wait = float(q.get("wait") or 0)
+    except ValueError:
+        wait = 0
+    sid, sub, unknown = h.app.bridge.poll_queues(sids, lease=q.get("ack") == "1", wait=wait)
+    reply = {}
+    if unknown:
+        reply["unknown"] = unknown if multi else True
+    if sub:
+        text = (h.app.data / "submissions" / sub / "message.txt").read_text("utf-8")
+        reply["submission"] = {"id": sub, "text": text}
+        if multi:
+            reply["sid"] = sid
+    if multi:
+        reply["withdrawn"] = h.app.bridge.recent_withdrawn(sids)
+    h.send_json(reply)
 
 
 def bridge_ack(h, q):
@@ -5582,7 +6148,12 @@ def bridge_progress(h, q):
     app, req = h.app, h.read_json()
     sid = str(req.get("sid") or "")
     stage = str(req.get("stage") or "")
-    ok = stage in ("queued", "reading", "working", "done") and app.progress(str(req.get("id") or ""), stage, sid)
+    sub = str(req.get("id") or "")
+    if stage == "unreachable":
+        with app.file_lock, app.bridge.cond:
+            ok = sub in app.bridge.queues.get(sid, ()) and app.progress(sub, stage, sid)
+    else:
+        ok = stage in ("queued", "reading", "working", "done") and app.progress(sub, stage, sid)
     h.send_json({"ok": bool(ok)})
 
 
@@ -5667,6 +6238,7 @@ def bridge_reply(h, q):
     if author:
         entry["author"] = author
     app.add_pending(meta["nb"], meta["key"], entry)
+    app.echo_full_reply(meta["nb"], meta["key"], entry, (req["items"][k - 1] for k, _ in kept))
     if results:  # 回报了的不再在之后的消息里提醒（B 组⑤）
         app.settle_owed([it["ref"] for it in results])
     missing = app.reads_owed(meta, items)  # 红笔那几组、回应到的那几组还缺读法的：点名，不拦（B 组④）
@@ -5714,7 +6286,7 @@ def bridge_show(h, q):
 
 def bridge_import(h, q):
     """ink_import：导入一份文档；导入过的（或指定替换某本）原地更新。另存出来的新文件（ink_edit 选了另存）导入时，
-    原文件那本跟着换成它。原地更新时原文件自上次导入后变了、却没先留底：结果里带一句提醒（remind），不拦。
+    原文件那本跟着换成它。原地更新时原文件自上次导入后变了、却没先备份：结果里带一句提醒（remind），不拦。
 
     要落到的那本「只在本地」（2026-11-16 用户定「拦住，也不列名字」）：拒绝，什么都不写——同一个原文件再导入时也不悄悄另建一本；
     Claude 明说 as_new 才另建（只在本地的那本不动）。同一个原文件导入成了几本时，先落到不是只在本地的那本。"""
@@ -5896,7 +6468,7 @@ def bridge_ask_wait(h, q):
 
 
 def bridge_edit(h, q):
-    """Claude 改文件之前（ink_edit）：带 mode（overwrite / saveas）就直接办（覆盖前留底，或另存一份）；没带就在平板顶上问
+    """Claude 改文件之前（ink_edit）：带 mode（overwrite / saveas）就直接办（覆盖前备份，或另存一份）；没带就在平板顶上问
     覆盖还是另存，返回 {ask: 卡片编号}，插件再连着调 /bridge/edit-wait 等；平板不在线返回 {offline, text}。"""
     app, req = h.app, h.read_json()
     sid, path, mode = str(req.get("sid") or ""), req.get("path"), req.get("mode")
@@ -5961,6 +6533,7 @@ API = {
     ("POST", "/api/where"): api_where,
     ("POST", "/api/send-all"): api_send_all,
     ("POST", "/api/redo"): api_redo,
+    ("POST", "/api/answer/full"): api_answer_full,
     ("GET", "/api/new-pages"): api_new_pages,
     ("GET", "/api/figure"): api_figure,
     ("GET", "/api/confirms"): api_confirms,
@@ -6099,6 +6672,15 @@ def main():
             print(f"  {app.stable_url()}   ← 固定地址，IP 变了也能用（有的网络不支持）")
     print(f"电脑上看二维码：http://127.0.0.1:{app.port}/qr")
     print(f"数据：{app.data}    PDF 书：{app.books}")
+    def watch_queues():
+        while True:
+            time.sleep(5)
+            try:
+                app.sweep_unreachable()
+            except Exception as e:  # noqa: BLE001 - 这一次没查成，下一次接着查；这个线程不能停
+                print(f"[投递] 检查没人接的页时出错：{e}")
+
+    threading.Thread(target=watch_queues, daemon=True).start()
     backup.start_loop(app.data, app.books)  # 每天一份备份，放 data/backups/daily/
     threading.Thread(target=ocr.warm, daemon=True).start()  # 本机 PP-OCR 先把模型读进来，第一次发送不用等
     if app.paper_dir:

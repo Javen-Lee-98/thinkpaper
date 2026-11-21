@@ -1,7 +1,7 @@
 // 「这本发往」的列表认得出是哪个对话（《产品定义》第 2 节，2026-11-14 用户定）：按项目文件夹分组，文件夹名做小标题；
-// 每个对话一行两行字——最近在那个对话里打的一句话（还没打过字的写「还没打过字」），下面小字写什么时候开的 · 多久前活跃 ·
+// 每个对话一行两行字——最近在那个对话里打的一句话（还没打过字的写「还没打过字」），下面小字写什么时候开的 多久前活跃 ·
 // 执行过 /ink；现在发往的打 ✓、白底加粗边框；不同地方的同名文件夹，小标题带上上一级文件夹名；选了以后真的发到选的那个；
-// 抽屉里那一行、「已交给……」的提示、导入面板的对话下拉框用同一套叫法（文件夹名，同一个文件夹几个对话时加那句话的开头）。
+// 抽屉里那一行、「已发给……」的提示、导入面板的对话下拉框用同一套叫法（文件夹名，同一个文件夹几个对话时加那句话的开头）。
 // 列表的截图存在 <临时目录>/target-pick/out/ 下。
 // 跑法：node tests/browser/target_pick.mjs [临时目录]；有一项不对退出码 1。
 import { join } from 'node:path';
@@ -35,11 +35,12 @@ const startText = (ms) => {
   const d = new Date(ms), now = new Date(), p2 = (n) => String(n).padStart(2, '0');
   const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   const diff = Math.round((day(now) - day(d)) / 86400000), hm = `${p2(d.getHours())}:${p2(d.getMinutes())}`;
-  return diff === 0 ? `今天 ${hm}` : diff === 1 ? `昨天 ${hm}` : `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
+  const year = now.getFullYear() === d.getFullYear() ? '' : d.getFullYear() + '年';
+  return diff === 0 ? `今天 ${hm}` : diff === 1 && !year ? `昨天 ${hm}` : `${year}${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
 };
 const drawer = async (open) => { if ((await T.visible('#drawer')) !== open) await T.tap('#nbChip'); await T.sleep(300); };
 const items = () => js(`[...document.querySelectorAll('#targetPickList > *')].map((e) => ({ cls: e.className, sid: e.dataset.sid || '', id: e.id,
-  l1: (e.querySelector('.tp-l1') || {}).textContent || '', l2: (e.querySelector('.tp-l2') || {}).textContent || '', none: Boolean(e.querySelector('.tp-l1.none')),
+  l1: (e.querySelector('.tp-l1') || {}).textContent || '', l2: [...e.querySelectorAll('.tp-l2 > span')].map((part) => part.textContent).join(' '), none: Boolean(e.querySelector('.tp-l1.none')),
   check: Boolean(e.querySelector('.tp-check')), on: e.classList.contains('on'), text: e.textContent }))`);
 const sentToNow = async () => { const got = []; for (const s of SESS) if (await T.poll(s.sid)) got.push(s.sid); return got.join('+'); };
 const sentTo = async () => { for (let i = 0; i < 40; i++) { const got = await sentToNow(); if (got) return got; await T.sleep(250); } return ''; };
@@ -59,23 +60,23 @@ const heads = L.filter((r) => r.cls === 'tp-folder').map((r) => r.text);
 T.ok('按文件夹分组：最近有人打字的文件夹在前；两个叫 idea 的文件夹在不同地方，小标题带上一级文件夹名', JSON.stringify(heads) === JSON.stringify(['idea（work）', 'paper', 'idea（other）']), heads);
 T.ok('每个对话排在自己的文件夹下面，组里最近打字的在前', L.slice(0, 7).map((r) => r.sid || r.text).join() === 'idea（work）,A1,A2,paper,B,idea（other）,C', L.map((r) => r.sid || r.text));
 const by = Object.fromEntries(L.filter((r) => r.sid).map((r) => [r.sid, r]));
-T.ok('A1：第一行是最近在那个对话里打的那句话；下面小字写什么时候开的 · 多久前活跃 · 执行过 /ink', by.A1.l1 === '先看周末的第二条路线安排怎么样' && !by.A1.none
-  && by.A1.l2 === `${startText(START_A1)} 开的 · 刚刚活跃 · 执行过 /ink`, by.A1);
-T.ok('A2：还没打过字的照写「还没打过字」（淡一点）；下面写什么时候开的（26 小时前开的）、没执行过 /ink 就不写', by.A2.l1 === '还没打过字' && by.A2.none
-  && /^(昨天|\d+月\d+日) \d\d:\d\d 开的 · (刚刚|\d+ 分钟前)活跃$/.test(by.A2.l2) && by.A2.l2.startsWith(startText(START_A2)), by.A2);
-T.ok('插件没报什么时候开的（B、C）：不写这一段，不编', /^(刚刚|\d+ 分钟前)活跃$/.test(by.B.l2) && /^(刚刚|\d+ 分钟前)活跃$/.test(by.C.l2) && by.B.l1 === '论文第二节的图' && by.C.l1 === '还没打过字', [by.B, by.C]);
+T.ok('A1：第一行是最近在那个对话里打的那句话；下面小字写什么时候开的 多久前活跃 执行过 /ink', by.A1.l1 === '先看周末的第二条路线安排怎么样' && !by.A1.none
+  && by.A1.l2 === `${startText(START_A1)} 开的 刚刚活跃 执行过 /ink`, by.A1);
+T.ok('A2：还没发过消息的照写「还没发过消息」（淡一点）；下面写什么时候开的（26 小时前开的）、没执行过 /ink 就不写', by.A2.l1 === '还没发过消息' && by.A2.none
+  && /^(昨天|(?:\d+年)?\d+月\d+日) \d\d:\d\d 开的 (刚刚|\d+ 分钟前)活跃$/.test(by.A2.l2) && by.A2.l2.startsWith(startText(START_A2)), by.A2);
+T.ok('插件没报什么时候开的（B、C）：不写这一段，不编', /^(刚刚|\d+ 分钟前)活跃$/.test(by.B.l2) && /^(刚刚|\d+ 分钟前)活跃$/.test(by.C.l2) && by.B.l1 === '论文第二节的图' && by.C.l1 === '还没发过消息', [by.B, by.C]);
 T.ok('还没选过：没有哪一行打着 ✓、是选中的样子', !['A1', 'A2', 'B', 'C'].some((s) => by[s].check || by[s].on), L);
 const tail = L.slice(-2);
-T.ok('最下面隔开一项「不发给 Claude（只在本地）」', tail[0].cls === 'tp-sep' && tail[1].id === 'tpLocal' && tail[1].l1 === '不发给 Claude（只在本地）', tail);
+T.ok('最下面隔开一项「不发给 AI（只在本地）」', tail[0].cls === 'tp-sep' && tail[1].id === 'tpLocal' && tail[1].l1 === '不发给 AI（只在本地）', tail);
 const fit = await js(`(() => { const p = document.querySelector('#targetPick').getBoundingClientRect(); return p.left >= 0 && p.right <= innerWidth && p.top >= 0 && p.bottom <= innerHeight; })()`);
 T.ok('列表整个在屏幕里', fit);
 await T.shot('2-target-pick.png');
 
-// 3. 选同一个文件夹里还没打过字的 A2：那一行、写一笔点「AI」真的发到 A2，「已交给……」用同一套叫法
+// 3. 选同一个文件夹里还没打过字的 A2：那一行、写一笔点「AI」真的发到 A2，「已发给……」用同一套叫法
 await T.tap('#targetPickList button[data-sid=A2]', 800);
 const row3 = await T.text('#actTarget');
 const nameA2 = `idea（work）（${startText(START_A2)} 开的）`;
-T.ok('选 A2：那一行写 A2 的叫法（同一个文件夹几个对话，A2 还没打过字：写什么时候开的）', row3 === `这本发往：${nameA2} ▾` && (await js(`(window.__ink.S.nb.target || {}).sid`)) === 'A2', row3);
+T.ok('选 A2：那一行写 A2 的叫法（同一个文件夹几个对话，A2 还没发过消息：写什么时候开的）', row3 === `这本发往：${nameA2} ▾` && (await js(`(window.__ink.S.nb.target || {}).sid`)) === 'A2', row3);
 await drawer(false);
 await write();
 await js(`window.__toasts = []; new MutationObserver(() => { const t = document.querySelector('#toast'); if (!t.hidden) window.__toasts.push(t.textContent); })
@@ -84,7 +85,7 @@ await T.tap('#check');
 const got3 = await sentTo();
 T.ok('点「AI」：交给了选的 A2，别的对话都没收到', got3 === 'A2', got3);
 const said3 = await js(`window.__toasts`);
-T.ok('屏幕上方那句「已交给……」用同一套叫法', said3.includes(`已交给「${nameA2}」`), said3);
+T.ok('屏幕上方那句「已发给……」用同一套叫法', said3.some((t) => t.startsWith(`已发给「${nameA2}」`)), said3); // 这台设备头三次交，后面还跟一句「回答通常要一两分钟……」
 
 // 4. 再选另一个文件夹里唯一的那个对话（B）：只写文件夹名；真的发到 B
 await drawer(true);

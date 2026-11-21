@@ -67,11 +67,11 @@ s = await state();
 let t = await toastNow();
 T.ok('松手：「随笔」放进了「课题」（电脑上也记下了），影子没了，抽屉还开着', where(P1) === '课题' && s.ghost === 0 && s.lifted.length === 0 && s.drawer && s.drop.length === 0, [saved(), s]);
 T.ok('抓起后的松手不算点击：没有打开「随笔」', s.nb === 'scratch', s.nb);
-T.ok('屏幕上方一句「已放进「课题」」，带「撤销」', t && t.text === '已放进「课题」' && t.btn === '撤销' && t.top < 200, t);
+T.ok('屏幕上方一句「已移入「课题」」，带「撤销」', t && t.text === '已移入「课题」' && t.btn === '撤销' && t.top < 200, t);
 // 「撤销」：回到文件夹外面
 await T.tap('#toast button', 900);
 t = await toastNow();
-T.ok('点「撤销」：「随笔」回到文件夹外面，说一句；抽屉还开着', where(P1) === '' && t && t.text === '已放回文件夹外面' && (await state()).drawer, [saved(), t]);
+T.ok('点「撤销」：「随笔」回到文件夹外面，说一句；抽屉还开着', where(P1) === '' && t && t.text === '已移回文件夹外' && (await state()).drawer, [saved(), t]);
 
 // 2. 收着的文件夹：先把「旧的」折起来；拖着「随笔」停在它那一行上约 0.7 秒，它自己展开；松手放进去
 await T.tap(folderSel(F2), 600);
@@ -108,7 +108,7 @@ t = await toastNow();
 T.ok('松手：「想法」移出了文件夹，说「已移出文件夹」，带「撤销」', where(P2) === '' && t && t.text === '已移出文件夹' && t.btn === '撤销', [saved(), t]);
 await T.tap('#toast button', 900);
 t = await toastNow();
-T.ok('点「撤销」：「想法」回到「课题」', where(P2) === '课题' && t && t.text === '已放回「课题」', [saved(), t]);
+T.ok('点「撤销」：「想法」回到「课题」', where(P2) === '课题' && t && t.text === '已移回「课题」', [saved(), t]);
 
 // 4. 放在不能放的地方（抽屉外面的纸上）、或拖回自己的文件夹里：回到原处，什么都不改
 let before = JSON.stringify(saved());

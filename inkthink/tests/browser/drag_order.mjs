@@ -81,7 +81,7 @@ T.ok('电脑上记下了最外层的顺序（文件夹的 id 和本子混排）'
 T.ok('屏幕上方一句「已调整顺序」，带「撤销」', t && t.text === '已调整顺序' && t.btn === '撤销', t);
 await T.tap('#toast button', 900);
 t = await toastNow();
-T.ok('点「撤销」：回到原来的顺序，说「已挪回原处」；和原来一样了，电脑上不再记 top', same(await list(), NATURAL) && t && t.text === '已挪回原处' && !('top' in saved()), [await list(), t, saved()]);
+T.ok('点「撤销」：回到原来的顺序，说「已移回原处」；和原来一样了，电脑上不再记 top', same(await list(), NATURAL) && t && t.text === '已移回原处' && !('top' in saved()), [await list(), t, saved()]);
 
 // 2. 「随笔」拖到「课题」那一行中间：照旧是放进去（高亮、没有插入线）；再往下到下面四分之一：缩进的插入线（排到文件夹里第一本上面）
 g = await geo(rowSel(P1));
@@ -96,8 +96,8 @@ T.ok('指着「课题」那一行下面四分之一（展开着、里面有本�
   Boolean(s.line) && s.line.indent === 22 && near(s.line.y, gf.b + 2) && s.drop.length === 0, [s, gf]);
 await release();
 t = await toastNow();
-T.ok('松手：「随笔」放进了「课题」、排在第一本，提示「已放进「课题」」', same(await list(), ['草稿本', '[课题]', '· 随笔', '· 想法', '[旧的]', '读书笔记', '草图'])
-  && t && t.text === '已放进「课题」' && t.btn === '撤销', [await list(), t]);
+T.ok('松手：「随笔」放进了「课题」、排在第一本，提示「已移入「课题」」', same(await list(), ['草稿本', '[课题]', '· 随笔', '· 想法', '[旧的]', '读书笔记', '草图'])
+  && t && t.text === '已移入「课题」' && t.btn === '撤销', [await list(), t]);
 T.ok('电脑上：课题里是随笔、想法（和原来的先后一样，不记 ordered）', same(saved().folders[0].items, [P1, P2]) && !saved().folders[0].ordered, saved());
 
 // 3. 文件夹里换顺序：「· 随笔」拖到「· 想法」的下半截：缩进的插入线；松手后课题里是想法、随笔，记下 ordered
@@ -147,8 +147,8 @@ T.ok('松手：「随笔」移出了文件夹、排在「草图」上面，提�
   && t && t.text === '已移出文件夹' && t.btn === '撤销', [await list(), t]);
 await T.tap('#toast button', 900);
 t = await toastNow();
-T.ok('点「撤销」：「随笔」回到「课题」里原来的位置（想法后面），说「已放回「课题」」', same(await list(), ['草稿本', '[旧的]', '读书笔记', '[课题]', '· 想法', '· 随笔', '草图'])
-  && t && t.text === '已放回「课题」' && same(saved().folders[0].items, [P2, P1]), [await list(), t, saved()]);
+T.ok('点「撤销」：「随笔」回到「课题」里原来的位置（想法后面），说「已移回「课题」」', same(await list(), ['草稿本', '[旧的]', '读书笔记', '[课题]', '· 想法', '· 随笔', '草图'])
+  && t && t.text === '已移回「课题」' && same(saved().folders[0].items, [P2, P1]), [await list(), t, saved()]);
 
 // 6. 文件夹里最后一本的下半截和下一行的上半截：同一个高度，一个是排在文件夹里（缩进），一个是排在外面（整行宽）；拖到列表外面松手，什么都不改
 let before = JSON.stringify(saved());

@@ -2,7 +2,7 @@
 // （2026-11-17 起空白本子里不太长、旁边有空的长回答会摊在纸上：这里的长回答都带 fold: true，查的是收着（圈号）的样子；摊开的见 open_answer.mjs）
 // 撤销旁边一个「恢复」，样子和撤销一样（图标按钮，长按看说明），全屏时在右下角那一条里、退出全屏后在左侧工具栏里；撤销过才能点，否则是灰的；
 // 撤销栈里的每一种都能重做：写一笔（连同它压成小蓝点的短批注）、橡皮擦（擦掉的时刻照旧）、星号采纳、✓ × 的决定、卡片上的红字（写和擦）、
-// 清除本页 Claude 批注；连着撤几步再连着重做几步，次序对；撤销之后又有新的动作（写了一笔），重做的记录清掉；
+// 清除本页 AI 批注；连着撤几步再连着重做几步，次序对；撤销之后又有新的动作（写了一笔），重做的记录清掉；
 // Ctrl+Shift+Z、Ctrl+Y 重做；翻页、连续阅读时跟撤销一样（单页翻走再回来清掉，连续阅读各页各记各的）；重做的结果存上了；
 // 右下角那一条多了一个按钮，竖屏宽度下（中文、英文，834 和 744 宽）不出屏幕，拖到最右边、刷新后也不出。
 // 笔是 pointerType 为 pen 的鼠标事件，手指是 CDP 的触摸事件（不是 iPad 上真的笔和手）。
@@ -51,7 +51,7 @@ if (await S('S.flow')) { await js(`window.__ink.toggleFlow()`); await sleep(800)
 
 // ================= 1. 按钮：全屏时右下角那一条里，紧挨撤销；样子和撤销一样；一开始是灰的、点不了
 const btns = await js(`[...document.querySelectorAll('#tools button')].map((b) => b.dataset.tool || b.id).join()`);
-T.ok('右下角那一条：撤销后面紧挨着「恢复」', btns === 'toolsBars,pen,red,eraser,lasso,toolsUndo,toolsRedo,sizeBtn,check', btns); // 2026-11-17 起「AI」左边多了回答要多长的开关
+T.ok('右下角那一条：撤销后面紧挨着「恢复」', btns === 'toolsBars,pen,red,eraser,lasso,toolsUndo,toolsRedo,sizeBtn,targetBtn,check', btns); // 2026-11-17 起「AI」左边多了回答要多长的开关，2026-11-19 起又多了「发往谁」
 const look = (sel) => js(`(() => { const b = document.querySelector('${sel}'), r = b.getBoundingClientRect(), c = getComputedStyle(b), s = b.querySelector('svg');
   return { w: Math.round(r.width), h: Math.round(r.height), bg: c.backgroundColor, border: c.borderTopWidth + ' ' + c.borderTopStyle, radius: c.borderTopLeftRadius, op: Number(c.opacity),
     icon: b.dataset.icon, lines: s ? s.querySelectorAll('path').length : 0, text: b.textContent.trim(), label: b.getAttribute('aria-label'), top: Math.round(r.top) }; })()`);
@@ -191,11 +191,11 @@ await T.tap('#toolsRedo');
 T.ok('（接着重做刚才那次擦）', (await item('write')).marks[0].erasedAt === at54);
 await T.tap('#toolsUndo');
 
-// 5.5 清除本页 Claude 批注：撤销整页回来，重做整页又清掉（清的时刻照旧）
-await js(`(window.confirm = () => true, document.querySelector('#actClearAi').click(), 1)`);
+// 5.5 清除本页 AI 批注：撤销整页回来，重做整页又清掉（清的时刻照旧）
+await js(`document.querySelector('#actClearAi').click()`);
 await sleep(300);
 const cleared = await S(`S.page.ai.map((a) => a.erasedAt || 0)`);
-T.ok('（前提）清除本页 Claude 批注：三条都清掉了', cleared.length === 3 && cleared.every((t) => t > 0), cleared);
+T.ok('（前提）清除本页 AI 批注：三条都清掉了', cleared.length === 3 && cleared.every((t) => t > 0), cleared);
 await T.tap('#toolsUndo');
 T.ok('撤销：三条都回来了（采纳、✓、小蓝点照旧）', (await S(`S.page.ai.every((a) => !a.erasedAt)`)) && (await item('write')).adopted && (await item('node')).verdict === 'yes' && Boolean((await item('note')).dot));
 await T.tap('#toolsRedo');

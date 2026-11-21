@@ -7,11 +7,28 @@
 :root {
   --bar: 52px;
   --rail: 60px;
+  --answer-width: min(460px, 50vw);
   --ai: #2f5fae;
   --desk: #e8e5df;
   --panel: #fffdf8;
   --line: #d9d3c6;
-  --muted: #7a746a;
+  --muted: #625c53;
+  --text-secondary: #4a463f;
+  --hot-bg: #f3eee4;
+  --hot-border: #c9bfa9;
+  --state-border: #b5aa96;
+  --surface-soft: #f5f1e8;
+  --line-soft: #e8e2d6;
+  --fs-small: 12px;
+  --fs-body: 14px;
+  --fs-title: 16px;
+  --fs-hand: 20px;
+  --r-small: 6px;
+  --r-control: 8px;
+  --r-panel: 12px;
+  --r-pill: 999px;
+  --shadow-float: 0 4px 14px rgba(0, 0, 0, 0.1);
+  --shadow-panel: 0 8px 28px rgba(0, 0, 0, 0.14);
 }
 
 html, body {
@@ -20,7 +37,7 @@ html, body {
   overflow: hidden;
   background: var(--desk);
   color: #222;
-  font: 15px/1.4 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font: var(--fs-title)/1.4 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
@@ -56,11 +73,11 @@ html, body {
 button.red-pen { color: #d23c2e; }
 #pageNo { min-width: 52px; text-align: center; color: var(--muted); font-variant-numeric: tabular-nums; }
 /* 顶栏上的页码点了出输入页码的小框（2026-11-16 夜）：细框白底，看得出能点 */
-#pageNo { height: 32px; line-height: 30px; padding: 0 6px; box-sizing: border-box; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: #4a463f; cursor: pointer; }
+#pageNo { height: 32px; line-height: 30px; padding: 0 6px; box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--r-control); background: #fff; color: var(--text-secondary); cursor: pointer; }
 /* 顶栏上「单页 / 连续」一对图标：挨在一起像一个两格的开关，当前的那个白底加粗边框（和选中的笔一样）；
    和左边的翻页、右边的加页图标之间留出间隔，免得连着看成一组 */
-#bar .pair { display: flex; gap: 2px; margin: 0 8px; padding: 1px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
-#bar .pair button { min-width: 40px; padding: 0; border-color: transparent; border-radius: 8px; background: none; color: #222; }
+#bar .pair { display: flex; gap: 2px; margin: 0 8px; padding: 1px; border: 1px solid var(--line); border-radius: var(--r-panel); background: #fff; }
+#bar .pair button { min-width: 40px; padding: 0; border-color: transparent; border-radius: var(--r-control); background: none; color: #222; }
 #bar .pair button.on { background: #fff; border-color: #222; box-shadow: inset 0 0 0 1px #222; }
 #bar #barAdd { min-width: 40px; padding: 0; color: #222; } /* 加页图标（纸上一个加号） */
 
@@ -73,10 +90,12 @@ button, select {
   min-width: 40px;
   padding: 0 10px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--r-control);
   background: #fff;
 }
 select { padding: 0 6px; max-width: 160px; }
+input:where(:not([type=checkbox], [type=file])), textarea, select { font-size: var(--fs-title); }
+#drawerBtn, #prev, #next, #menuBtn { font-size: 15px; } /* 顶栏原先随正文继承的图标字符 */
 button:disabled { opacity: .4; }
 /* 选中的按钮（工具、连续阅读、导入面板的两栏……）：底还是白的，线条、字照原色，靠加粗的边框看出选中 */
 button.on { background: #fff; border-color: #222; color: #222; box-shadow: inset 0 0 0 1.5px #222; }
@@ -98,9 +117,9 @@ button.primary { background: var(--ai); border-color: var(--ai); color: #fff; fo
   border-right: 1px solid var(--line);
   z-index: 10;
 }
-#rail button { width: 100%; height: 46px; min-width: 0; padding: 0; font-size: 14px; flex: none; }
+#rail button { width: 100%; height: 46px; min-width: 0; padding: 0; font-size: var(--fs-body); flex: none; }
 #rail .rail-gap { flex: 1; }
-#rail #fsBtn { height: auto; min-height: 46px; padding: 4px 0; font-size: 15px; line-height: 1.2; color: #222; } /* 全屏：字和「AI」按钮一样大，不用淡色 */
+#rail #fsBtn { height: auto; min-height: 46px; padding: 4px 0; font-size: var(--fs-body); line-height: 1.2; color: #222; } /* 全屏：不用淡色。字和这一栏别的钮同一档（14）：收档前是 15，并到 16 以后英文 Full screen 的 screen 一行放不进 47 宽的钮 */
 #rail button.active { background: #efe9dc; color: #222; }
 
 /* 全屏（打开时的样子）：收起顶栏和左侧工具栏，纸面占满；抽屉从屏幕顶上开起，让开左上角的本子名 */
@@ -116,18 +135,18 @@ body.collapsed #drawer { top: 0; padding-top: calc(env(safe-area-inset-top) + 58
   padding: 2px 10px;
   height: auto;
   min-width: 0;
-  border: 1px dashed #c9bfa9;
-  border-radius: 10px;
+  border: 1px dashed var(--hot-border);
+  border-radius: var(--r-panel);
   background: rgba(255, 253, 248, .85);
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-small);
   line-height: 1.3;
   opacity: 0;
   pointer-events: none;
   transition: opacity .2s, background .2s;
 }
 #extRight, #extLeft { padding: 8px 4px; }
-.ext.hot { opacity: 1; pointer-events: auto; background: #fff3d6; border-color: #e0a52a; color: #8a5a00; }
+.ext.hot { opacity: 1; pointer-events: auto; background: var(--hot-bg); border-color: var(--hot-border); color: var(--text-secondary); }
 
 #stage {
   position: fixed;
@@ -166,6 +185,7 @@ body.collapsed #drawer { top: 0; padding-top: calc(env(safe-area-inset-top) + 58
 @keyframes badgeHop { 0%, 100% { transform: translateY(0); } 45% { transform: translateY(-9px); } }
 /* 摊在纸上的长回答（2026-11-17）：和短批注同一种蓝字（.ai-item text），细线连到所答的笔迹；卡片上有还没交的红字时右上角一个红点 */
 #aiRoot .ai-open .bdot { fill: #d23c2e; stroke: #fff; stroke-width: 1.5; }
+#aiRoot .open-note-ink path { fill: #d23c2e; stroke: none; opacity: 1; }
 /* 空白本子里收成小蓝点的短批注（阶段 D1）：一个实心的小蓝点，外面一圈淡的光晕，没有数字（有数字的圈号是长回答）；
    点一下浮出来时光晕加深；浮出来时上面写了还没交的红字，右上角一个红点；采纳的深蓝带 ★ */
 #aiRoot .ai-dot circle.pt { fill: var(--ai); stroke: #fff; stroke-width: 1.2; }
@@ -186,7 +206,7 @@ body.collapsed #drawer { top: 0; padding-top: calc(env(safe-area-inset-top) + 58
 .ai-item.v-no { opacity: .45; }
 .ai-item.sent { opacity: .55; }
 .ai-item.sent.v-no { opacity: .3; } /* 发出去以后，不采纳的仍比采纳的淡 */
-.ai-item text.vstat { font-family: -apple-system, "PingFang SC", sans-serif; fill: var(--muted); }
+.ai-item text.vstat { font-family: -apple-system, "PingFang SC", sans-serif; fill: #7a746a; }
 .ai-item text.vstat.yes, .ai-item text.vstat.ok { fill: #2f7a3e; }
 .ai-item text.vstat.fail { fill: #b8584c; }
 .ai-item text.vstat.undone { fill: #8a6d3b; }
@@ -201,12 +221,13 @@ body.collapsed #drawer { top: 0; padding-top: calc(env(safe-area-inset-top) + 58
   position: fixed;
   top: calc(var(--bar) + env(safe-area-inset-top) + 6px);
   right: 8px;
-  width: 250px;
+  width: min(264px, calc(100vw - 16px));
+  box-sizing: border-box;
   padding: 6px;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 12px;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, .14);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-panel);
   z-index: 20;
 }
 .panel .row {
@@ -217,45 +238,51 @@ body.collapsed #drawer { top: 0; padding-top: calc(env(safe-area-inset-top) + 58
   min-height: 40px;
   padding: 0 8px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--r-control);
   background: none;
   text-align: left;
   box-sizing: border-box;
 }
 .panel button.row:active, .panel label.row:active { background: #f0ece3; }
 .panel input[type=checkbox] { width: 18px; height: 18px; }
-.panel .small { color: var(--muted); font-size: 12px; min-height: 0; padding: 6px 8px; line-height: 1.5; }
-#targetPick { width: 340px; z-index: 40; } /* 抽屉开着时点开，在抽屉上面 */
+.panel .small { color: var(--muted); font-size: var(--fs-small); min-height: 0; padding: 6px 8px; line-height: 1.5; }
+#targetPick { width: min(354px, calc(100vw - 16px)); z-index: 40; } /* 抽屉开着时点开，在抽屉上面 */
 /* 输入页码翻页的小框（2026-11-16 夜）：在页码下面、屏幕上方（平板的数字键盘从下面弹出，挡不住）；位置由页面算（app.js 的 placePageJump）。
-   输入框的字 18 像素：iPad 上小于 16 像素的输入框一点就会把页面放大 */
+   输入框的字 16 像素：iPad 上小于 16 像素的输入框一点就会把页面放大 */
 #pageJump { width: auto; right: auto; z-index: 40; padding: 8px; }
 #pageJump .pj-row { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
-#pjInput { width: 72px; height: 38px; box-sizing: border-box; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: #fff;
-  font-size: 18px; text-align: center; font-variant-numeric: tabular-nums; -webkit-user-select: text; user-select: text; }
+#pjInput { width: 72px; height: 38px; box-sizing: border-box; padding: 0 8px; border: 1px solid var(--line); border-radius: var(--r-control); background: #fff;
+  font-size: var(--fs-title); text-align: center; font-variant-numeric: tabular-nums; -webkit-user-select: text; user-select: text; }
 #pjGo { padding: 0 16px; }
-.pj-err { margin: 6px 2px 0; color: #8a2b20; font-size: 13px; }
+.pj-err { margin: 6px 2px 0; color: #8a2b20; font-size: var(--fs-body); }
 #pageJump #pjBack { margin-top: 6px; justify-content: center; border: 1px solid var(--line); background: #fff; }
-body.collapsed #targetPick { top: calc(env(safe-area-inset-top) + 58px); left: min(338px, calc(100vw - 348px)); right: auto; } /* 全屏：贴在抽屉右边 */
+body.collapsed #targetPick { top: calc(env(safe-area-inset-top) + 58px); left: clamp(8px, calc(100vw - 362px), 338px); right: auto; } /* 全屏：贴在抽屉右边 */
 /* 「这本发往」的列表：按项目文件夹分组（文件夹名做小标题），每个对话两行字；多了在里面上下滑 */
 #targetPickList, #folderPickList { max-height: min(62vh, 560px); overflow-y: auto; -webkit-overflow-scrolling: touch; }
-#targetPick .tp-folder { margin: 8px 8px 2px; color: var(--muted); font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#targetPick .tp-folder { margin: 8px 8px 2px; color: var(--muted); font-size: var(--fs-small); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 对话资料、文件和文献资料各自成段，保留整行原有的溢出显示方式。 */
+.tp-sess .tp-l2 > span + span, .tp-folder .tp-near, .is-name small > span + span { margin-inline-start: 8px; }
 #targetPick .tp-folder:first-child { margin-top: 2px; }
 #targetPick .tp-folder .tp-near { color: var(--ai); } /* 这本的原文件在这个文件夹里（2026-11-17）：排在最前，标出来 */
 .panel .row .tp-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; padding: 6px 0; }
 .panel .row .tp-l1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .panel .row .tp-l1.none { color: var(--muted); }
-.panel .row .tp-l2 { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.panel .row .tp-check { flex: none; font-weight: 600; }
+.panel .row .tp-l2 { color: var(--muted); font-size: var(--fs-small); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.panel .row .tp-check { font-size: 15px; flex: none; font-weight: 600; }
 .panel .row .tp-l2 .tp-ai { color: #222; font-weight: 600; } /* 不是 Claude 的对话：小字最前面的 AI 名字（2026-11-17） */
+#targetPick .tp-pair { display: flex; align-items: center; gap: 4px; }
+#targetPick .tp-pair .tp-sess { flex: 1; min-width: 0; min-height: 44px; }
+#targetPick .tp-once { order: 1; flex: none; height: 44px; padding: 0 8px; font-size: var(--fs-body); }
+#targetPick .tp-once[aria-pressed="true"] { border-color: var(--ai); color: var(--ai); }
 #targetPick .tp-sess { padding-left: 14px; } /* 对话缩在文件夹名下面 */
 /* 选中的那一项：白底加粗边框（不整块涂色） */
 .panel button.row.on { background: #fff; color: #222; font-weight: 600; box-shadow: inset 0 0 0 1.5px #222; }
 .panel .row .tp-l2, .panel button.row.on .tp-l1.none { font-weight: 400; }
 .tp-sep { height: 1px; margin: 6px 4px; background: var(--line); }
 /* 一本旁边的文件夹图标点开的小列表：紧挨着那个图标（位置由页面算） */
-#folderPick { width: 240px; right: auto; z-index: 40; }
+#folderPick { width: min(254px, calc(100vw - 16px)); right: auto; z-index: 40; }
 
-/* 长回答的卡片：点圈号紧挨着它浮出来；蓝色手写体、白底细框、轻微阴影；宽约半屏（最多 460 像素）、最高半屏，多了在卡片里上下滑
+/* 长回答的卡片：点圈号紧挨着它浮出来；蓝色手写体、白底细框、轻微阴影；宽屏上宽约半屏，窄屏留两边空隙（最多 460 像素）、最高半屏，多了在卡片里上下滑
    （手指滑由 app.js 的 cardMove 做：笔刚用过时落下的手掌不滑）。红笔在上面写字；按钮只有顶上的「上一条」「下一条」（#acNav）。
    里面的内容（#acPage）按固定宽度 440 排版、整体缩放到卡片的宽度（app.js 的 layoutCard），换屏幕大小换行不变，红字不错位 */
 #answerCard {
@@ -263,7 +290,7 @@ body.collapsed #targetPick { top: calc(env(safe-area-inset-top) + 58px); left: m
   left: 0;
   top: 0;
   box-sizing: border-box;
-  width: min(460px, 50vw);
+  width: var(--answer-width);
   max-height: 50vh;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -276,33 +303,45 @@ body.collapsed #targetPick { top: calc(env(safe-area-inset-top) + 58px); left: m
   padding: 0;
   background: #fff;
   border: 1px solid rgba(47, 95, 174, .35);
-  border-radius: 10px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, .14);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-panel);
   color: var(--ai);
   font-family: "Xiaolai", "Kaiti SC", STKaiti, KaiTi, "PingFang SC", sans-serif;
-  font-size: 20px;
+  font-size: var(--fs-hand);
   line-height: 1.55;
   z-index: 28;
+}
+@media (max-width: 900px) {
+  :root { --answer-width: min(460px, calc(100vw - 32px)); }
 }
 #answerCard::-webkit-scrollbar { display: none; }
 /* 短批注浮出来的那张小卡片（小蓝点，阶段 D1；2026-11-18 起空白本子里纸上的短批注点一下也浮出它）：只有那条短批注的几行，
    宽度按字（app.js 的 popWidth，至少放得下底下那一个钮）；浅黄底、蓝色虚线细框，和长回答的白底实线卡片分得开。
    底下一个钮：「收成蓝点」/「放回纸上」。不在上面写红字（2026-11-18 起），点别处、落笔收回 */
-#answerCard.note-pop { background: #fffdf6; border: 1px dashed rgba(47, 95, 174, .55); border-radius: 8px; box-shadow: 0 4px 14px rgba(0, 0, 0, .12); }
+#answerCard.note-pop { background: #fffdf6; border: 1px dashed rgba(47, 95, 174, .55); border-radius: var(--r-control); box-shadow: var(--shadow-float); }
 /* 卡片顶上的「‹ 上一条」「下一条 ›」：贴在卡片顶上（内容滑动时不动），界面的字体（不是蓝色手写体），到头的那个变灰 */
 #acNav { position: sticky; top: 0; z-index: 2; display: flex; justify-content: space-between; gap: 8px; padding: 6px 8px; background: #fff; border-bottom: 1px solid rgba(47, 95, 174, .18);
-  font: 14px/1.2 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
-#acNav button { height: 30px; min-width: 0; padding: 0 12px; border-radius: 15px; font-size: 14px; white-space: nowrap; }
+  font: var(--fs-body)/1.2 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+#acNav button { height: 30px; min-width: 0; padding: 0 12px; border-radius: var(--r-pill); font-size: var(--fs-body); white-space: nowrap; }
 /* 卡片底下一排（2026-11-17，暂定）：「摊在纸上」/「收起」靠左，「再短点」「展开讲」靠右；贴在卡片底下（内容滑动时不动），界面的字体。
-   按钮看上去高 32，点得到的范围往上下伸到这一排的上下沿（44），左右只伸进按钮之间的空里；交了还没回的那个写「已交」（浅蓝底），两个都不能点 */
+   按钮看上去高 32，点得到的范围往上下伸到这一排的上下沿（44），左右只伸进按钮之间的空里；交了还没回的那个写「已发送」（浅蓝底），两个都不能点 */
 #acActs { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 0 8px; background: #fff;
-  border-top: 1px solid rgba(47, 95, 174, .18); font: 14px/1.2 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  border-top: 1px solid rgba(47, 95, 174, .18); font: var(--fs-body)/1.2 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+#acActs:has(#acFull:not([hidden])) { flex-wrap: wrap; gap: 0 4px; }
+#acActs:has(#acFull:not([hidden])) button { min-width: 44px; padding: 0 10px; }
+#bar #barBackFull, #chipRow > button.full-back#chipBackFull { height: 44px; min-width: 44px; max-width: 31vw; padding: 0 10px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ai); font-size: var(--fs-body); }
+.answer-measure { position: fixed; visibility: hidden; pointer-events: none; top: 0; left: 0; width: 408px;
+  font: var(--fs-hand)/1.55 "Xiaolai", "Kaiti SC", STKaiti, KaiTi, "PingFang SC", sans-serif; -webkit-text-size-adjust: 100%; }
+#acBody.full-preview .ac-line:not([hidden]) { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
+/* 回答全文页顶上那句原来的问题：灰色小号印刷体（和「AI 读到了什么」的灰字同一种） */
+#aiRoot .ai-open .full-question text { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #8a857b; stroke: none; font-weight: 400; }
 #acActs .ac-fill { flex: 1; }
 /* 上下 6 像素也归按钮，圆角的底色和边框只画在中间 32 像素。左右各多留 3 像素给手指。 */
 #acActs button { position: relative; isolation: isolate; appearance: none; box-sizing: border-box; height: 44px; min-width: 0; margin: 0 -3px; padding: 0 16px;
-  border: 0; border-radius: 0; background: transparent; font-size: 14px; white-space: nowrap; }
+  border: 0; border-radius: 0; background: transparent; font-size: var(--fs-body); white-space: nowrap; }
 #acActs button::before { content: ''; position: absolute; inset: 6px 3px; z-index: -1; pointer-events: none;
-  box-sizing: border-box; border: 1px solid var(--line); border-radius: 16px; background: #fff; }
+  box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--r-pill); background: #fff; }
 #acActs button.sent:disabled { color: #1f3d7a; opacity: 1; }
 #acActs button.sent::before { background: #dce6f5; border-color: var(--ai); }
 #acSizer { position: relative; overflow: hidden; }
@@ -312,20 +351,22 @@ body.collapsed #targetPick { top: calc(env(safe-area-inset-top) + 58px); left: m
 #acInk path { fill: #d23c2e; stroke: none; } /* 卡片上的红字：和纸上同一种笔触，画成填实的轮廓（brush.js 的 svgPath） */
 /* Claude 接着回的一段：上面一条细线，前面一行较淡的红色「红字：……」（它回应的那句红字） */
 #answerCard .ac-seg { margin-top: 12px; padding-top: 8px; border-top: 1px solid rgba(47, 95, 174, .25); }
-#answerCard .ac-mq { margin-bottom: 6px; color: #d23c2e; opacity: .7; font-size: 18px; }
+#answerCard .ac-mq { margin-bottom: 6px; color: #d23c2e; opacity: .7; font-size: var(--fs-title); font-weight: 600; }
 #answerCard .ac-mq.ac-redo { color: var(--ai); } /* 按「再短点」「展开讲」重写的那一段：不是红字，用蓝（和「问：」一样淡） */
-#answerCard .ac-q { margin-bottom: 6px; opacity: .6; font-size: 18px; } /* 顶上一行较淡的「问：……」 */
-#answerCard .ac-line { white-space: pre-wrap; overflow-wrap: anywhere; }
+#answerCard .ac-q { margin-bottom: 6px; opacity: .6; font-size: var(--fs-title); font-weight: 600; } /* 顶上一行较淡的「问：……」 */
+#answerCard .ac-line, .answer-measure .ac-line { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* 纸上的短批注收成的卡片：最上面那块照它在纸上的样子画（app.js 的 fillNote），宽高按纸上那一块（连同写出框的红字）换算 */
 #answerCard .ac-note { display: block; overflow: visible; }
+/* 只改浮卡里原为 21 的字，纸面和带旧红笔的摹本仍按原坐标画。 */
+#answerCard.note-pop .ac-note text[font-size="21"] { font-size: var(--fs-hand); }
 #answerCard .ac-note text { font-family: "Xiaolai", "Kaiti SC", STKaiti, KaiTi, "PingFang SC", sans-serif; fill: var(--ai); }
-#answerCard .ac-gap { height: .6em; }
-#answerCard .ac-tex { margin: 4px 0; overflow-x: auto; overflow-y: hidden; font-size: 20px; }
+#answerCard .ac-gap, .answer-measure .ac-gap { height: .6em; }
+#answerCard .ac-tex, .answer-measure .ac-tex { margin: 4px 0; overflow-x: auto; overflow-y: hidden; font-size: var(--fs-hand); }
 #answerCard .ac-older { margin-top: 12px; padding-top: 8px; border-top: 1px solid rgba(47, 95, 174, .25); opacity: .75; }
-#answerCard .ac-oh { font-size: 16px; opacity: .8; margin-bottom: 4px; }
+#answerCard .ac-oh { font-size: var(--fs-title); opacity: .8; margin-bottom: 4px; }
 #answerCard .ac-old + .ac-old { margin-top: 8px; padding-top: 8px; border-top: 1px dashed rgba(47, 95, 174, .2); }
 
-#toast button { margin-left: 10px; height: 28px; padding: 0 10px; border: 0; border-radius: 6px; background: #fff; color: #222; pointer-events: auto; }
+#toast button { margin-left: 10px; height: 28px; padding: 0 10px; border: 0; border-radius: var(--r-small); background: #fff; color: #222; pointer-events: auto; }
 /* 提示不挡点按：盖在 ✓ × 钮上时照样点得到下面的钮；带「打开」「去看看」的，只有那个按钮接点按 */
 #toast {
   pointer-events: none;
@@ -337,8 +378,8 @@ body.collapsed #targetPick { top: calc(env(safe-area-inset-top) + 58px); left: m
   padding: 8px 14px;
   background: rgba(30, 30, 30, .88);
   color: #fff;
-  border-radius: 10px;
-  font-size: 14px;
+  border-radius: var(--r-panel);
+  font-size: var(--fs-body);
   z-index: 30;
 }
 .overlay {
@@ -355,11 +396,12 @@ body.collapsed #targetPick { top: calc(env(safe-area-inset-top) + 58px); left: m
   padding: 20px;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-panel);
 }
-.card h3 { margin: 0 0 8px; }
-.card p { color: var(--muted); font-size: 14px; }
-.card input { width: 100%; box-sizing: border-box; height: 40px; padding: 0 10px; margin-bottom: 12px; border: 1px solid var(--line); border-radius: 8px; -webkit-user-select: text; user-select: text; }
+.card h3 { margin: 0 0 8px; font-size: var(--fs-title); font-weight: 600; }
+.card p { color: var(--muted); font-size: var(--fs-body); }
+.card input { width: 100%; box-sizing: border-box; height: 40px; padding: 0 10px; margin-bottom: 12px; border: 1px solid var(--line); border-radius: var(--r-control); -webkit-user-select: text; user-select: text; }
 /* 顶上的卡片（问话卡片、字迹确认卡片，同一种）：从屏幕顶上落下、居中；白底细框，和长回答卡片同一种观感，Claude 的话是蓝色手写体。
    上沿由 app.js 的 placeQ 量好放在左上角那一排（全屏）或顶栏（退出全屏）下面，最高到右下角那一条上面为止，多了在卡片里上下滑。
    层次在抽屉、菜单、长回答卡片、右下角那一条下面：不会盖住它们 */
@@ -375,13 +417,18 @@ body.collapsed #targetPick { top: calc(env(safe-area-inset-top) + 58px); left: m
   flex-direction: column;
   background: #fff;
   border: 1px solid rgba(47, 95, 174, .35);
-  border-radius: 10px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, .14);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-panel);
   z-index: 19;
 }
+/* 抽屉里点开的确认卡片也要点得到。 */
+#qcard[data-kind="local"] { z-index: 41; }
+#qcard[data-kind="local"] #qcFoot button, #nameAsk button, #nameAsk input { min-height: 44px; min-width: 44px; }
+#nameAsk input { font-size: var(--fs-title); }
+#nameAsk { align-items: flex-start; padding-top: max(10vh, 52px); background: transparent; }
 #qcard.qc-drop { animation: qcDrop .24s ease-out; } /* 落下来 */
 @keyframes qcDrop { from { transform: translate(-50%, -28px); opacity: 0; } to { transform: translate(-50%, 0); opacity: 1; } }
-.qc-top { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 8px 2px 14px; color: var(--ai); font-size: 14px; }
+.qc-top { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 8px 2px 14px; color: var(--ai); font-size: var(--fs-body); }
 .qc-top b { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qc-top button { flex: none; height: 30px; border: 0; background: none; color: var(--muted); }
 #qcBody { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 0 14px; }
@@ -389,23 +436,23 @@ body.collapsed #targetPick { top: calc(env(safe-area-inset-top) + 58px); left: m
 #qcFoot:empty { display: none; }
 /* 底下靠左的「忽略」「全部忽略（N 张）」：灰色的文字按钮，和右边的「稍后」「提交回答」隔开（2026-11-14 用户在 iPad 上试过后定） */
 .qc-left { display: flex; align-items: center; gap: 4px; margin-right: auto; min-width: 0; }
-.qc-ign { height: 34px; padding: 0 10px; border: 0; background: none; color: var(--muted); font-size: 14px; white-space: nowrap; }
+.qc-ign { height: 34px; padding: 0 10px; border: 0; background: none; color: var(--muted); font-size: var(--fs-body); white-space: nowrap; }
 .qc-ign:active { background: #f1ede4; }
 /* 撤回修改之前问一声：几行平常的字（不是 Claude 的话，不用手写体） */
-.qc-local { padding: 6px 0 4px; color: #3d3a34; font-size: 16px; line-height: 1.55; }
-.qc-local div + div { margin-top: 6px; color: #8a5a10; }
+.qc-local { padding: 6px 0 4px; color: #3d3a34; font-size: var(--fs-title); line-height: 1.55; }
+.qc-local div + div { margin-top: 6px; color: var(--text-secondary); }
 /* Claude 的话（问题、结果）：蓝色手写体；单独一行的 $$…$$ 排成公式（和长回答卡片同一个办法） */
-.qc-q, .qc-text { color: var(--ai); font-family: "Xiaolai", "Kaiti SC", STKaiti, KaiTi, "PingFang SC", sans-serif; font-size: 21px; line-height: 1.5; padding: 4px 0 6px; }
+.qc-q, .qc-text { color: var(--ai); font-family: "Xiaolai", "Kaiti SC", STKaiti, KaiTi, "PingFang SC", sans-serif; font-size: var(--fs-hand); line-height: 1.5; padding: 4px 0 6px; }
 .qc-q .ac-line, .qc-text .ac-line { white-space: pre-wrap; overflow-wrap: anywhere; }
 .qc-q .ac-gap, .qc-text .ac-gap { height: .6em; }
 .qc-q .ac-tex, .qc-text .ac-tex { margin: 4px 0; overflow-x: auto; overflow-y: hidden; }
 /* 问题的选项：文字按钮；点了那个白底加粗边框，随即交上去 */
 .qc-opts { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 0 8px; }
-.qc-opts button { height: 42px; padding: 0 16px; font-size: 18px; color: var(--ai); font-family: "Xiaolai", "Kaiti SC", STKaiti, KaiTi, "PingFang SC", sans-serif; }
+.qc-opts button { height: 42px; padding: 0 16px; font-size: var(--fs-title); color: var(--ai); font-family: "Xiaolai", "Kaiti SC", STKaiti, KaiTi, "PingFang SC", sans-serif; }
 .qc-opts button.on { background: #fff; border-color: #222; box-shadow: inset 0 0 0 1.5px #222; }
 /* 手写回答的那一小块纸：用笔写（黑笔红笔都行，写出来都是黑字），交的是这块纸上笔迹的图 */
-.qc-padhint { color: var(--muted); font-size: 13px; padding: 4px 0 4px; }
-.qc-pad { display: block; width: 100%; height: 140px; box-sizing: border-box; border: 1px dashed #c9bfa9; border-radius: 8px; background: #fffdf8; touch-action: none; }
+.qc-padhint { color: var(--muted); font-size: var(--fs-body); padding: 4px 0 4px; }
+.qc-pad { display: block; width: 100%; height: 140px; box-sizing: border-box; border: 1px dashed var(--hot-border); border-radius: var(--r-control); background: #fffdf8; touch-action: none; }
 .qc-padbtns { display: flex; justify-content: flex-end; gap: 8px; padding: 8px 0 10px; }
 /* 缩成的那一小条：顶上居中（上沿和卡片一样，在左上角那一排、顶栏下面），写着问的是什么、还有几张；点一下展开 */
 #qbar {
@@ -420,17 +467,17 @@ body.collapsed #targetPick { top: calc(env(safe-area-inset-top) + 58px); left: m
   height: 36px;
   padding: 0 14px;
   border: 1px solid rgba(47, 95, 174, .45);
-  border-radius: 18px;
+  border-radius: var(--r-pill);
   background: #fff;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, .12);
+  box-shadow: var(--shadow-float);
   color: var(--ai);
-  font-size: 14px;
+  font-size: var(--fs-body);
   white-space: nowrap;
   z-index: 19;
 }
 #qbarLead { flex: none; font-weight: 600; }
-#qbarText { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: "Xiaolai", "Kaiti SC", STKaiti, KaiTi, "PingFang SC", sans-serif; font-size: 16px; }
-#qbarMore { flex: none; margin-left: 4px; padding: 1px 8px; border-radius: 10px; background: #e8eef8; color: #1f3d7a; font-size: 12px; }
+#qbarText { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: "Xiaolai", "Kaiti SC", STKaiti, KaiTi, "PingFang SC", sans-serif; font-size: var(--fs-title); }
+#qbarMore { flex: none; margin-left: 4px; padding: 1px 8px; border-radius: var(--r-panel); background: #e8eef8; color: #1f3d7a; font-size: var(--fs-small); }
 #qbarMore:empty { display: none; }
 /* 缩成小条时、排着不止一张：小条旁边的「全部忽略（N 张）」，位置由 placeQ 量（小条右边，放不下就在下面） */
 #qbarAll {
@@ -438,23 +485,23 @@ body.collapsed #targetPick { top: calc(env(safe-area-inset-top) + 58px); left: m
   height: 32px;
   padding: 0 12px;
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: var(--r-pill);
   background: #fff;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, .10);
+  box-shadow: var(--shadow-float);
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-body);
   white-space: nowrap;
   z-index: 19;
 }
 /* 字迹确认卡片的内容（和以前一样）：哪一页、每处的截图（先按图的大小留好位置）、候选、更正框 */
-#qcBody > .q { padding: 2px 0 4px; color: #4a463f; }
+#qcBody > .q { padding: 2px 0 4px; color: var(--text-secondary); }
 #qcBody > .q button { height: 32px; }
 .cq { padding: 10px 0; border-top: 1px solid #eee7da; }
 .cq:first-child { border-top: 0; }
-.cq img { display: block; max-width: 100%; max-height: 200px; margin: 4px 0 8px; border: 1px solid #eee7da; border-radius: 6px; background: #fff; box-sizing: border-box; }
+.cq img { display: block; max-width: 100%; max-height: 200px; margin: 4px 0 8px; border: 1px solid #eee7da; border-radius: var(--r-small); background: #fff; box-sizing: border-box; }
 .cq .q { margin-bottom: 6px; }
 .cq .opts { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
-.cq .opts button { height: 38px; font-size: 17px; font-family: "Xiaolai", KaiTi, serif; }
+.cq .opts button { height: 38px; font-size: var(--fs-title); font-family: "Xiaolai", KaiTi, serif; }
 .cq .opts button.on { background: #fff; border-color: var(--ai); color: var(--ai); box-shadow: inset 0 0 0 1.5px var(--ai); }
 
 .cq input {
@@ -463,8 +510,8 @@ body.collapsed #targetPick { top: calc(env(safe-area-inset-top) + 58px); left: m
   height: 44px;
   padding: 0 10px;
   border: 1px solid var(--line);
-  border-radius: 8px;
-  font-size: 18px;
+  border-radius: var(--r-control);
+  font-size: var(--fs-title);
   -webkit-user-select: text;
   user-select: text;
 }
@@ -478,19 +525,20 @@ body.collapsed #targetPick { top: calc(env(safe-area-inset-top) + 58px); left: m
   gap: 6px;
   max-width: 80vw;
   padding: 4px 4px 4px 12px;
-  background: #fff6e8;
-  border: 1px solid #e3b766;
-  border-radius: 18px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, .10);
-  font-size: 13px;
-  color: #7a5310;
+  background: var(--hot-bg);
+  border: 1px solid var(--hot-border);
+  border-radius: var(--r-pill);
+  box-shadow: var(--shadow-float);
+  font-size: var(--fs-body);
+  color: var(--text-secondary);
   z-index: 12;
 }
-#verchip button { flex: none; height: 28px; padding: 0 10px; font-size: 13px; border-radius: 14px; white-space: nowrap; }
+#verchip button { flex: none; height: 28px; padding: 0 10px; font-size: var(--fs-body); border-radius: var(--r-pill); white-space: nowrap; }
 #verText { min-width: 0; } /* 放不下时这一句折行，按钮不折 */
-#verClose { border: 0; background: none; color: #a07a3a; font-size: 18px; padding: 0 6px; }
-#verUndo { background: #fff; border-color: #d8b36a; color: #7a5310; } /* 「撤回这次修改」 */
-#verchip.old { background: #fde9e7; border-color: #d98a80; color: #8a2b20; }
+#verClose { border: 0; background: none; color: #a07a3a; padding: 0 6px; }
+#verchip #verClose { font-size: 13px; } /* × 原先实际用的是 #verchip button 的 13px。 */
+#verUndo { background: #fff; border-color: #d8b36a; color: var(--text-secondary); } /* 「撤回这次修改」 */
+#verchip.old { background: var(--hot-bg); border-color: var(--state-border); color: #8a2b20; }
 .ai-temp .chg { fill: rgba(232, 150, 30, .10); stroke: #e0901e; stroke-width: 2; stroke-dasharray: 7 5; }
 .ai-temp .chg-label { fill: #c07400; font-size: 15px; font-family: -apple-system, "PingFang SC", sans-serif; }
 #drawer {
@@ -504,33 +552,33 @@ body.collapsed #targetPick { top: calc(env(safe-area-inset-top) + 58px); left: m
   overflow-y: auto;
   background: var(--panel);
   border-right: 1px solid var(--line);
-  box-shadow: 8px 0 28px rgba(0, 0, 0, .14);
+  box-shadow: var(--shadow-panel);
   z-index: 22;
   -webkit-overflow-scrolling: touch;
 }
-.dr-head { margin: 12px 2px 6px; color: var(--muted); font-size: 12px; }
-#nbList .nb-item { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-bottom: 4px; padding: 0 2px 0 10px; border: 1px solid transparent; border-radius: 8px; cursor: pointer; }
+.dr-head { margin: 12px 2px 6px; color: var(--muted); font-size: var(--fs-small); }
+#nbList .nb-item { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-bottom: 4px; padding: 0 2px 0 10px; border: 1px solid transparent; border-radius: var(--r-control); cursor: pointer; }
 /* 当前这本名字下面另起的一行：「撤回上次修改」（文字按钮，整行宽，不会被名字挤出去） */
 #nbList .nb-sub { flex: 0 0 100%; display: flex; padding: 0 0 6px; }
-#nbList .nb-sub button { height: 32px; padding: 0 12px; font-size: 13px; font-weight: 400; color: #7a5310; background: #fff6e8; border: 1px solid #e3b766; border-radius: 16px; }
+#nbList .nb-sub button { height: 32px; padding: 0 12px; font-size: var(--fs-body); font-weight: 400; color: var(--text-secondary); background: var(--hot-bg); border: 1px solid var(--hot-border); border-radius: var(--r-pill); }
 #nbList .nb-name { flex: 1; min-width: 0; padding: 9px 0; line-height: 1.35; white-space: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 #nbList .nb-name::-webkit-scrollbar { display: none; }
 #nbList .nb-acts { flex: none; display: flex; }
 #nbList .nb-acts button, .dr-acts button { height: 32px; min-width: 32px; padding: 0; border: 0; background: none; color: var(--muted); }
 #nbList .nb-acts button:active, .dr-acts button:active { background: #e9e3d6; }
 /* 一本右边的「⋯」：点开这本的小菜单（#nbMenu）；菜单开着时白底加粗边框 */
-#nbList .nb-acts .nb-more { min-width: 40px; padding: 0 8px; border-radius: 8px; color: #4a463f; font-size: 20px; font-weight: 600; line-height: 1; }
+#nbList .nb-acts .nb-more { min-width: 40px; padding: 0 8px; border-radius: var(--r-control); color: var(--text-secondary); font-size: 20px; font-weight: 600; line-height: 1; }
 #nbList .nb-acts .nb-more.on { background: #fff; box-shadow: inset 0 0 0 1.5px #222; }
-#nbMenu { width: 200px; right: auto; z-index: 40; }
+#nbMenu { width: max-content; min-width: min(200px, calc(100vw - 16px)); max-width: min(280px, calc(100vw - 16px)); right: auto; z-index: 40; }
 /* 按住约半秒抓起再拖（本子拖进文件夹、缩略图换页序，app.js 的 holdDrag）：长按不弹系统菜单、不选字、不拖出图片；
    抓起的那一项原处变淡，影子跟着手指走；指着的文件夹白底加粗边框，拖到文件夹外面时整个列表画一圈虚线 */
 #nbList .nb-item, #nbList .nf-item, .th { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .th img { -webkit-user-drag: none; }
 #nbList .nb-item.lifted, .th.lifted { opacity: .35; }
 #nbList .nf-item.drop { background: #fff; box-shadow: inset 0 0 0 1.5px #222; }
-#nbList.drop-out { outline: 1.5px dashed #222; outline-offset: 3px; border-radius: 8px; }
-.drag-ghost { position: fixed; z-index: 45; margin: 0; pointer-events: none; box-sizing: border-box; box-shadow: 0 8px 24px rgba(0, 0, 0, .22); opacity: .95; }
-.drag-ghost.nb-ghost { padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fff; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#nbList.drop-out { outline: 1.5px dashed #222; outline-offset: 3px; border-radius: var(--r-control); }
+.drag-ghost { position: fixed; z-index: 45; margin: 0; pointer-events: none; box-sizing: border-box; box-shadow: var(--shadow-panel); opacity: .95; }
+.drag-ghost.nb-ghost { padding: 9px 12px; border: 1px solid var(--line); border-radius: var(--r-control); background: #fff; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .drag-bar { position: fixed; z-index: 45; width: 4px; border-radius: 2px; background: var(--ai); pointer-events: none; }
 /* 抽屉列表里拖动改上下顺序（2026-11-18）：抓起的文件夹那一行和它展开着的本子一起变淡；松手会排到哪画一条横的插入线——
    排在文件夹里的缩进、和里面的本子对齐，排在外面的整行宽（app.js 的 listDropMark）。线用界面上的深色：蓝色留给 Claude 的东西 */
@@ -538,48 +586,49 @@ body.collapsed #targetPick { top: calc(env(safe-area-inset-top) + 58px); left: m
 .drag-line { position: fixed; z-index: 45; height: 3px; border-radius: 2px; background: #222; pointer-events: none; }
 /* 文件夹那一行上的「＋」（在这个文件夹里新建本子）：看上去和旁边的改名、删除一样是个线条图标，点得到的范围 44×44
    （宽 44；高看上去 32，用看不见的 ::after 往上下各伸 6，伸进行与行之间的空，不盖住上下两行看得见的地方） */
-#nbList .nb-acts .nf-add { position: relative; min-width: 44px; color: #4a463f; }
+#nbList .nb-acts .nf-add { position: relative; min-width: 44px; color: var(--text-secondary); }
 #nbList .nb-acts .nf-add::after { content: ''; position: absolute; inset: -6px 0; }
 .dr-pages { display: flex; align-items: center; gap: 4px; }
 .dr-acts { margin-left: auto; display: flex; }
-.dr-acts button { color: #4a463f; }
+.dr-acts button { color: var(--text-secondary); }
 /* 图标：内嵌线条 SVG，颜色跟按钮走；长按看说明（不弹系统菜单） */
 [data-icon] { -webkit-touch-callout: none; }
 [data-icon] svg { display: block; width: 22px; height: 22px; margin: auto; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
 #nbList .nb-item:active { background: #f4efe4; }
 #nbList .nb-item.cur { background: #efe9dc; border-color: var(--line); font-weight: 600; }
-#nbList small { color: var(--muted); font-size: 12px; margin-left: 6px; }
+#nbList small { color: var(--muted); font-size: var(--fs-small); margin-left: 6px; }
 #nbList .nb-local { flex: none; margin: 0 4px 0 6px; font-weight: 400; white-space: nowrap; } /* 只在本地的本子：名字后面的小字 */
 /* 文件夹（只有一层）：一行，点一下折叠 / 展开；▸ 折着、▾ 开着，写着里面几本；展开时里面的本子缩进列在下面 */
-#nbList .nf-item { display: flex; align-items: center; gap: 4px; margin-bottom: 4px; padding: 0 2px 0 6px; border: 1px solid transparent; border-radius: 8px; cursor: pointer; }
+#nbList .nf-item { display: flex; align-items: center; gap: 4px; margin-bottom: 4px; padding: 0 2px 0 6px; border: 1px solid transparent; border-radius: var(--r-control); cursor: pointer; }
 #nbList .nf-item:active { background: #f4efe4; }
-#nbList .nf-mark { flex: none; display: flex; align-items: center; gap: 2px; width: 42px; color: #4a463f; font-size: 15px; }
+#nbList .nf-mark { flex: none; display: flex; align-items: center; gap: 2px; width: 42px; color: var(--text-secondary); font-size: 15px; }
 #nbList .nf-mark svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; }
 #nbList .nf-name { flex: 1; min-width: 0; padding: 9px 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #nbList .nf-count { flex: none; margin: 0 4px 0 6px; white-space: nowrap; }
 #nbList .nb-item.nested { margin-left: 22px; }
 .dr-row { display: flex; gap: 6px; margin: 8px 0; }
-.dr-row button { flex: 1; height: 36px; padding: 0 6px; font-size: 13px; }
+.dr-row button { flex: 1; height: 36px; padding: 0 6px; font-size: var(--fs-body); }
 /* 「这本发往」那一行：对话的叫法可能带着一句话，放不下就折成两行，按钮跟着长高，不截掉 */
 .dr-row #actTarget { height: auto; min-height: 36px; padding: 7px 8px; line-height: 1.4; text-align: left; }
 #thumbs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.th { position: relative; border: 1px solid var(--line); border-radius: 6px; background: #fff; overflow: hidden; min-height: 60px; }
+.th { position: relative; border: 1px solid var(--line); border-radius: var(--r-small); background: #fff; overflow: hidden; min-height: 60px; }
 .th img { display: block; width: 100%; }
 .th.cur { outline: 3px solid var(--ai); outline-offset: -1px; }
-.th span { position: absolute; left: 4px; bottom: 3px; padding: 0 5px; border-radius: 4px; background: rgba(255, 255, 255, .9); color: var(--muted); font-size: 11px; }
+.th span { position: absolute; left: 4px; bottom: 3px; padding: 0 5px; border-radius: var(--r-small); background: rgba(255, 255, 255, .9); color: var(--muted); font-size: var(--fs-small); }
+.th span, .nf-count, #thumbCount, #pjTotal, #pjBack, #offerHead, .ob-more, #qbarMore, #qbarAll, .tp-l2, .of-meta, .is-name small { font-variant-numeric: tabular-nums; }
 .th .th-tag { font-style: normal; } /* 页码后面的「空白」「隐藏页」（app.js 的 renderThumbs 写进去，英文界面跟着换） */
 .th.hid img { opacity: .6; }
-#hiddenList .hr { display: flex; align-items: center; gap: 6px; padding: 6px 0; border-top: 1px solid #eee7da; font-size: 13px; }
+#hiddenList .hr { display: flex; align-items: center; gap: 6px; padding: 6px 0; border-top: 1px solid #eee7da; font-size: var(--fs-body); }
 #hiddenList .hr span { flex: 1; }
-#hiddenList .hr button { height: 30px; font-size: 12px; }
+#hiddenList .hr button { height: 30px; font-size: var(--fs-small); }
 .card select { width: 100%; max-width: none; height: 40px; margin-bottom: 8px; }
 .card.wide { width: min(600px, 94vw); max-height: 86vh; display: flex; flex-direction: column; box-sizing: border-box; }
 .is-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .is-top button { height: 32px; min-width: 32px; border: 0; background: none; font-size: 20px; color: var(--muted); }
 .is-row { display: flex; align-items: center; gap: 8px; }
-.is-row span { flex: none; color: var(--muted); font-size: 13px; }
+.is-row span { flex: none; color: var(--muted); font-size: var(--fs-body); }
 .is-row select { flex: 1; margin-bottom: 0; }
-#isCrumbs, #zCrumbs { margin: 8px 0 4px; font-size: 13px; color: var(--muted); }
+#isCrumbs, #zCrumbs { margin: 8px 0 4px; font-size: var(--fs-body); color: var(--muted); }
 #isCrumbs a, #zCrumbs a { color: var(--ai); text-decoration: none; cursor: pointer; }
 #isList, #zList { flex: 1; min-height: 120px; overflow-y: auto; -webkit-overflow-scrolling: touch; border-top: 1px solid #eee7da; }
 .is-tabs { display: flex; gap: 6px; margin-bottom: 10px; }
@@ -589,15 +638,15 @@ body.collapsed #targetPick { top: calc(env(safe-area-inset-top) + 58px); left: m
 .card #zq { margin-bottom: 0; }
 .is-item.off { opacity: .45; }
 .is-more { display: block; width: 100%; margin: 8px 0; height: 34px; }
-.is-head { margin: 10px 2px 2px; color: var(--muted); font-size: 12px; }
+.is-head { margin: 10px 2px 2px; color: var(--muted); font-size: var(--fs-small); }
 .is-item { display: flex; align-items: center; gap: 8px; padding: 9px 4px; border-bottom: 1px solid #f1ece2; cursor: pointer; }
 .is-item:active { background: #f4efe4; }
 .is-ico { flex: none; width: 24px; text-align: center; font-size: 18px; }
 .is-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.is-name small { display: block; color: var(--muted); font-size: 12px; }
-.is-item button { flex: none; height: 30px; padding: 0 8px; font-size: 12px; }
-.is-badge { flex: none; font-size: 12px; color: #2f7a3e; }
-.is-badge.chg { color: #b06b00; }
+.is-name small { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: var(--fs-small); }
+.is-item button { flex: none; height: 30px; padding: 0 8px; font-size: var(--fs-small); }
+.is-badge { flex: none; font-size: var(--fs-small); color: #2f7a3e; }
+.is-badge.chg { color: var(--text-secondary); }
 .card-btns { display: flex; justify-content: flex-end; gap: 8px; }
 [hidden] { display: none !important; }
 
@@ -615,14 +664,14 @@ body:not(.collapsed) #trouble { top: calc(var(--bar) + env(safe-area-inset-top) 
   max-width: calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)); /* 放不下时本子名那块先截短，翻页、「单页 / 连续」、加页不被挤出屏幕 */
   z-index: 25; /* 抽屉开着时也在它上面：再点一下收起 */
 }
-#chipRow > button:not(#nbChip) { flex: none; height: 36px; min-width: 36px; padding: 0; border: 1px solid transparent; border-radius: 18px; background: rgba(255, 253, 248, .9); color: #4a463f; font-size: 20px; }
+#chipRow > button:not(#nbChip) { flex: none; height: 36px; min-width: 36px; padding: 0; border: 1px solid transparent; border-radius: var(--r-pill); background: rgba(255, 253, 248, .9); color: var(--text-secondary); font-size: 20px; }
 #chipRow > button#chipAdd { min-width: 40px; color: #222; } /* 加页图标（纸上一个加号）：线条用深色，看得清 */
 /* 「单页 / 连续」一对图标：挨在一起像一个两格的开关（底和左上角别的按钮一样，外加一圈细线框住这一对）；
    当前的那个白底加粗边框（和右下角那一条上选中的笔一样）；和左边的翻页、右边的加页图标之间留出间隔，免得连着看成一组 */
-#chipRow .pair { flex: none; display: flex; gap: 2px; margin: 0 8px; border-radius: 18px; background: rgba(255, 253, 248, .9); box-shadow: inset 0 0 0 1px var(--line); }
-#chipRow .pair button { height: 36px; min-width: 40px; padding: 0; border: 1px solid transparent; border-radius: 18px; background: none; color: #222; }
+#chipRow .pair { flex: none; display: flex; gap: 2px; margin: 0 8px; border-radius: var(--r-pill); background: rgba(255, 253, 248, .9); box-shadow: inset 0 0 0 1px var(--line); }
+#chipRow .pair button { height: 36px; min-width: 40px; padding: 0; border: 1px solid transparent; border-radius: var(--r-pill); background: none; color: #222; }
 #chipRow .pair button.on { background: #fff; border-color: #222; box-shadow: inset 0 0 0 1px #222; }
-.chip-menu { flex: none; font-size: 16px; color: #4a463f; } /* 三条横线：看得出点这里是打开菜单 */
+.chip-menu { flex: none; font-size: 16px; color: var(--text-secondary); } /* 三条横线：看得出点这里是打开菜单 */
 #nbChip {
   display: flex;
   align-items: center;
@@ -633,10 +682,10 @@ body:not(.collapsed) #trouble { top: calc(var(--bar) + env(safe-area-inset-top) 
   height: 36px;
   padding: 0 14px;
   border: 1px solid transparent;
-  border-radius: 18px;
+  border-radius: var(--r-pill);
   background: rgba(255, 253, 248, .9);
   color: var(--muted);
-  font-size: 15px;
+  font-size: var(--fs-title);
 }
 /* 只在出问题时出现（连不上电脑、有字没存上），好了就消失；不挡笔：点不着 */
 #trouble {
@@ -646,11 +695,11 @@ body:not(.collapsed) #trouble { top: calc(var(--bar) + env(safe-area-inset-top) 
   transform: translateX(-50%);
   max-width: min(70vw, 520px);
   padding: 8px 16px;
-  border: 1px solid #d98a80;
-  border-radius: 18px;
-  background: #fde9e7;
+  border: 1px solid var(--state-border);
+  border-radius: var(--r-pill);
+  background: var(--hot-bg);
   color: #8a2b20;
-  font-size: 14px;
+  font-size: var(--fs-body);
   line-height: 1.4;
   pointer-events: none;
   z-index: 26;
@@ -661,11 +710,11 @@ body:not(.collapsed) #trouble { top: calc(var(--bar) + env(safe-area-inset-top) 
 /* 页码点了出输入页码的小框（2026-11-16 夜）：☰ 和本子名照旧开抽屉，页码那几个字单独圈一个细框，看得出是另一个东西；
    点得着的地方比字大一圈（伸到本子名那块的右边和上下，::before 点到也算点页码） */
 /* 细框占的宽度用负的左右边距抵掉：左上角那一排的宽度、各按钮的位置和原来一样 */
-#chipPage:not(:empty) { position: relative; padding: 2px 6px; margin: 0 -10px 0 -4px; border: 1px solid var(--line); border-radius: 12px; background: #fff; color: #4a463f; }
+#chipPage:not(:empty) { position: relative; padding: 2px 6px; margin: 0 -10px 0 -4px; border: 1px solid var(--line); border-radius: var(--r-panel); background: #fff; color: var(--text-secondary); }
 #chipPage::before { content: ''; position: absolute; inset: -6px -4px -6px -6px; } /* 右边正好到本子名那块的边，不伸到旁边的按钮上 */
 /* 别的页有新回答：页码旁一个小蓝点带页码（左上角、顶栏上各一个），点了翻过去；抽屉里那一页的缩略图右上角也带一个蓝点 */
 .new-ans-btn { display: inline-flex; align-items: center; gap: 5px; color: var(--ai); font-variant-numeric: tabular-nums; white-space: nowrap; }
-#chipRow > button#chipNew { padding: 0 11px; font-size: 15px; color: var(--ai); }
+#chipRow > button#chipNew { padding: 0 11px; font-size: var(--fs-title); color: var(--ai); }
 #bar #barNew { padding: 0 10px; color: var(--ai); }
 .na-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--ai); }
 .na-more { font-size: 12px; } /* 几页有新回答时字后面的 ▾：点了出单子 */
@@ -687,22 +736,22 @@ body:not(.collapsed) #trouble { top: calc(var(--bar) + env(safe-area-inset-top) 
   padding: 4px;
   background: rgba(255, 253, 248, .94);
   border: 1px solid var(--line);
-  border-radius: 24px;
-  box-shadow: 0 4px 18px rgba(0, 0, 0, .08);
+  border-radius: var(--r-pill);
+  box-shadow: var(--shadow-float);
   z-index: 30;
 }
-#tools button { height: 40px; min-width: 40px; padding: 0 8px; border: 1px solid transparent; border-radius: 20px; background: none; }
+#tools button { height: 40px; min-width: 40px; padding: 0 8px; border: 1px solid transparent; border-radius: var(--r-pill); background: none; }
 #tools button.on { background: #fff; border-color: #222; box-shadow: inset 0 0 0 1px #222; }
 #tools .fb-grip { align-self: stretch; display: flex; align-items: center; padding: 0 4px 0 10px; } /* 把手：按住把这一条拖到顺手的地方 */
-#tools #toolsBars { font-size: 15px; color: #222; padding: 0 10px; margin-right: 2px; white-space: nowrap; } /* 退出全屏：字和「AI」按钮一样大，和左侧工具栏上的「全屏」一个样 */
+#tools #toolsBars { font-size: var(--fs-title); color: #222; padding: 0 10px; margin-right: 2px; white-space: nowrap; } /* 退出全屏：字和「AI」按钮一样大，和左侧工具栏上的「全屏」一个样 */
 /* 抽屉最上面的两组开关：一行放得下就并排，放不下（英文、窄屏）各占一行 */
 #viewRow { flex-wrap: wrap; gap: 6px 12px; margin-top: 2px; }
 .seg { display: flex; gap: 4px; flex: 1 1 auto; }
 .seg button { white-space: nowrap; }
 #tools button.red-pen.on { border-color: #d23c2e; box-shadow: inset 0 0 0 1px #d23c2e; }
-#tools #check { background: var(--ai); color: #fff; font-size: 15px; padding: 0 18px; margin-left: 2px; }
+#tools #check { background: var(--ai); color: #fff; font-size: var(--fs-title); padding: 0 18px; margin-left: 2px; }
 /* 「AI」按钮（右下角那一条和顶栏上的两个；2026-11-14 以前叫「检查」）：最小宽度由页面按最长的那几个字算好（fitCheckWidth），换字时不变宽变窄。
-   一轮在走（已交、排队中、Claude 在看、在改文件）：浅蓝底、深蓝字、蓝框，还能点；这本只在本地：灰底灰字，字前一把锁 */
+   一轮在走（已发送、排队中、Claude 在看、处理中）：浅蓝底、深蓝字、蓝框，还能点；这本只在本地：灰底灰字，字前一把锁 */
 #check, #barCheck { white-space: nowrap; box-sizing: border-box; }
 #tools #check.busy, #bar #barCheck.busy { background: #dce6f5; border-color: var(--ai); color: #1f3d7a; }
 #tools #check.locked, #bar #barCheck.locked { background: #ebe8e1; border-color: var(--line); color: #6b665d; }
@@ -710,10 +759,10 @@ body:not(.collapsed) #trouble { top: calc(var(--bar) + env(safe-area-inset-top) 
 .ck-lock svg { display: block; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 /* 「AI」旁边的回答长短开关（2026-11-17，暂定）：白底细框的一个圆钮，写着现在这一档和 ▾（看得出能点开）；最小宽度由页面按最长的档名算好
    （fitSizeWidth），换档时不变宽变窄。点开的小单子 #sizePick 挨着它：右下角那一条上的在它上面，顶栏上的在它下面（位置由页面算） */
-.size-btn { white-space: nowrap; box-sizing: border-box; font-size: 14px; color: #222; }
+.size-btn { white-space: nowrap; box-sizing: border-box; font-size: var(--fs-body); color: #222; }
 #tools .size-btn { border-color: var(--line); background: #fff; padding: 0 10px; margin-left: 2px; }
 #bar .size-btn { padding: 0 10px; }
-/* 顶栏挤不下时（.tight，app.js 的 fitBarSize）：名字收起，换成三格小格子，亮几格是第几档（点一下 1 格、讲清楚 2 格、展开讲 3 格） */
+/* 顶栏挤不下时（.tight，app.js 的 fitBarSize）：名字收起，换成三格小格子，亮几格是第几档（简短 1 格、讲清楚 2 格、展开讲 3 格） */
 #bar .size-btn .sz-meter { display: none; }
 #bar .size-btn.tight { min-width: 36px !important; padding: 0 5px; }
 #bar .size-btn.tight .sz-name { display: none; }
@@ -725,20 +774,51 @@ body:not(.collapsed) #trouble { top: calc(var(--bar) + env(safe-area-inset-top) 
 #bar .size-btn .sz-meter i:nth-child(2) { height: 10px; }
 #bar .size-btn .sz-meter i:nth-child(3) { height: 14px; }
 #bar .size-btn[data-size="brief"] .sz-meter i:nth-child(1), #bar .size-btn[data-size="clear"] .sz-meter i:nth-child(-n+2), #bar .size-btn[data-size="full"] .sz-meter i { background: #222; }
+/* 「AI」左边的「发往谁」（2026-11-19 用户定）：「→ 对话名 ▾」，和旁边的「讲清楚 ▾」一个样子、一样高（看上去 40 / 36，
+   能点到的范围照下面「点按范围」那一段伸到 44）。对话名先截短；窄屏或顶栏挤满时只留箭头和下拉记号。
+   宽度是定死的（132，竖屏 112）：对话名长短不一，翻页、换对话、点「只这一次」时钮不变宽变窄，右下角那一条的左端（笔、橡皮）不跟着挪
+   （整套测试里 check_progress.mjs「右下角那一条没挪」查出来的）。「这一次」时箭头让给字。 */
+#bar .target-btn, #tools .target-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 3px;
+  width: 132px; padding: 0 8px; box-sizing: border-box;
+  white-space: nowrap; border: 1px solid var(--line); background: #fff; font-size: var(--fs-body); color: #222;
+}
+#tools .target-btn { margin-left: 2px; }
+.target-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.target-caret { flex: none; color: var(--muted); font-size: 12px; }
+.target-icon { flex: none; color: var(--muted); }
+#tools .target-btn.once, #bar .target-btn.once { border-color: var(--ai); color: var(--ai); }
+.target-btn.once .target-icon { display: none; }
+#bar.tight .target-btn { width: auto; }
+#bar.tighter .target-btn { display: none; } /* 收成箭头还是挤不下：顶栏上先不显示（app.js 的 fitBarSize） */
+#bar.tight .target-name { display: none; }
+#bar.tight .target-icon, #bar.tight .target-btn.once .target-icon { display: inline; }
+#tools { max-width: calc(100vw - 32px - env(safe-area-inset-left) - env(safe-area-inset-right)); box-sizing: border-box; }
+@media (max-width: 850px) {
+  #tools .target-btn, #bar .target-btn { width: 112px; }
+  #bar.tight .target-btn { width: auto; }
+}
+@media (max-width: 760px) {
+  #tools .target-btn, #bar .target-btn { width: auto; }
+  .target-name { display: none; }
+  .target-icon, .target-btn.once .target-icon { display: inline; }
+  #bar.tight .pair { margin-inline: 1px; }
+  #bar.tight .grp { gap: 2px; }
+}
 .size-btn .sz-caret { margin-left: 4px; color: var(--muted); font-size: 12px; }
-#sizePick { width: 290px; right: auto; z-index: 40; }
+#sizePick { width: min(304px, calc(100vw - 16px)); right: auto; z-index: 40; }
 #sizePick .sz-row { min-height: 52px; }
 #sizePick .sz-row .tp-l2 { white-space: normal; } /* 说明可以折行：英文比中文长，不截成省略号 */
-#sizePick .sz-row.on::after { content: '✓'; flex: none; font-weight: 600; }
+#sizePick .sz-row.on::after { content: '✓'; font-size: 15px; flex: none; font-weight: 600; }
 /* 复制这本…、复制这一页…（2026-11-18）：带什么三选一，一行一项（写带什么、下面一句小字说明），每行至少 52 高；
    选中的那一行照选中按钮的样子（白底加粗边框，button.on），右边一个 ✓。没选中的不涂白底，和卡片同底 */
 #copyAsk .cp-opts { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 2px; }
 #copyAsk .cp-opt { position: relative; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px;
   width: 100%; height: auto; min-height: 52px; padding: 6px 36px 6px 12px; text-align: left; background: transparent; }
 #copyAsk .cp-opt.on { background: #fff; font-weight: 600; }
-#copyAsk .cp-opt .cp-l2 { color: var(--muted); font-size: 12px; font-weight: 400; }
-#copyAsk .cp-opt.on::after { content: '✓'; position: absolute; right: 12px; top: 50%; transform: translateY(-50%); font-weight: 600; }
-#copyAsk #copyAskWhere { margin: 10px 0 12px; font-size: 13px; }
+#copyAsk .cp-opt .cp-l2 { color: var(--muted); font-size: var(--fs-small); font-weight: 400; }
+#copyAsk .cp-opt.on::after { content: '✓'; font-size: 15px; position: absolute; right: 12px; top: 50%; transform: translateY(-50%); font-weight: 600; }
+#copyAsk #copyAskWhere { margin: 10px 0 12px; font-size: var(--fs-body); }
 /* 抽屉里「复制这一页」：书页、推送的页上灰着（还点得到，点了说一句为什么） */
 .dr-acts #actCopyPage.off { color: #c9c3b6; }
 #actTarget { text-align: left; padding: 0 10px; }
@@ -747,10 +827,10 @@ body:not(.collapsed) #trouble { top: calc(var(--bar) + env(safe-area-inset-top) 
 #langRow button.on { border-color: #222; font-weight: 600; }
 
 /* ---- 阶段 D2 ---- */
-/* 「Claude 读到了什么」：每组笔迹下面的小号灰色印刷体（不是蓝色手写体：蓝字是 Claude 的回答，这个是核对用的）；画在批注层上，点不着 */
+/* 「AI 读到了什么」：每组笔迹下面的小号灰色印刷体（不是蓝色手写体：蓝字是 Claude 的回答，这个是核对用的）；画在批注层上，点不着 */
 #aiRoot .reads text { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #8a857b; }
 /* 抽屉最下面的勾选框（和「⋯」菜单里那个是同一个开关） */
-.dr-check { flex: 1; display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 10px; box-sizing: border-box; border: 1px solid var(--line); border-radius: 8px; background: #fff; font-size: 13px; }
+.dr-check { flex: 1; display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 10px; box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--r-control); background: #fff; font-size: var(--fs-body); }
 .dr-check input { width: 18px; height: 18px; margin: 0; }
 
 /* ☰ 上的小圆点：有没处理的新文件（抽屉最上面那一组）。蓝色（Claude 那边来的），不用红色：红色在这里是用户的红笔 */
@@ -758,7 +838,7 @@ body:not(.collapsed) #trouble { top: calc(var(--bar) + env(safe-area-inset-top) 
 .new-dot { position: absolute; top: 3px; right: 2px; width: 9px; height: 9px; border-radius: 50%; background: var(--ai); box-shadow: 0 0 0 2px #fff; pointer-events: none; }
 #nbChip .chip-menu .new-dot { top: -3px; right: -7px; }
 
-/* 屏幕上方「Claude 生成了某某 [加入] [忽略]」那一条：顶上居中、白底细框，约 8 秒后自己收起；一次来了几个合成一条 */
+/* 屏幕上方「AI 生成了某某 [导入] [忽略]」那一条：顶上居中、白底细框，约 8 秒后自己收起；一次来了几个合成一条 */
 #offerBar {
   position: fixed;
   left: 50%;
@@ -772,10 +852,10 @@ body:not(.collapsed) #trouble { top: calc(var(--bar) + env(safe-area-inset-top) 
   padding: 5px 5px 5px 14px;
   background: #fff;
   border: 1px solid rgba(47, 95, 174, .45);
-  border-radius: 22px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, .12);
+  border-radius: var(--r-pill);
+  box-shadow: var(--shadow-float);
   color: #3d3a34;
-  font-size: 14px;
+  font-size: var(--fs-body);
   z-index: 24;
   animation: obDrop .22s ease-out;
 }
@@ -785,39 +865,40 @@ body:not(.collapsed) #trouble { top: calc(var(--bar) + env(safe-area-inset-top) 
 #obText .ob-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 #obText .ob-more { flex: none; color: var(--muted); }
 #obBtns { flex: none; display: flex; gap: 6px; }
-#obBtns button { height: 32px; padding: 0 12px; border-radius: 16px; font-size: 14px; white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+#obBtns button { height: 32px; padding: 0 12px; border-radius: var(--r-pill); font-size: var(--fs-body); white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
 
 /* 抽屉最上面的「新文件」一组：一个文件一行；条数多时限高（约两条半），在里面上下滑，不把下面那两组开关挤下去 */
-#offerBox { margin: 2px 0 10px; padding: 8px 8px 6px; border: 1px solid #c9d6ec; border-radius: 10px; background: #f6f9fe; }
-.of-head { display: flex; align-items: center; gap: 8px; margin: 0 2px 4px; color: var(--ai); font-size: 13px; font-weight: 600; }
-.of-head button { margin-left: auto; height: 28px; padding: 0 10px; font-size: 12px; font-weight: 400; color: var(--muted); }
+#offerBox { margin: 2px 0 10px; padding: 8px 8px 6px; border: 1px solid var(--line); border-radius: var(--r-panel); background: var(--surface-soft); }
+.of-head { display: flex; align-items: center; gap: 8px; margin: 0 2px 4px; color: var(--ai); font-size: var(--fs-body); font-weight: 600; }
+.of-head button { margin-left: auto; height: 28px; padding: 0 10px; font-size: var(--fs-small); font-weight: 400; color: var(--muted); }
 #offerList { max-height: min(216px, 26vh); overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
-.of-item { padding: 7px 2px 8px; border-top: 1px solid #dfe6f2; }
+.of-item { padding: 7px 2px 8px; border-top: 1px solid var(--line-soft); }
 .of-item:first-child { border-top: 0; padding-top: 3px; }
 .of-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.of-ico { flex: none; width: 20px; text-align: center; }
-.of-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
-.of-meta { display: flex; gap: 4px; margin: 1px 0 5px 26px; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; }
+.of-ico { font-size: 15px; flex: none; width: 20px; text-align: center; }
+.of-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-body); }
+.of-meta { text-overflow: ellipsis; margin: 1px 0 5px 26px; color: var(--muted); font-size: var(--fs-small); white-space: nowrap; overflow: hidden; }
+.of-meta span + span { margin-left: 4px; }
 .of-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-left: 26px; }
-.of-acts button { height: auto; min-height: 30px; padding: 4px 10px; font-size: 13px; line-height: 1.3; text-align: left; }
+.of-acts button { height: auto; min-height: 30px; padding: 4px 10px; font-size: var(--fs-body); line-height: 1.3; text-align: left; }
 .of-acts .of-no { color: var(--muted); }
 
 /* 新手引导：真实的按钮旁的小标签（深色小牌子，细线连到按钮）和中间一张短说明。整层不接点按，只有「知道了」接；
    不加遮罩（纸和字照原样看得见，不变暗） */
 #guide { position: fixed; inset: 0; z-index: 45; pointer-events: none; }
 #guideLines { position: absolute; left: 0; top: 0; overflow: visible; }
-#guideLines line { stroke: #4a463f; stroke-width: 1.4; }
-#guideLines circle { fill: #4a463f; }
-.g-tag { position: absolute; left: -9999px; top: 0; padding: 3px 10px; border-radius: 13px; background: #3d3a34; color: #fff; font-size: 14px; line-height: 20px; white-space: nowrap; box-shadow: 0 2px 8px rgba(0, 0, 0, .18); }
-#guideCard { position: absolute; left: 0; top: 0; box-sizing: border-box; width: min(400px, calc(100vw - 32px)); padding: 14px 18px 12px; background: #fff; border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 10px 34px rgba(0, 0, 0, .18); color: #3d3a34; font-size: 15px; line-height: 1.5; --gk: 3.2em; }
+#guideLines line { stroke: var(--text-secondary); stroke-width: 1.4; }
+#guideLines circle { fill: var(--text-secondary); }
+.g-tag { position: absolute; left: -9999px; top: 0; padding: 3px 10px; border-radius: var(--r-pill); background: #3d3a34; color: #fff; font-size: var(--fs-body); line-height: 20px; white-space: nowrap; box-shadow: none; }
+#guideCard { position: absolute; left: 0; top: 0; box-sizing: border-box; width: min(400px, calc(100vw - 32px)); padding: 14px 18px 12px; background: #fff; border: 1px solid var(--line); border-radius: var(--r-panel); box-shadow: var(--shadow-panel); color: #3d3a34; font-size: var(--fs-title); line-height: 1.5; --gk: 3.2em; }
 html[lang="en"] #guideCard { --gk: 5.4em; }
 .g-row { display: grid; grid-template-columns: var(--gk) 1fr auto; align-items: center; column-gap: 8px; padding: 5px 0; }
 .g-key { font-weight: 700; }
 .g-black { color: #1b1b1b; }
 .g-red { color: #d23c2e; }
 .g-blue { color: var(--ai); }
-.g-ai { display: inline-block; padding: 0 9px; border-radius: 10px; background: var(--ai); color: #fff; font-size: 13px; line-height: 20px; font-weight: 600; }
-.g-badge { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; background: var(--ai); color: #fff; font-size: 13px; font-family: "Xiaolai", "Kaiti SC", STKaiti, KaiTi, "PingFang SC", sans-serif; }
+.g-ai { display: inline-block; padding: 0 9px; border-radius: var(--r-panel); background: var(--ai); color: #fff; font-size: var(--fs-body); line-height: 20px; font-weight: 600; }
+.g-badge { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; background: var(--ai); color: #fff; font-size: var(--fs-body); font-family: "Xiaolai", "Kaiti SC", STKaiti, KaiTi, "PingFang SC", sans-serif; }
 .g-foot { display: flex; justify-content: flex-end; padding-top: 8px; }
 #guideOk { pointer-events: auto; min-width: 96px; }
 
@@ -829,7 +910,7 @@ html[lang="en"] #guideCard { --gk: 5.4em; }
    - 退出全屏后顶栏上的按钮：高 36 → 44（顶栏 52 高，上下各有 8 的空）；左右各伸 4，那一对只往上下伸
    - 抽屉里的勾选行：高 36 → 44
    - 新文件一组里的「加入」「忽略」：高 30 → 42（折成两排时两排只隔 6，再伸就盖到上一排了）
-   屏幕上方「Claude 生成了某某」那一条上的按钮（高 32）要截断长文件名（overflow: hidden），伸不出去，没改 */
+   屏幕上方「AI 生成了某某」那一条上的按钮（高 32）要截断长文件名（overflow: hidden），伸不出去，没改 */
 #tools button, #chipRow > button:not(#nbChip), #chipRow .pair button, #bar button, .dr-check, .of-acts button { position: relative; }
 /* inset 是从边框里面那一圈算起的：这些按钮都有 1 像素的边框，所以写的数比要伸出去的多 1 */
 #tools button::after { content: ''; position: absolute; inset: -3px; }

@@ -76,7 +76,7 @@ def sheet_tokens(meta, strokes):
     """按现在的做法给这次投递画字帖（当时范围内的和红笔的组，用投递时每组的笔迹 id 找回笔迹），返回它的 token；画不出来是 None。"""
     cells = []
     for g in meta.get("groups") or []:
-        if not (g.get("inSel") or (g.get("red") and not g.get("answered"))) or not g.get("ids"):
+        if not (g.get("inSel") or prompt.asking(g)) or not g.get("ids"):
             continue
         ss = [strokes[i] for i in g["ids"] if i in strokes and not strokes[i].get("erasedAt")]
         im = inksheet.cell(ss) if ss else None

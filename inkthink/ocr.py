@@ -21,7 +21,7 @@ except ImportError:  # 没装 RapidOCR
 
 VERSION, MODEL = "PP-OCRv6", "medium"  # 评测集上定的：43 组 CER 0.474、每组约 0.2 秒（2026-11-02，见路线图「记录」）
 LINE_H = 40       # 每行画成字高约这么多像素再交给识别模型（它的输入高 48）
-BUDGET_S = 3.0    # 一次投递里识别最多花这么久，超了后面的组就不识别了
+BUDGET_S = 3.0    # 一次投递里识别最多花这么久，超了后面的组（和正在认的那组剩下的行）就不识别了
 _lock = threading.Lock()
 _engines = {}
 
@@ -38,11 +38,14 @@ def engine(version=VERSION, model=MODEL):
     return _engines[key]
 
 
-def read_strokes(strokes, eng=None):
-    """一组笔迹 → 读法：按行分开，每行画成一条、只用识别模型认，从上到下拼起来。读不出来是空串。"""
+def read_strokes(strokes, eng=None, deadline=None):
+    """一组笔迹 → 读法：按行分开，每行画成一条、只用识别模型认，从上到下拼起来。读不出来是空串。
+    deadline（time.monotonic 的时刻）：到点了还有行没认，就不认了，返回 None——这一组不给读法（只认了前几行的读法会误导）。"""
     eng = eng or engine()
     out = []
     for line in inksheet.lines(strokes):
+        if deadline is not None and time.monotonic() > deadline:
+            return None
         im = inksheet.cell(line, char_h=LINE_H, max_h=10_000)
         if im is None:
             continue
@@ -74,7 +77,9 @@ def recognize(groups, budget_s=BUDGET_S):
             for gid, strokes in groups:
                 if time.monotonic() - t0 > budget_s:
                     break
-                text = read_strokes(strokes, eng)
+                # 一组里可以有几十行（一大段字连着写成一组）：限额每认一行前都看，不只在两组之间看。
+                # 2026-11-21 量到：一组 25 行的字，这一步在忙的电脑上花了 61 秒，交出去的页要等它认完才进对话
+                text = read_strokes(strokes, eng, deadline=t0 + budget_s)
                 if text:
                     out[gid] = text
         except Exception:  # noqa: BLE001 - 识别只是旁证，出错就不给

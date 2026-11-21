@@ -133,7 +133,7 @@ if (await S('S.flow')) { await js(`window.__ink.toggleFlow()`); await sleep(800)
 
 // ================= 1. 按钮
 const btns = await js(`[...document.querySelectorAll('#tools button')].map((b) => b.dataset.tool || b.id).join()`);
-T.ok('右下角那一条：橡皮后面是「套索」（2026-11-17 起「AI」左边多了回答要多长的开关）', btns === 'toolsBars,pen,red,eraser,lasso,toolsUndo,toolsRedo,sizeBtn,check', btns);
+T.ok('右下角那一条：橡皮后面是「套索」（2026-11-17 起「AI」左边多了回答要多长的开关，2026-11-19 起又多了「发往」）', btns === 'toolsBars,pen,red,eraser,lasso,toolsUndo,toolsRedo,sizeBtn,targetBtn,check', btns);
 const look = (q) => js(`(() => { const b = document.querySelector('${q}'), r = b.getBoundingClientRect(), c = getComputedStyle(b), s = b.querySelector('svg');
   return { w: Math.round(r.width), h: Math.round(r.height), top: Math.round(r.top), radius: c.borderTopLeftRadius, border: c.borderTopWidth + ' ' + c.borderTopStyle + ' ' + c.borderTopColor,
     bg: c.backgroundColor, shadow: c.boxShadow, color: c.color, icon: b.dataset.icon, marks: s ? s.children.length : 0, text: b.textContent.trim(), label: b.getAttribute('aria-label'), on: b.classList.contains('on') }; })()`);
@@ -460,7 +460,7 @@ await T.pen(scribble(600, 1100, 200));
 const bk = await lastId();
 await T.tool('lasso');
 await loop([[560, 1060], [840, 1060], [840, 1140], [560, 1140]]);
-T.ok('（前提）书页上选中了这一笔', same(await sel(), [bk]));
+T.ok('（前提）文档页上选中了这一笔', same(await sel(), [bk]));
 const G = await S('({ X0: S.X0, Y0: S.Y0, TW: S.TW, pageH: S.pageH, s: S.view.s })');
 await drag([620, 1100], 330, 330);
 let bb = ptsBox([byId(await strokesNow(), bk)]);
@@ -477,14 +477,14 @@ await T.tap('#check');
 const subB = await T.waitSub('S1'), metaB = subB && T.metaOf(subB);
 const gB1 = metaB && metaB.groups.find((g) => g.ids.includes(bk)), gB2 = metaB && metaB.groups.find((g) => g.ids.includes(bk2));
 T.ok('（前提）书上的两笔交上去了，各是一组', Boolean(gB1 && gB2) && gB1.id !== gB2.id, metaB && metaB.groups.map((g) => [g.id, g.ids]));
-await T.post('/bridge/reply', { sid: 'S1', submission: subB.id, items: [{ type: 'note', anchor: gB1.id, text: '书页上的批注' },
+await T.post('/bridge/reply', { sid: 'S1', submission: subB.id, items: [{ type: 'note', anchor: gB1.id, text: '文档页上的批注' },
   { type: 'note', anchor: gB2.id, text: '第二条批注' }, { type: 'arrow', from: 'g99', to: gB1.id, text: '从别处' }] });
 const landedB = await T.waitFor(`window.__ink.S.page.ai.length === 3 && window.__ink.S.M > 0`, 10000);
 await js(`(() => { window.__written = false; window.__ink.S.aiQueue.then(() => { window.__written = true; }); })()`);
 const writtenB = landedB && (await T.waitFor('window.__written', 20000));
-const isN1 = (a) => a.text === '书页上的批注', isN2 = (a) => a.text === '第二条批注', isAr = (a) => a.type === 'arrow';
+const isN1 = (a) => a.text === '文档页上的批注', isN2 = (a) => a.text === '第二条批注', isAr = (a) => a.type === 'arrow';
 const BK0 = await aiNow(), BS0 = await strokesNow(), PG = await S('({ W: S.W, TW: S.TW, Y0: S.Y0, pageH: S.pageH, s: S.view.s })');
-T.ok('（前提）书页右边开出一栏，两条批注排在栏里，第一条有细线连到笔迹；箭头的起点没记笔迹', writtenB && [isN1, isN2].every((f) => item(BK0, f) && item(BK0, f).lay.x > PG.W)
+T.ok('（前提）文档页右边开出一栏，两条批注排在栏里，第一条有细线连到笔迹；箭头的起点没记笔迹', writtenB && [isN1, isN2].every((f) => item(BK0, f) && item(BK0, f).lay.x > PG.W)
   && item(BK0, isN1).paths.some((p) => p.cls === 'leader') && item(BK0, isAr) && !item(BK0, isAr).on2 && same(item(BK0, isAr).on, [bk]), [BK0.map((a) => [a.type, a.lay, a.on, a.on2]), PG]);
 const yr = (a) => [a.lay.y, a.lay.y + a.lay.h]; // 一条批注在栏里占的那一段高度
 const apart6 = (p, q) => p[1] + 6 <= q[0] || q[1] + 6 <= p[0]; // 两段隔开至少 6（排页边时的间隔）
@@ -499,7 +499,7 @@ T.ok('（前提）选中了这一笔', await selBk(), await sel());
 // A. 往右下拖：批注不左右走，往下挪同样的量；细线连到笔迹的新位置；拖的时候就是这个样子
 let midB = null;
 await drag([(bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2], 200, 60, async () => {
-  midB = await js(`(() => { const S = window.__ink.S, a = S.page.ai.find((o) => o.text === '书页上的批注'), g = document.querySelector('#aiRoot > [data-id="' + a.id + '"]');
+  midB = await js(`(() => { const S = window.__ink.S, a = S.page.ai.find((o) => o.text === '文档页上的批注'), g = document.querySelector('#aiRoot > [data-id="' + a.id + '"]');
     return { tf: g.getAttribute('transform'), text: g.querySelector(':scope > text').getAttribute('transform'), lead: g.querySelector(':scope > path.leader').getAttribute('d') }; })()`);
 });
 const U8 = await undoTop(), BK1 = await aiNow(), BS1 = await strokesNow(), N1 = item(BK1, isN1), bbA = ptsBox([byId(BS1, bk)]);
@@ -511,7 +511,7 @@ T.ok('页边的短批注留在栏里：横着一点没动，往下挪了同样�
 const L1 = leadOf(N1);
 T.ok('细线重画了：一头在笔迹新位置的右边，一头在栏里那几行字的左边', L1.length === 6 && Math.abs(L1[0] - (bbA[2] + 6)) < 8 && L1[1] > bbA[1] - 2 && L1[1] < bbA[3] + 2
   && Math.abs(L1[4] - (N0.lay.x - 8)) < 1.6 && Math.abs(L1[5] - (N1.lay.y + 29 * 0.55)) < 1.6, [L1, bbA, N1.lay]);
-const domN = await js(`(() => { const S = window.__ink.S, a = S.page.ai.find((o) => o.text === '书页上的批注'), g = document.querySelector('#aiRoot > [data-id="' + a.id + '"]');
+const domN = await js(`(() => { const S = window.__ink.S, a = S.page.ai.find((o) => o.text === '文档页上的批注'), g = document.querySelector('#aiRoot > [data-id="' + a.id + '"]');
   return { tf: g.getAttribute('transform'), x: g.querySelector(':scope > text').getAttribute('x'), ttf: g.querySelector(':scope > text').getAttribute('transform'), lead: g.querySelector(':scope > path.leader').getAttribute('d') }; })()`);
 T.ok('抬笔后按数据重画：字画在栏里原来的横向位置，细线是新的那条', !domN.tf && !domN.ttf && Number(domN.x) === r1(N0.lay.x) && domN.lead === N1.paths.find((p) => p.cls === 'leader').d, [domN, N1.lay]);
 const mt = nums(midB.text);
@@ -603,7 +603,7 @@ T.ok('交过的笔挪了以后不算新写的：这一页不在「有新字的�
 
 // ================= 11. 英文界面
 await T.go('&lang=en');
-T.ok('英文界面：套索的说明是英文，两处一样', (await js(`document.querySelector('#tools [data-tool=lasso]').getAttribute('aria-label')`)) === 'Lasso: circle some of your strokes, then press inside the box and drag them elsewhere'
+T.ok('英文界面：套索的说明是英文，两处一样', (await js(`document.querySelector('#tools [data-tool=lasso]').getAttribute('aria-label')`)) === 'Lasso: circle strokes to select, then drag to move'
   && (await js(`document.querySelector('#rail [data-tool=lasso]').getAttribute('aria-label')`)) === (await js(`document.querySelector('#tools [data-tool=lasso]').getAttribute('aria-label')`)));
 await T.shot('lasso-en.png');
 

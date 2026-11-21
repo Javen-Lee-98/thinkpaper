@@ -1,6 +1,6 @@
-r"""改电脑上的文件之前留底、撤回，另存时起名字（《产品定义》第 4 节「改电脑上的文件」）。
+r"""改电脑上的文件之前备份、撤回，另存时起名字（《产品定义》第 4 节「改电脑上的文件」）。
 
-这个模块只碰两样东西：留底文件夹（root），和撤回时写回的那一个文件。问用户覆盖还是另存、平板上那本
+这个模块只碰两样东西：备份文件夹（root），和撤回时写回的那一个文件。问用户覆盖还是另存、平板上那本
 怎么换、纸上怎么标「改成了 / 已撤回」，都是服务的事。不依赖 server.py，不打印；一把锁，服务的多个线程
 可以共用一个 Keeper。
 
@@ -11,7 +11,7 @@ r"""改电脑上的文件之前留底、撤回，另存时起名字（《产品�
     存回 PDF：  keeper.keep(原 PDF, "存回 PDF 前")
     另存：      新 = next_name(原文件)；写出新文件（用独占方式新建，免得盖掉刚好同时出现的同名文件）；
                 keeper.keep(原文件, "另存前", saved_as=新)
-    撤回：      （文件在那次修改之后又被改过的话，先 keeper.aside(文件, "撤回前") 把现在这份另留一份）
+    撤回：      （文件在那次修改之后又被改过的话，先 keeper.aside(文件, "撤回前") 把现在这份另存一份备份）
                 r = keeper.undo(平板上那本现在对着的文件)
                 r["action"] == "restored"：文件已写回上一版，重新转换这本
                 r["action"] == "switched"：撤回的是另存，平板上那本换回 r["path"]；r["saved_as"] 留在电脑上，不删
@@ -24,19 +24,19 @@ r"""改电脑上的文件之前留底、撤回，另存时起名字（《产品�
 - 撤回队列：最近 KEEP 版，undo 从新到旧一版版写回去，超了丢最旧的。
 - 原件：草稿纸第一次改这个文件之前的那份。它先照常在撤回队列里（是队列里最旧的一条副本）；被挤出队列时
   不删，改名为 original-<编号>.<扩展名> 永远留着，之后不再变，undo 也不碰它。它还在队列里时被撤回了
-  （文件回到了最初的样子），就没有要永久留的了，之后再留底的那一版重新算原件。另存那种记录不算原件。
-- 另留（aside）：撤回前把「现在这份」另留一份，最多 ASIDES 份。不进撤回队列，undo 永远不会写回它。
+  （文件回到了最初的样子），就没有要永久留的了，之后再备份的那一版重新算原件。另存那种记录不算原件。
+- 另留（aside）：撤回前把「现在这份」另存一份备份，最多 ASIDES 份。不进撤回队列，undo 永远不会写回它。
 
 另存那一种记在「新文件」名下：另存之后平板上那本对着的是新文件，撤回时拿新文件来问。先撤回的是新文件
 后来被覆盖的那几次，再往前一次就是「换回原文件」，之后接着撤回原文件自己的各版。另存时原文件没动，
 这条记录不留副本，只记原文件当时的大小和 SHA-256。
 
-留底文件夹的样子：
+备份文件夹的样子：
 
     keep\
       3f2a9c0d1e4b5a67-报告_v47.pptx\         一个文件一个子文件夹：规范化路径的 SHA-256 前 16 位 + 原文件名
         keep.json                             清单（先写临时文件再替换）
-        20261114-153012-123456.pptx           撤回队列里的各版：留底的时刻（到微秒）+ 原扩展名
+        20261114-153012-123456.pptx           撤回队列里的各版：备份的时刻（到微秒）+ 原扩展名
         20261114-160301-004211.pptx
         original-20261110-090000-000001.pptx  原件，永远留着
         aside\
@@ -85,7 +85,7 @@ _REBUILT = "（清单坏了，按副本找回的）"
 
 
 class KeepError(ValueError):
-    """留底没做成（找不到文件、读不了、留底文件夹写不进去……）。消息是给人看的中文。"""
+    """备份没做成（找不到文件、读不了、备份文件夹写不进去……）。消息是给人看的中文。"""
 
 
 class _SrcError(Exception):
@@ -226,7 +226,7 @@ def _copy(src, dst):
 
 
 def _unlink(p):
-    """删留底文件夹里的东西（和撤回时自己写的临时文件）。原件（original- 开头）无论如何不删。"""
+    """删备份文件夹里的东西（和撤回时自己写的临时文件）。原件（original- 开头）无论如何不删。"""
     if os.path.basename(p).startswith(ORIG_PREFIX):
         return
     try:
@@ -236,7 +236,7 @@ def _unlink(p):
 
 
 def _swap(src, dst):
-    """留底文件夹里的改名。杀毒、索引程序偶尔会短暂占着刚写好的文件：稍等再试两次。"""
+    """备份文件夹里的改名。杀毒、索引程序偶尔会短暂占着刚写好的文件：稍等再试两次。"""
     for i in range(3):
         try:
             os.replace(src, dst)
@@ -340,7 +340,7 @@ def _empty():
 
 
 class Keeper:
-    """留底文件夹 root（以后是 <数据文件夹>\\keep）。除了 undo 写回的那一个文件，不碰 root 外面的任何东西。"""
+    """备份文件夹 root（以后是 <数据文件夹>\\keep）。除了 undo 写回的那一个文件，不碰 root 外面的任何东西。"""
 
     next_name = staticmethod(next_name)
 
@@ -351,7 +351,7 @@ class Keeper:
     # 公开的
 
     def keep(self, path, note="", saved_as=None):
-        """把 path 现在的内容留一份，放进撤回队列。返回这条记录（字段见 history），另带 warning：留底文件夹里
+        """把 path 现在的内容备份，放进撤回队列。返回这条记录（字段见 history），另带 warning：备份文件夹里
         有不对劲的地方（清单坏了已重建、有副本不见了）时是一句说明，否则 None。
 
         和撤回队列里最近一版的内容一样（逐字节）就不重复留，返回已有的那条。
@@ -394,7 +394,7 @@ class Keeper:
                 try:
                     size, sha = _sha_file(real)
                 except OSError as e:
-                    raise KeepError(f"读不了要留底的文件（{real}）：{e}") from None
+                    raise KeepError(f"无法读取要备份的文件（{real}）：{e}") from None
                 if last and last["kind"] == "saveas" and _key(last["path"]) == key and last["sha256"] == sha:
                     if gone:
                         self._save(folder, chain_key, chain_real, m)
@@ -411,7 +411,7 @@ class Keeper:
             return _public(folder, rec, warns)
 
     def aside(self, path, note=""):
-        """撤回前把 path 现在的内容另留一份（调用方发现文件在那次修改之后又被改过时用）。返回这条记录
+        """撤回前把 path 现在的内容另存一份备份（调用方发现文件在那次修改之后又被改过时用）。返回这条记录
         （kind 为 "aside"，字段同 history，另带 warning）。
 
         不进撤回队列、不占它的名额，undo 永远不会写回它；每个文件最多留 ASIDES 份，超了丢最旧的；
@@ -427,7 +427,7 @@ class Keeper:
             try:
                 d.mkdir(exist_ok=True)
             except OSError as e:
-                raise KeepError(f"留底文件夹建不起来（{d}）：{e}") from None
+                raise KeepError(f"无法创建备份文件夹（{d}）：{e}") from None
             asides = m["asides"]
             gone = {r["id"] for r in asides if not (d / r["file"]).is_file()}
             if gone:
@@ -453,18 +453,18 @@ class Keeper:
             return _public(d, rec, warns)
 
     def history(self, path):
-        """这个文件撤回队列里现在留着的各版，新的在前（undo 先取第一条）。没有留底返回 []。只读，不改任何文件。
+        """这个文件撤回队列里现在留着的各版，新的在前（undo 先取第一条）。没有备份返回 []。只读，不改任何文件。
         不含永久的原件（见 original）和另留的（见 asides）。
 
         每条是一个字典：
-            id        编号（留底的时刻，到微秒；同一组里不重复）
-            t         留底的时刻，如 "2026-11-14T15:30:12"
+            id        编号（备份的时刻，到微秒；同一组里不重复）
+            t         备份的时刻，如 "2026-11-14T15:30:12"
             kind      "copy"：留了原文件的副本；"saveas"：另存（原文件没动，没有副本）；
                       original 和 asides 返回的分别是 "original"、"aside"
             path      原文件
             saved_as  另存出来的新文件；别的是 None
             size、sha256   原文件当时的大小和内容的 SHA-256
-            note      留底时给的说明（「覆盖前」「存回 PDF 前」「另存前」……）
+            note      备份时给的说明（「覆盖前」「存回 PDF 前」「另存前」……）
             copy      副本的完整路径；saveas 那种是 None
             missing   副本不见了（被手动删了）：这一版撤不回
         清单读不出来时，按文件夹里的副本临时拼出各版（说明写着「清单坏了」），不写回。
@@ -476,7 +476,7 @@ class Keeper:
         """原件：草稿纸第一次改这个文件之前的那份。没有返回 None。只读。
 
         返回的记录（字段同 history）另带 permanent：
-            True   已被挤出撤回队列，放在留底文件夹里 original- 开头的那个文件，永远留着、不再变
+            True   已被挤出撤回队列，放在备份文件夹里 original- 开头的那个文件，永远留着、不再变
             False  还在撤回队列里（是队列里最旧的那条副本）：被撤回的话它就没了（文件本身回到了原件的样子），
                    被挤出队列时挪到永久的位置
         copy 是它现在的完整路径。
@@ -510,14 +510,14 @@ class Keeper:
                        "nothing"   没有可撤回的，什么都没动
                        "skipped"   最近那一版的副本不见了或和记下的不一样：文件没动，这条用不了的记录去掉了，
                                    再撤一次就是再往前那一版
-                       "failed"    写不回去（文件被别的程序占着、所在文件夹没了……）：文件没动，留底还在
+                       "failed"    写不回去（文件被别的程序占着、所在文件夹没了……）：文件没动，备份还在
             path       写回的文件（switched 时是原文件）
             saved_as   switched 时另存出来的新文件，否则 None
             record     取走（或去掉）的那条记录，字段同 history
-            recreated  原文件刚才不在、按留底重新写了出来
+            recreated  原文件刚才不在、按备份重新写了出来
             left       这个文件的撤回队列里还剩几条
             message    给用户看的一句话
-            warning    留底文件夹里有不对劲的地方（清单坏了已重建……）时的说明，否则 None
+            warning    备份文件夹里有不对劲的地方（清单坏了已重建……）时的说明，否则 None
 
         写回之前不自动另留（要留由调用方先调 aside）：撤回不能再「重做」。写回时先在原文件旁边写一个
         .~inkthink- 开头的临时文件，核对内容后一步换上；中途出错临时文件删掉，原文件不动。
@@ -527,7 +527,7 @@ class Keeper:
         with self._lock:
             folder = self._find(key)
             if folder is None:
-                return _result(False, "nothing", real, "这个文件没有留底，没有可撤回的。")
+                return _result(False, "nothing", real, "这个文件没有备份，没有可撤回的。")
             try:
                 m, warn = self._load(folder, key, real, repair=True)
             except KeepError as e:
@@ -543,15 +543,15 @@ class Keeper:
             src = folder / rec["file"]
             if not src.is_file():
                 return self._drop(folder, key, real, m, pub, warn,
-                                  f"{label}的留底副本不见了（可能被手动删了），撤不回这一版", bad=None)
+                                  f"{label}的备份不见了（可能被手动删了），撤不回这一版", bad=None)
             # 原文件不在、换个大小写来问时，按当初留底时的写法写回去，名字不变样
             target = real if os.path.lexists(real) or _key(rec["path"]) != key else rec["path"]
             parent = os.path.dirname(target)
             if not os.path.isdir(parent):
-                return _result(False, "failed", target, f"原文件所在的文件夹不在了（{parent}），没写回；留底还在。",
+                return _result(False, "failed", target, f"原文件所在的文件夹不在了（{parent}），没写回；备份还在。",
                                record=pub, left=len(versions), warning=warn)
             if os.path.lexists(target) and not os.path.isfile(target):
-                return _result(False, "failed", target, f"{target} 现在不是一个文件，没写回；留底还在。",
+                return _result(False, "failed", target, f"{target} 现在不是一个文件，没写回；备份还在。",
                                record=pub, left=len(versions), warning=warn)
             existed = os.path.isfile(target)
             tmp = os.path.join(parent, f"{TMP_PREFIX}{uuid.uuid4().hex[:8]}{_ext(target)}")
@@ -559,18 +559,18 @@ class Keeper:
                 try:
                     size, sha = _copy(src, tmp)
                 except _SrcError as e:
-                    return _result(False, "failed", target, f"{label}的留底副本读不出来（{e.err}），没写回；留底还在。",
+                    return _result(False, "failed", target, f"{label}的备份读不出来（{e.err}），没写回；备份还在。",
                                    record=pub, left=len(versions), warning=warn)
                 if (size, sha) != (rec["size"], rec["sha256"]):
                     return self._drop(folder, key, real, m, pub, warn,
-                                      f"{label}的留底副本和当初记下的不一样（被改过或坏了），没写回", bad=src)
+                                      f"{label}的备份和当初记下的不一样（被改过或坏了），没写回", bad=src)
                 _put_in_place(tmp, target)
             except PermissionError:
                 return _result(False, "failed", target,
                                "文件正被别的程序占用（比如 Word、PowerPoint 开着它），或者是只读的、没有权限写，"
-                               "没写回：关掉后再撤回。文件没动，留底还在。", record=pub, left=len(versions), warning=warn)
+                               "没写回：关掉后再撤回。文件没动，备份还在。", record=pub, left=len(versions), warning=warn)
             except OSError as e:
-                return _result(False, "failed", target, f"写回没成（{e}）。文件没动，留底还在。",
+                return _result(False, "failed", target, f"写回没成（{e}）。文件没动，备份还在。",
                                record=pub, left=len(versions), warning=warn)
             finally:
                 _unlink(tmp)
@@ -579,13 +579,13 @@ class Keeper:
             try:
                 self._save(folder, key, real, m)
             except KeepError as e:
-                warns.append(f"文件已写回，但留底清单没更新（{e}）：下次撤回会再写一遍同一版")
+                warns.append(f"文件已写回，但备份清单没更新（{e}）：下次撤回会再写一遍同一版")
             else:
                 _unlink(src)
             msg = f"已撤回到 {label}。"
             if not existed:
-                msg += "原文件刚才不在，已按留底重新写了出来。"
-            msg += f"还能再往回撤 {len(versions)} 次。" if versions else "再往前没有留底了。"
+                msg += "原文件刚才不在，已按备份重新写了出来。"
+            msg += f"还能再往回撤 {len(versions)} 次。" if versions else "再往前没有备份了。"
             return _result(True, "restored", target, msg, record=pub, recreated=not existed, left=len(versions),
                            warning="；".join(warns) or None)
 
@@ -594,7 +594,7 @@ class Keeper:
     @staticmethod
     def _need_file(real):
         if not os.path.isfile(real):
-            raise KeepError(f"{real} 不是文件，不能留底" if os.path.exists(real) else f"找不到要留底的文件：{real}")
+            raise KeepError(f"{real} 不是文件，无法备份" if os.path.exists(real) else f"找不到要备份的文件：{real}")
 
     def _open(self, key, real):
         """要往里写时用：找到（没有就建）这个文件的子文件夹，读清单（坏了就修）。返回 (文件夹, 清单, 说明列表)。"""
@@ -604,13 +604,13 @@ class Keeper:
             try:
                 folder.mkdir(parents=True, exist_ok=True)
             except OSError as e:
-                raise KeepError(f"留底文件夹建不起来（{folder}）：{e}") from None
+                raise KeepError(f"无法创建备份文件夹（{folder}）：{e}") from None
             return folder, _empty(), []
         m, w = self._load(folder, key, real, repair=True)
         return folder, m, [w] if w else []
 
     def _peek(self, path):
-        """只读时用：(文件夹, 清单)；没有留底或清单记的是别的文件时 (None, None)。"""
+        """只读时用：(文件夹, 清单)；没有备份或清单记的是别的文件时 (None, None)。"""
         real = _real(path)
         key = _key(real)
         with self._lock:
@@ -632,15 +632,15 @@ class Keeper:
             size, sha = _copy(real, part)
         except _SrcError as e:
             _unlink(part)
-            raise KeepError(f"读不了要留底的文件（{real}）：{e.err}") from None
+            raise KeepError(f"无法读取要备份的文件（{real}）：{e.err}") from None
         except OSError as e:
             _unlink(part)
-            raise KeepError(f"留底的副本写不进去（{d}）：{e}") from None
+            raise KeepError(f"无法写入备份（{d}）：{e}") from None
         try:
             _swap(part, final)
         except OSError as e:
             _unlink(part)
-            raise KeepError(f"留底的副本写不进去（{final}）：{e}") from None
+            raise KeepError(f"无法写入备份（{final}）：{e}") from None
         return size, sha, final
 
     def _undo_saveas(self, folder, key, real, m, pub, warn):
@@ -664,7 +664,7 @@ class Keeper:
         try:
             self._save(folder, key, real, m)
         except KeepError as e:
-            return _result(False, "failed", real, f"{why}；这条记录也没能去掉（{e}）。文件没动。",
+            return _result(False, "failed", real, f"{why}；这条记录也无法移除（{e}）。文件没动。",
                            record=pub, left=len(versions) + 1, warning=warn)
         if bad is not None:  # 内容不对的副本改个名留着（不再算作副本），不删
             try:
@@ -674,7 +674,7 @@ class Keeper:
         nxt = versions[-1] if versions else None
         msg = f"{why}；文件没动。这条记录已去掉，"
         msg += (f"再点撤回会接着撤 {_when(nxt)} 那一次" + (f"（{nxt['note']}）。" if nxt["note"] else "。")) if nxt \
-            else "再往前没有留底了。"
+            else "再往前没有备份了。"
         return _result(False, "skipped", real, msg, record=pub, left=len(versions), warning=warn)
 
     def _find(self, key):
@@ -707,7 +707,7 @@ class Keeper:
         notes, changed = [], False
         if broken is None:
             if isinstance(raw.get("key"), str) and raw["key"] != key:
-                raise KeepError(f"留底文件夹 {folder} 记的是另一个文件（{raw.get('path')}），没动它")
+                raise KeepError(f"备份文件夹 {folder} 记的是另一个文件（{raw.get('path')}），没动它")
             raw_a = raw.get("asides") if isinstance(raw.get("asides"), list) else []
             raw_o = raw.get("original")
             m = {"versions": [r for r in (_clean(x, ("copy", "saveas")) for x in raw["versions"]) if r],
@@ -716,7 +716,7 @@ class Keeper:
             bad = (len(raw["versions"]) - len(m["versions"]) + len(raw_a) - len(m["asides"])
                    + (raw_o is not None and m["original"] is None))
             if bad:
-                notes.append(f"留底清单里有 {bad} 条记录不对，去掉了")
+                notes.append(f"备份清单里有 {bad} 条记录不对，去掉了")
                 changed = True
         else:
             m = {"versions": _scan(folder, real, "copy"), "original": None,
@@ -733,7 +733,7 @@ class Keeper:
         if broken is not None:
             if broken == "不见了" and not (m["versions"] or m["asides"] or m["original"]):
                 return m, None
-            notes.insert(0, f"这个文件的留底清单{broken}，按文件夹里留着的副本重建了（原来写的说明和另存的记录找不回来）")
+            notes.insert(0, f"这个文件的备份清单{broken}，按文件夹里留着的副本重建了（原来写的说明和另存的记录找不回来）")
         if repair and changed:
             if broken not in (None, "不见了"):
                 aside = folder / f"{MANIFEST}.bad-{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:4]}"
@@ -818,7 +818,7 @@ class Keeper:
             _swap(tmp, f)
         except OSError as e:
             _unlink(tmp)
-            raise KeepError(f"留底清单写不进去（{f}）：{e}") from None
+            raise KeepError(f"无法写入备份清单（{f}）：{e}") from None
         if move:
             try:
                 _swap(*move)
@@ -833,7 +833,7 @@ class Keeper:
 
     @staticmethod
     def _new_id(folder, records, ext):
-        """新记录的编号：留底的时刻，到微秒；总比这一组已有的大（钟往回拨了也一样），副本名不撞。"""
+        """新记录的编号：备份的时刻，到微秒；总比这一组已有的大（钟往回拨了也一样），副本名不撞。"""
         now = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         last = max((_id_order(r["id"]) for r in records), default=None)
         base, n = now, 1

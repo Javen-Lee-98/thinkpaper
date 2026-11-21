@@ -74,7 +74,7 @@ const mid = (b) => (b[1] + b[3]) / 2;
 
 // ================= 1. 第 1 页：红笔问题 g1，黑字 g2，红笔问题 g3，紧挨着 g3 右边一小段黑字 g4（圈号要让开它）。交上去
 await T.tap('#tools [data-tool=red]');
-await T.pen(T.line(120, 200, 300));
+await T.pen(T.line(120, 200, 230)); // 圈号右边留出能放下 460px 卡片的空间，核对默认位置
 await T.tap('#tools [data-tool=pen]');
 await T.pen(T.line(120, 320, 300));
 await T.tap('#tools [data-tool=red]');
@@ -141,17 +141,18 @@ await T.fingerTapAt(b1.cx, b1.cy);
 C = await card();
 T.ok('卡片紧挨圈号、在它右下方', Boolean(C) && Math.abs(C.l - (b1.cx + b1.rr + 6)) < 2.5 && Math.abs(C.t - (b1.cy - b1.rr * 0.4)) < 2.5, [C && [C.l, C.t], b1]);
 T.ok('卡片整个在屏幕里', C.l >= 0 && C.t >= 0 && C.r <= C.vw && C.b <= C.vh, C);
-T.ok('宽约半个屏幕（不超过 460 像素），最高半个屏幕', C.w <= 460 && Math.abs(C.w - Math.min(460, C.vw / 2)) < 2 && C.h <= C.vh / 2 + 1 && C.h > C.vh / 2 - 2, [C.w, C.h, C.vw, C.vh]);
+T.ok('竖屏卡片宽 460 像素（窄屏两边各留 16），最高半个屏幕', C.w <= 460 && Math.abs(C.w - Math.min(460, C.vw - 32)) < 2 && C.h <= C.vh / 2 + 1 && C.h > C.vh / 2 - 2, [C.w, C.h, C.vw, C.vh]);
 T.ok('内容多：卡片里能上下滑（内容比卡片高）', C.sh > C.ch + 100, [C.sh, C.ch]);
 T.ok('顶上一行较淡的「问：为什么是线性的？」', C.q === '问：为什么是线性的？' && C.qOpacity < 0.9, [C.q, C.qOpacity]);
 T.ok('单独一行的 $$…$$ 用 KaTeX 排成了公式', C.tex > 30 && (await js(`Boolean(document.querySelector('#acBody .ac-tex .katex .mfrac, #acBody .ac-tex .katex .accent, #acBody .ac-tex .katex .mord'))`)) && !C.body.includes('$$'), [C.tex, C.body.slice(0, 60)]);
 T.ok('全文都在（最后一条理由也在）', C.body.includes('第 30 条理由') && C.body.includes('先说结论'), C.body.slice(-40));
 T.ok('蓝色手写体、白底、细框、轻微阴影', /Xiaolai/.test(C.font) && C.color === 'rgb(47, 95, 174)' && C.bg === 'rgb(255, 255, 255)' && C.border === '1px' && C.shadow !== 'none', [C.font, C.color, C.bg, C.border, C.shadow]);
 // 2026-11-16 起卡片顶上有「上一条」「下一条」两个按钮（这一页有两条回答；怎么换见 card_nav.mjs）；2026-11-17 起底下一排
-// 「摊在纸上」「再短点」「展开讲」（见 open_answer.mjs、answer_redo.mjs），别的按钮、输入框没有
-T.ok('卡片上除了顶上的「上一条」「下一条」、底下一排「摊在纸上」「再短点」「展开讲」，没有别的按钮、没有输入框（在卡片上写红字见 card_marks.mjs）',
-  (await T.count('#answerCard button:not(#acPrev):not(#acNext):not(#acSpread):not(#acShorter):not(#acLonger), #answerCard input, #answerCard textarea, #answerCard [contenteditable]')) === 0
-  && (await T.text('#acActs')).replace(/\s+/g, '') === '摊在纸上再短点展开讲', await T.text('#acActs'));
+// 新加的第四个钮放到推送本子。顶上两个、底下四个逐一核对，仍不许有别的控件。
+T.ok('卡片只有顶上两个导航钮、底下四个操作钮，没有输入框',
+  (await js(`[...document.querySelectorAll('#answerCard button')].map(b => b.id).join(' ')`)) === 'acPrev acNext acSpread acFull acShorter acLonger'
+  && (await T.count('#answerCard input, #answerCard textarea, #answerCard [contenteditable]')) === 0
+  && (await T.visible('#acFull')) && (await T.text('#acActs')).replace(/\s+/g, '') === '摊在纸上放到推送本子再短点展开讲', await T.text('#acActs'));
 const SHOT2 = await T.shot('2-card-open.png');
 await T.cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x: C.l + C.w / 2, y: C.t + C.h / 2, deltaX: 0, deltaY: 400 });
 await sleep(400);

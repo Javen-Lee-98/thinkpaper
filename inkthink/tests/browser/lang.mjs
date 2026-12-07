@@ -233,14 +233,14 @@ await T.tap('#nameAskOk', 1000);
 if (!(await T.visible('#drawer'))) await T.tap('#nbChip');
 T.ok('英文：文件夹那一行写着几本，文件夹名（你起的）不翻译', (await T.text('#nbList .nf-name')) === '课题' && (await T.text('#nbList .nf-count')) === '0 notebooks',
   [await T.text('#nbList .nf-name'), await T.text('#nbList .nf-count')]);
-const OWN_MORE = '#nbList .nb-item:not([data-nb="scratch"]) .nb-more'; // 草稿本（2026-11-18 起也有「⋯」，只有「复制这本…」）下面那本
+const OWN_MORE = '#nbList .nb-item:not([data-nb="scratch"]) .nb-more'; // 草稿本（2026-11-18 起也有「⋯」，有「复制这本…」和「存到平板…」）下面那本
 const fbtn = await js(`(() => { const b = document.querySelector(${JSON.stringify(OWN_MORE)}); return b ? b.getAttribute('aria-label') : ''; })()`);
 T.ok('英文：本子右边的「⋯」，说明是英文', fbtn === 'More actions', fbtn);
 await T.tap(OWN_MORE, 400);
 left = mine(await leftover(false));
 const menuEn = await js(`[...document.querySelectorAll('#nbMenu button')].map((b) => b.textContent)`);
 T.ok('英文：「⋯」点开的菜单', (await T.visible('#nbMenu')) && left.length === 0
-  && JSON.stringify(menuEn) === JSON.stringify(['Move to folder…', 'Move up', 'Move down', 'Rename…', 'Copy notebook…', 'Delete notebook…']), [left, menuEn]);
+  && JSON.stringify(menuEn) === JSON.stringify(['Move to folder…', 'Move up', 'Move down', 'Rename…', 'Copy notebook…', 'Save to tablet…', 'Delete notebook…']), [left, menuEn]);
 await T.tap('#nbMenu [data-act=folder]', 500);
 left = mine(await leftover(false));
 T.ok('英文：点开的小列表', (await T.visible('#folderPick')) && left.length === 0 && (await T.text('#folderPickList')).includes('课题'), [left, await T.text('#folderPickList')]);
@@ -297,8 +297,8 @@ try { execFileSync('taskkill', ['/PID', String(T.srv.pid), '/T', '/F'], { stdio:
 await T.sleep(1200);
 await T.pen(T.line(120, 700, 200));
 let tr = '';
-for (let i = 0; i < 40 && !/new ink isn’t saved yet/.test(tr); i++) { await T.sleep(500); tr = await T.text('#trouble'); }
-T.ok('英文：连不上电脑、字没存上的提示', (await T.visible('#trouble')) && tr === "Can’t reach the computer — new ink isn’t saved yet. Don’t refresh.", tr);
+for (let i = 0; i < 40 && !/New ink stays on this tablet/.test(tr); i++) { await T.sleep(500); tr = await T.text('#troubleMsg'); }
+T.ok('英文：连不上电脑、字没存上的提示', (await T.visible('#trouble')) && tr === "Can’t reach the computer. New ink stays on this tablet until it reconnects.", tr);
 await T.shot('7-en-offline.png');
 
 T.ok('服务还在的时候页面没有报错', !errorsOnline.length, errorsOnline);

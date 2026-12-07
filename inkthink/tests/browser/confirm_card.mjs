@@ -3,7 +3,7 @@
 // 2026-11-14（阶段 C）起它和问话卡片是同一种卡片：从屏幕顶上落下、居中，「稍后」缩成顶上一小条，点小条再展开。
 // 跑法：node tests/browser/confirm_card.mjs [临时目录]；有一项不对退出码 1。
 import { boot } from '../browser_lib.mjs';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const T = await boot({ name: 'confirm-card', pages: 2 });
@@ -62,7 +62,11 @@ await T.pen(T.line(150, 300, 220));
 await T.saved();
 await T.openPage(0);
 const scan = await T.post('/bridge/scan', { sid, nb: 'scratch' });
-const pg = scan.id ? T.metaOf(scan).pages : {};
+const meta = T.metaOf(scan);
+const pg = meta.pages;
+// 固定这次试验投递的读法，卡片上的按钮就不依赖本机装了哪种识别器。
+pg['1'].recognition = { g1: { reco: ['直线'], ocr: '曲线' } };
+writeFileSync(join(T.DATA, 'submissions', scan.id, 'meta.json'), JSON.stringify(meta));
 const g = (pg['1'] || {}).groups || {}, g2nd = (pg['2'] || {}).groups || {};
 T.ok('准备好了：整本检测取到两页，第 1 页两组笔迹、第 2 页一组', scan.pages === 2 && Boolean(g.g1 && g.g2 && g2nd.g1), scan.error || Object.keys(pg));
 
@@ -82,8 +86,9 @@ T.ok('卡片不盖右下角那一条，那一条照样点得到', Boolean(tools1
 await T.shot('1-confirm-top.png');
 const asked =await T.evalJS(`[...document.querySelectorAll('#qcBody .cq > .q')].map((e) => e.textContent)`);
 T.ok('两处问的话都写在卡片上', asked.length === 2 && asked[0].includes('这里是 ρ 还是 p？') && asked[1].includes('这一行写的是什么？'), asked);
-const btns = await T.evalJS(`[...document.querySelectorAll('#qcBody .cq')].map((r) => [...r.querySelectorAll('.opts button')].map((b) => b.textContent))`);
-T.ok('候选按钮：Claude 的读法排第一，后面是别的候选；没给候选的那处没有按钮', JSON.stringify(btns) === JSON.stringify([['ρ', 'p', 'P'], []]), btns);
+const btns = await T.evalJS(`[...document.querySelectorAll('#qcBody .cq')].map((r) => [...r.querySelectorAll('.opts button')]
+  .filter((b) => b.checkVisibility() && b.getBoundingClientRect().width > 0).map((b) => b.textContent))`);
+T.ok('第一处保留给的候选；第二处没有给候选，卡片只补这组的 Windows 读法', JSON.stringify(btns) === JSON.stringify([['ρ', 'p', 'P'], ['直线']]), btns);
 const inputs = await T.evalJS(`[...document.querySelectorAll('#qcBody .cq input')].map((i) => { const r = i.getBoundingClientRect();
   return { hint: i.placeholder, seen: r.width > 100 && r.height > 20 && r.top >= 0 && r.bottom <= innerHeight }; })`);
 T.ok('每处都有一个可以自己写的输入框，在屏幕上看得见', inputs.length === 2 && inputs.every((i) => i.seen && i.hint.includes('在这里写')), inputs);

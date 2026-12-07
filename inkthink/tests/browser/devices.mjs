@@ -73,7 +73,8 @@ T.ok('电脑上没有因此多配一台', (await devices()).length === 1, (await
 const old = await T.api('/api/notebooks');
 T.ok('拿旧访问码直接请求也被拒', old.status === 401, old.status);
 
-// 5. 输入新访问码：重新配对，照常能写、能存
+// 5. 输入新访问码：重新配对，照常能写、能存。断开以后写的那一笔当时没存上（上面查过），留在了这台平板上，
+//    重新配对、连上的还是同一份数据，打开时补存上去（2026-11-23 起，「没存上的字在平板上留一份」）；所以纸上和电脑上都是 3 笔
 await enterCode(code1);
 await T.ready();
 k = await kept(code1);
@@ -82,8 +83,8 @@ T.ok('输入新访问码：进到纸了', (await entered()) && !(await lockedSho
 T.ok('重新配对了：电脑上又列着这一台，平板上只留令牌', devs.length === 2 && devs[devs.length - 1].id !== mine && k.token && !k.codeKept && !k.codeAnywhere, [devs.length, k]);
 T.ok('地址里的旧访问码换成了新的（刷新不会又被拦）', (await T.evalJS(`new URLSearchParams(location.search).get('k') === ${JSON.stringify(code1)}`)) === true);
 await T.pen(T.line(120, 400, 300));
-T.ok('照常能写、能存', (await T.strokes()) === 2 && (await waitDisk(2)), [await T.strokes(), diskStrokes()]);
+T.ok('照常能写、能存；断开后写的那一笔也补存上了', (await T.strokes()) === 3 && (await waitDisk(3)), [await T.strokes(), diskStrokes()]);
 await T.reload();
-T.ok('刷新后还在纸上，两笔都在', (await entered()) && !(await lockedShown()) && (await T.strokes()) === 2, await T.strokes());
+T.ok('刷新后还在纸上，三笔都在', (await entered()) && !(await lockedShown()) && (await T.strokes()) === 3, await T.strokes());
 
 await T.finish();

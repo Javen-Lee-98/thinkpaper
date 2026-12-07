@@ -148,11 +148,11 @@ T.ok('单独一行的 $$…$$ 用 KaTeX 排成了公式', C.tex > 30 && (await j
 T.ok('全文都在（最后一条理由也在）', C.body.includes('第 30 条理由') && C.body.includes('先说结论'), C.body.slice(-40));
 T.ok('蓝色手写体、白底、细框、轻微阴影', /Xiaolai/.test(C.font) && C.color === 'rgb(47, 95, 174)' && C.bg === 'rgb(255, 255, 255)' && C.border === '1px' && C.shadow !== 'none', [C.font, C.color, C.bg, C.border, C.shadow]);
 // 2026-11-16 起卡片顶上有「上一条」「下一条」两个按钮（这一页有两条回答；怎么换见 card_nav.mjs）；2026-11-17 起底下一排
-// 新加的第四个钮放到推送本子。顶上两个、底下四个逐一核对，仍不许有别的控件。
-T.ok('卡片只有顶上两个导航钮、底下四个操作钮，没有输入框',
-  (await js(`[...document.querySelectorAll('#answerCard button')].map(b => b.id).join(' ')`)) === 'acPrev acNext acSpread acFull acShorter acLonger'
+// 新加的第四个钮放到推送本子。顶上两个、底下五个逐一核对，仍不许有别的控件。
+T.ok('卡片只有顶上两个导航钮、底下五个操作钮，没有输入框',
+  (await js(`[...document.querySelectorAll('#answerCard button')].map(b => b.id).join(' ')`)) === 'acPrev acNext acSpread acFull acShorter acClear acLonger'
   && (await T.count('#answerCard input, #answerCard textarea, #answerCard [contenteditable]')) === 0
-  && (await T.visible('#acFull')) && (await T.text('#acActs')).replace(/\s+/g, '') === '摊在纸上放到推送本子再短点展开讲', await T.text('#acActs'));
+  && (await T.visible('#acFull')) && (await T.text('#acActs')).replace(/\s+/g, '') === '摊在纸上放到推送本子简短讲清楚展开讲', await T.text('#acActs'));
 const SHOT2 = await T.shot('2-card-open.png');
 await T.cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x: C.l + C.w / 2, y: C.t + C.h / 2, deltaX: 0, deltaY: 400 });
 await sleep(400);
@@ -350,7 +350,9 @@ T.ok('存上了', await T.saved());
 await sleep(500);
 const disk = T.pageFile('scratch', 0).ai.filter((a) => a.type === 'write');
 // author：是哪个对话写的（2026-11-17 起，见 authors.mjs）
-const OK = new Set(['id', 'type', 't', 'req', 'text', 'q', 'on', 'n', 'at', 'seen', 'older', 'adopted', 'erasedAt', 'dismissed', 'author']);
+// initialTier、tier、tiers：这条回答是哪一档、各档正文（三档切换，2026-11-25）
+// blueScale：新回答落在空白本子时记下的倍率，摊开和收成圈号都沿用它。
+const OK = new Set(['id', 'type', 't', 'req', 'text', 'q', 'on', 'n', 'at', 'seen', 'older', 'adopted', 'erasedAt', 'dismissed', 'author', 'initialTier', 'tier', 'tiers', 'blueScale']);
 T.ok('页面文件里的长回答只有新格式的字段（没有 lay、hit、fold、shut、notes、revises、dock、placed……）', disk.length === 3 && disk.every((a) => Object.keys(a).every((k) => OK.has(k))
   && ['id', 't', 'req', 'text', 'on', 'n', 'at', 'seen'].every((k) => k in a)), disk.map((a) => Object.keys(a)));
 T.ok('文件里记着圈号、位置、看过没有', disk.map((a) => `${a.n}:${a.seen}`).join() === '1:true,2:true,3:true' && disk.every((a) => Array.isArray(a.at) && a.at.length === 2), disk.map((a) => [a.n, a.at, a.seen]));

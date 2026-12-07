@@ -26,14 +26,14 @@ class TestBudget(unittest.TestCase):
                 return SimpleNamespace(txts=["字"])
             return run
 
-        self.old = (ocr.AVAILABLE, ocr.engine, ocr.inksheet.lines, ocr.inksheet.cell, getattr(ocr, "np", None))
+        self.old = (ocr.AVAILABLE, ocr.engine, ocr.inksheet.reading_lines, ocr.inksheet.cell, getattr(ocr, "np", None))
         ocr.AVAILABLE, ocr.engine = True, fake_engine
-        ocr.inksheet.lines = lambda strokes: [[s] for s in strokes]      # 一笔算一行
+        ocr.inksheet.reading_lines = lambda strokes: [[s] for s in strokes]  # 一笔算一行
         ocr.inksheet.cell = lambda line, **_k: [[0]]                      # 假的一小块图
         ocr.np = SimpleNamespace(asarray=lambda im: im)
 
     def tearDown(self):
-        ocr.AVAILABLE, ocr.engine, ocr.inksheet.lines, ocr.inksheet.cell, np = self.old
+        ocr.AVAILABLE, ocr.engine, ocr.inksheet.reading_lines, ocr.inksheet.cell, np = self.old
         if np is None:
             del ocr.np
         else:

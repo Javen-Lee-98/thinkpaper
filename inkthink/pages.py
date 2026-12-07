@@ -7,6 +7,13 @@ import math
 import os
 import re
 import threading
+import unicodedata
+from contextlib import contextmanager
+from functools import lru_cache, reduce
+
+from PIL import Image, ImageDraw, ImageFont, ImageChops
+
+import label_room
 from pathlib import Path
 
 try:
@@ -41,7 +48,6 @@ LATE_NEAR = 0.25       # 回头补的小笔画：离那组里某一笔不到这�
 INK = (0.106, 0.106, 0.106)
 RED = (0.824, 0.235, 0.18)
 AI = (0.184, 0.373, 0.682)
-LABEL = (0.54, 0.54, 0.54)
 HIGHLIGHT = (1, 0.898, 0.416)
 ADOPTED = (0.12, 0.24, 0.48)    # 采纳的蓝字
 
@@ -100,6 +106,118 @@ def _straight(s):
     length = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(p, p[1:]))
     b = stroke_box(s)
     return length <= 1.25 * math.hypot(b[2] - b[0], b[3] - b[1])
+
+
+def _long_bar(b, ch):
+    width = b[2] - b[0]
+    return width >= 4 * ch and width >= 6 * (b[3] - b[1])
+
+
+def _outside_mark(i, strokes, boxes, ch):
+    s, b = strokes[i], boxes[i]
+    p, q = s["pts"][0], s["pts"][-1]
+    dx, dy = q[0] - p[0], q[1] - p[1]
+    w, h = b[2] - b[0], b[3] - b[1]
+    bar = w >= 1.7 * ch and w >= 6 * h and abs(dx) >= .8 * w
+    leader = h >= 2.5 * ch and abs(dy) >= .85 * h
+    # 一笔连写的长单词也又宽又扁，但它上上下下走的路远比宽度长；横线、波浪线走的路和宽度差不多。不看这个会把连笔的词当成线拆出去。
+    travel = sum(math.hypot(v[0] - u[0], v[1] - u[1]) for u, v in zip(s["pts"], s["pts"][1:]))
+    long_bar = _long_bar(b, ch) and travel <= 1.5 * w
+    if not (long_bar or bar or leader):
+        return False
+    others = boxes[:i] + boxes[i + 1:]
+    if long_bar or bar:
+        if long_bar:
+            # Other bars provide neither a text-height sample nor a denominator.
+            others = [a for a in others if not _long_bar(a, ch)]
+            if len(others) < 3:
+                return False
+        over = [a for a in others if a[2] >= b[0] and a[0] <= b[2]]
+        if long_bar:
+            if not any(a[1] >= b[3] for a in over):
+                return True
+            if any(a[3] <= b[1] for a in over):
+                return False
+            # An overline has only text below. Ignore a radical hook centered
+            # outside its span, but count text straddling the line at its tip.
+            return any(a[1] < b[3] and b[0] <= (a[0] + a[2]) / 2 <= b[2] for a in over)
+        # A shorter underline must sit close to, and span, the text above it.
+        above = [a for a in over if a[3] <= b[1]]
+        if not any(a[3] - a[1] >= .45 * ch for a in above):
+            return False
+        A = reduce(union, above)
+        if min(b[2], A[2]) - max(b[0], A[0]) < ch or b[1] - A[3] > .65 * ch:
+            return False
+        if sum(abs(q[0] - p[0]) for p, q in zip(s["pts"], s["pts"][1:])) > 1.15 * w:
+            return False
+        if len(above) == len(over):
+            return True
+        # 上下都有笔时先保分式。先看是不是写完上行、画线、再另起一整行。
+        before, after = boxes[:i], boxes[i + 1:]
+        if not before or not after or any(a[3] > b[1] for a in before) or any(a[1] <= b[3] for a in after):
+            return False
+        B = reduce(union, after)
+        if B[1] - b[3] > ch or B[2] > b[2] + ch or B[0] < b[0] - ch:
+            return True
+        # 同宽的两行也可能都在线内：线横跨多字、贴紧上行，下面有正常行距，两行齐头且都铺满线才拆。
+        return (w >= LONG * ch and b[1] - A[3] <= .2 * ch and B[1] - b[3] >= .5 * ch
+                and abs(A[0] - B[0]) <= .35 * ch and min(A[2] - A[0], B[2] - B[0]) >= .8 * w)
+    # 引线在字的侧边，与字行相接又向外伸出至少一个字高。用到首尾连线的距离排除弯括号、折钩。
+    left, top, right, bottom = reduce(union, others)
+    if (bottom - top > 1.6 * ch or min(bottom, b[3]) < max(top, b[1])
+            or max(top - b[1], b[3] - bottom) < ch
+            or (b[0] < right - .15 * ch and b[2] > left + .15 * ch)
+            or box_dist(b, [left, top, right, bottom]) > ch):
+        return False
+    span = math.hypot(dx, dy)
+    return _straight(s) and all(abs(dx * (v[1] - p[1]) - dy * (v[0] - p[0])) <= .08 * ch * span
+                                for v in s["pts"])
+
+
+def _mark_indices(ss, boxes):
+    heights = sorted(b[3] - b[1] for b in boxes)
+    # 和 char_h 一样取四分之三分位，但扣掉候选笔。否则三字旁一根高引线会自己成为字高。
+    k = int((len(ss) - 1) * .75)
+    marks = set()
+    for i, b in enumerate(boxes):
+        ch = 1.3 * max(8, heights[k + int(b[3] - b[1] <= heights[k])])
+        if _outside_mark(i, ss, boxes, ch):
+            marks.add(i)
+    return marks
+
+
+def _split_marks(g):
+    ss = g["strokes"]
+    if len(ss) < 4:
+        return [g]
+    boxes = [stroke_box(s) for s in ss]
+    marks = _mark_indices(ss, boxes)
+    if not marks:
+        return [g]
+    # 已认出的下划线可能比字行还宽，遮住侧边的引线。量剩余的笔，不让记号之间互相撑大字框。
+    remaining = [i for i in range(len(ss)) if i not in marks]
+    while len(remaining) >= 4:
+        found = _mark_indices([ss[i] for i in remaining], [boxes[i] for i in remaining])
+        if not found:
+            break
+        marks.update(remaining[i] for i in found)
+        remaining = [i for k, i in enumerate(remaining) if k not in found]
+    # 去掉记号重新按原规则接字，避免记号的大框把远处的笔带进来。
+    # 从下划线换到它下方的新行要断开；同一行回头写的字仍可留在原来的时间组。
+    parts, run = [], []
+    for i, s in enumerate(ss):
+        if i in marks:
+            mark, = _by_time([s])
+            mark["mark"] = True
+            parts.append(mark)
+            if i + 1 < len(ss) and boxes[i + 1][1] > boxes[i][3]:
+                parts.extend(_by_time(run))
+                run = []
+        else:
+            run.append(s)
+    parts.extend(_by_time(run))
+    order = {id(s): i for i, s in enumerate(ss)}
+    return sorted(parts, key=lambda part: order[id(part["strokes"][0])])
 
 
 def _one_line_of_text(g, ch):
@@ -171,19 +289,25 @@ def _absorb(g, h, late=False):
 def _cluster(strokes):
     """笔迹分组，三步：
     1. 按时间：同色、相隔不到 GROUP_GAP_MS、相距不到 GROUP_DIST 的笔归一组（原来的规则）；
+    单独取出混在字行外侧的记号（_split_marks），免得它的外框隔断一句话；
     2. 同一行接着写：写到一半停了一会儿的词、一句话，并成一组（_join_line）；
     3. 回头补的小笔画并回它压着的那一组（_late_target），这组记下 late（补了几笔）、lateAt（最后一次补的时刻）。
     组按第一笔的时刻排，编号 g1、g2…… 照这个顺序。擦掉的笔迹也参加分组（编号不因擦除而变）。
     平板 app.js 的 computeGroups 一步步照这里做（groupsByTime、joinsLine、lateTarget），同一页两边分出的组号和每组的笔迹一样。"""
-    out = []
-    for g in _by_time(strokes):
-        if out and _join_line(out[-1], g):
-            _absorb(out[-1], g)
-        else:
-            out.append(g)
+    out, prev = [], None
+    for original in _by_time(strokes):
+        for g in _split_marks(original):
+            if g.get("mark"):
+                out.append(g)
+            elif prev and _join_line(prev, g):
+                _absorb(prev, g)
+            else:
+                out.append(g)
+                prev = g
     groups = []
     for g in out:
-        t = _late_target(g, groups)
+        # 拆出来的记号也有锚点，但不隔断同一行的字，也不参与回头补笔。
+        t = None if g.get("mark") else _late_target(g, groups)
         if t is not None:
             _absorb(t, g, late=True)
         else:
@@ -241,7 +365,8 @@ def compute_groups(strokes):
     for i, gr in enumerate(groups):
         erased = [s for s in gr["strokes"] if s.get("erasedAt")]
         g = {
-            "id": f"g{i + 1}", "t0": gr["t0"], "t1": gr["t1"], "bbox": [round(v) for v in gr["bbox"]],
+            # 平板投递的组框用 Math.round；恰好半个单位时也要选到同一个标号位置。
+            "id": f"g{i + 1}", "t0": gr["t0"], "t1": gr["t1"], "bbox": [math.floor(v + .5) for v in gr["bbox"]],
             "n": len(gr["strokes"]), "erased": len(erased),
             "erasedAt": max((s["erasedAt"] for s in erased), default=None),
             "revisit": any(o["tw"] < gr["t0"] - 30000 and box_dist(o["bbox"], gr["bbox"]) < 24 for o in groups[:i]),
@@ -305,15 +430,25 @@ def ai_box(it, struck="skip"):
     示意图里的字（labels）和线（paths）的并。什么都没有返回 None。"""
     at = badge_at(it)
     op = open_of(it)
-    if op:  # 摊在纸上的长回答（2026-11-17）：那一段字连同连过去的细线；圈号不画
+    if op:  # 摊开的回答占正文和连线的位置。后续回复的圈号可能在末行右侧。
         out = [op["x"], op["y"], op["x"] + op["w"], op["y"] + op["h"]]
+        tail = _spread_badge_at(it, op)
+        if tail:
+            out[2] = max(out[2], tail[0] + BADGE_R * paper_scale(it) + 1)
         lb = _path_box(op.get("lead")) if op.get("lead") else None
         return union(out, lb) if lb else out
     if it.get("type") == "write":
-        return [at[0] - BADGE_R, at[1] - BADGE_R, at[0] + BADGE_R, at[1] + BADGE_R] if at else None
+        r = BADGE_R * paper_scale(it)
+        badge = [at[0] - r, at[1] - r, at[0] + r, at[1] + r] if at else None
+        if badge and it.get("keepNote") and from_note(it):
+            note_box = ai_box(it["from"], struck)
+            if note_box:
+                return union(badge, note_box)
+        return badge
     dot = dot_at(it)
     if dot and struck != "faded":
-        return [dot[0] - DOT_R, dot[1] - DOT_R, dot[0] + DOT_R, dot[1] + DOT_R]
+        r = DOT_R * paper_scale(it)
+        return [dot[0] - r, dot[1] - r, dot[0] + r, dot[1] + r]
     boxes = []
     lay = it.get("lay")
     if isinstance(lay, dict) and all(isinstance(lay.get(k), (int, float)) for k in ("x", "y")):
@@ -415,20 +550,49 @@ def live_ids(page):
     return {s.get("id") for s in ink(page) if s.get("pts") and not s.get("erasedAt")}
 
 
+def id_list(v):
+    """一栏笔号（回应的 on、on2，长回答各段的 on，交稿记录里组的 ids）：缺了或是 null 当空，和以前的 `or []` 一样；是一串的照原样取，
+    其中不能当笔号的（列表、字典：以前在这里报错、挡住交稿）跳过；整栏是别的样子（数、字符串、字典：平板和服务都不这样写，
+    以前遇到数报错，遇到字符串、字典把它摊成单字、键）当空（2026-12-03）。所以以前读得出的正常记录，这里一样；
+    只在坏回应、坏记录上少认。red_runs（一句红笔）、prompt（之前的批注指着哪几组）、server（修改建议的决定）都用它。"""
+    v = v or []
+    if not isinstance(v, list):
+        return []
+    out = []
+    for x in v:
+        try:
+            hash(x)
+        except TypeError:
+            continue
+        out.append(x)
+    return out
+
+
 def ai_gone(it, live):
     """Claude 的标注「落空」：它指着的笔迹（on，箭头另有起点 on2）都擦掉了或不在页面上，和平板一样不画。
     长回答（圈号）不算：所答的红笔问题擦掉了，圈号照样留在原处。"""
     if it.get("type") == "write":
         return False
 
+    def alive(i):
+        try:
+            return i in live
+        except TypeError:  # 坏回应里的「笔号」是列表、字典：平板 live.has 认不出它，这里也当不在，免得挡住交稿（2026-12-03）
+            return False
+
     def dead(ids):
-        return isinstance(ids, list) and bool(ids) and not any(i in live for i in ids)
+        return isinstance(ids, list) and bool(ids) and not any(alive(i) for i in ids)
 
     return dead(it.get("on")) or dead(it.get("on2"))
 
 
 BADGE_R = 13    # 长回答的圈号：半径（页面单位），和平板 app.js 的 BADGE_R 一样
 BADGE_FS = 17   # 圈里数字的字号
+
+
+def paper_scale(it):
+    k = it.get("blueScale")
+    return min(2.8, max(1, k)) if isinstance(k, (int, float)) and math.isfinite(k) else 1
 
 
 def badge_at(it):
@@ -471,6 +635,57 @@ MQ_COLOR = (0.85, 0.56, 0.52)     # 「红字：……」那一行：淡一些�
 def more_of(it):
     """长回答下面接着回的各段（有字的）：[{id, t, req, q, text, on, redo?}]。"""
     return [m for m in it.get("more") or [] if isinstance(m, dict) and str(m.get("text") or "").strip()]
+
+
+TIERS = ("brief", "clear", "full")
+
+
+def initial_tier(it):
+    if it.get("type") in ("note", "question") or it.get("initialTier") == "brief":
+        return "brief"
+    return "full" if it.get("initialTier") == "full" else "clear"
+
+
+def answer_tiers(it):
+    """旧页只在读取时解释重写记录；原文及每一次重写仍留在原字段。"""
+    initial = initial_tier(it)
+    bodies = {initial: it.get("text") or ""}
+    for m in more_of(it):
+        if m.get("redo") in ("brief", "full") and isinstance(m.get("text"), str):
+            bodies[m["redo"]] = m["text"]
+    stored = it.get("tiers")
+    for name, body in (stored.items() if isinstance(stored, dict) else ()):
+        if name in TIERS and isinstance(body, str) and body.strip():
+            bodies[name] = body
+    current = it.get("tier")
+    return (current if current in TIERS and bodies.get(current) else initial), bodies
+
+
+def answer_text(it):
+    current, bodies = answer_tiers(it)
+    return bodies[current]
+
+
+def card_replies(it):
+    return [m for m in more_of(it) if not m.get("redo")]
+
+
+def _spread_badge_at(it, sp):
+    # 后来的追问回复会添上末尾圈号，原先存的宽度可能没给它留地方。旧条目保留原来的电脑端画法。
+    if "blueScale" not in it or it.get("full") or not card_replies(it):
+        return None
+    last = sp["rows"][-1]
+    return (sp["x"] + _num(last.get("w")) + (6 + BADGE_R) * paper_scale(it),
+            sp["y"] + last["y"] + _num(last.get("h")) / 2)
+
+
+def card_mark_ids(cards):
+    # 同一圈号可以附几张图，各档送出去的笔都要记成交过。
+    sent = {}
+    for card in cards:
+        if card.get("id"):
+            sent.setdefault(card["id"], []).extend(card["marks"])
+    return sent
 
 
 def redo_head(m):
@@ -530,6 +745,8 @@ def paper_notes(page):
     live = live_ids(page)
     out = []
     for a in page.get("ai") or []:
+        if isinstance(a, dict) and a.get("keepNote") and from_note(a) and not a.get("erasedAt") and not a.get("dismissed"):
+            a = a["from"]
         lay = a.get("lay") if isinstance(a, dict) else None
         if (isinstance(lay, dict) and a.get("type") in ("note", "question") and str(a.get("text") or "").strip() and lay.get("lines")
                 and all(isinstance(lay.get(k), (int, float)) for k in ("x", "y")) and not a.get("erasedAt") and not a.get("dismissed")
@@ -626,31 +843,47 @@ def unsent_on_page(page):
     服务端画的图（整本检测）、平板交的快照图里，长回答只画圈号、收起的短批注只画小蓝点，写在卡片上、浮出来的小卡片上的红字都不画
     （阶段 E 查清的；整本检测另把长回答的卡片连同红字各画一张图交上去，见 server.card_images）。小蓝点要「指着的字还在」才算，
     和平板点「AI」时把它收成卡片的条件一样（app.js 的 followupsToCards）。"""
-    cards = sum(1 for a in page.get("ai") or [] if isinstance(a, dict) and a.get("type") == "write" and unsent_marks(a))
-    return cards, sum(1 for a in dot_items(page) if unsent_marks(a))
+    cards = sum(1 for a in page.get("ai") or [] if isinstance(a, dict) and has_answer_card(a) and unsent_marks(a))
+    return cards, sum(1 for a in dot_items(page) if not has_answer_card(a) and unsent_marks(a))
 
 
 def unsent_marks(it):
     """还没交给 Claude 的红字（没有 req、没擦掉）：平板上圈号带红点的就是这些；有它们的页算「有新东西」。
     收成小蓝点的短批注浮出来时上面写的红字也算（平板点「AI」时把它变成卡片再交，见 app.js 的 dotToCard）。"""
-    if it.get("erasedAt") or it.get("dismissed") or not (badge_at(it) if it.get("type") == "write" else dot_at(it)):
+    if it.get("erasedAt") or it.get("dismissed") or not (has_answer_card(it) or dot_at(it)):
         return []
     return [m for m in marks_of(it) if not m.get("erasedAt") and not m.get("req")]
+
+
+def has_answer_card(it):
+    # 切回简短后圈号留给同一条回答，长档里已写下的红字仍随交稿发出去。
+    return bool(badge_at(it) or (it.get("type") in ("note", "question") and it.get("initialTier") == "brief" and it.get("n")))
 
 
 def card_marks(it):
     """这次要连同卡片交给 Claude 的红字：没擦掉的、还没被回应的（不在任何一段回应的 on 里）——还没交的，和交了还没被回应的
     （和纸上没被回答的红笔问题再交一次一个道理）。卡片擦掉了的不交。"""
-    if it.get("type") != "write" or it.get("erasedAt") or it.get("dismissed") or not badge_at(it):
+    if it.get("erasedAt") or it.get("dismissed") or not has_answer_card(it):
         return []
-    answered = {x for m in more_of(it) for x in m.get("on") or []}
+    answered = {x for m in more_of(it) for x in id_list(m.get("on"))}  # 坏回应不挡交稿（2026-12-03）
     return [m for m in marks_of(it) if not m.get("erasedAt") and m.get("id") not in answered]
 
 
 def cards_to_send(page):
     """这一页上要连同红字一起交的卡片，按圈号排：[(长回答, [红字])]。"""
-    out = [(a, card_marks(a)) for a in page.get("ai") or [] if isinstance(a, dict)]
-    return sorted([(a, ms) for a, ms in out if ms], key=lambda x: x[0].get("n") or 0)
+    out = []
+    for a in page.get("ai") or []:
+        if not isinstance(a, dict):
+            continue
+        groups = {}
+        for mark in card_marks(a):
+            tier = mark.get("tier")
+            if tier not in TIERS:
+                tier = initial_tier(a)
+            groups.setdefault(tier, []).append(mark)
+        for tier, marks in groups.items():
+            out.append((dict(a, tier=tier), marks))
+    return sorted(out, key=lambda x: x[0].get("n") or 0)
 
 
 def from_note(it):
@@ -677,10 +910,13 @@ def _rough_sheet(it):
         blocks.append({"id": bid, "y": y, "h": yy, "rows": rows})
         y += yy + 20
 
-    block("a", ([("问：" + str(it["q"]), 18, "q")] if it.get("q") else []) + [(it.get("text") or "", 20, "")])
+    block("a", ([("问：" + str(it["q"]), 18, "q")] if it.get("q") else []) + [(answer_text(it), 20, "")])
+    for m in card_replies(it):
+        block(str(m.get("id")), ([("红字：" + str(m["q"]), 18, "mq")] if m.get("q") else []) + [(m["text"], 20, "")])
+    marked = {m.get("blk") for m in marks_of(it) if not m.get("erasedAt")}
     for m in more_of(it):
-        head = redo_head(m)  # 点「再短点」「展开讲」请重写的那一段：写明按哪个钮重写（和平板卡片上一样占一行），不是「红字：」
-        block(str(m.get("id")), ([(head, 18, "q")] if head else [("红字：" + str(m["q"]), 18, "mq")] if m.get("q") else []) + [(m["text"], 20, "")])
+        if redo_head(m) and m.get("id") in marked:
+            block(str(m["id"]), [(redo_head(m), 18, "q"), (m["text"], 20, "")])
     for k, o in enumerate(it.get("older") or []):
         if isinstance(o, dict) and str(o.get("text") or "").strip():
             block(f"o{k}", [(o["text"], 20, "old")])
@@ -692,7 +928,16 @@ def _num(v, d=0.0):
 
 
 def _render_card(it, marks, out_png, scale=2.0):
-    sheet = it.get("sheet")
+    tier, _ = answer_tiers(it)
+    initial = initial_tier(it)
+    sheets = it.get("tierSheets")
+    sheet = sheets.get(tier) if isinstance(sheets, dict) else None
+    if not sheet and tier == initial:
+        sheet = it.get("sheet")
+    if isinstance(sheet, dict) and isinstance(sheet.get("blocks"), list) and any(m.get("redo") for m in more_of(it)):
+        # 旧快照有重写块。块内笔迹用相对坐标，移除旧块不需要改笔迹。
+        hidden = {str(m.get("id")) for m in more_of(it) if m.get("redo") and not any(mark.get("blk") == m.get("id") for mark in marks)}
+        sheet = dict(sheet, blocks=[b for b in sheet.get("blocks", []) if isinstance(b, dict) and str(b.get("id")) not in hidden])
     if not (isinstance(sheet, dict) and isinstance(sheet.get("blocks"), list) and sheet["blocks"]):
         sheet = _rough_sheet(it)
     w = _num(sheet.get("w"), CARD_W) or CARD_W
@@ -722,7 +967,7 @@ def _render_card(it, marks, out_png, scale=2.0):
                 tw = font.text_length(t, fontsize=fs) or 1.0
                 sx = max(0.5, min(2.0, (_num(r.get("w")) or tw) / tw))
                 base = fitz.Point(x, y + rh / 2 + fs * 0.35)
-                pg.insert_text(base, t, fontsize=fs, color=color, morph=(base, fitz.Matrix(sx, 1)), **NOTE_KW)
+                insert_note_text(pg, base, t, fs, color=color, morph=(base, fitz.Matrix(sx, 1)))
         for m in marks:
             pts = [fitz.Point(_num(p[0]), top(m) + _num(p[1])) for p in m["pts"] if isinstance(p, list) and len(p) >= 2]
             if not pts:
@@ -790,11 +1035,11 @@ def content_extent(page, base_h, blank=False):
             bottom = max(bottom, op["y"] + op["h"] + 40)
             right = max(right, min(tw, op["x"] + op["w"] + 10))
         elif at and not it.get("erasedAt"):  # 长回答的圈号
-            bottom = max(bottom, at[1] + BADGE_R + 40)
-            right = max(right, min(tw, at[0] + BADGE_R + 10))
+            bottom = max(bottom, at[1] + BADGE_R * paper_scale(it) + 40)
+            right = max(right, min(tw, at[0] + BADGE_R * paper_scale(it) + 10))
         elif dot and not it.get("erasedAt") and not it.get("dismissed") and not ai_gone(it, live):  # 收成小蓝点的短批注：图里只有那个点
-            bottom = max(bottom, dot[1] + DOT_R + 40)
-            right = max(right, min(tw, dot[0] + DOT_R + 10))
+            bottom = max(bottom, dot[1] + DOT_R * paper_scale(it) + 40)
+            right = max(right, min(tw, dot[0] + DOT_R * paper_scale(it) + 10))
         elif lay and not it.get("dismissed") and not ai_gone(it, live):
             bottom = max(bottom, lay["y"] + lay.get("h", 0) + 40)
             right = max(right, min(tw, lay["x"] + lay.get("w", 0) + 10))
@@ -857,17 +1102,17 @@ def draw_svg_path(shape, d, off=(0, 0)):
             return
 
 
-def draw_badge(pg, c, num, col, seen, op=1):
+def draw_badge(pg, c, num, col, seen, op=1, k=1):
     """在 PDF 页面上画一个圈号：圆心 c（PDF 坐标），没看过的实心（蓝底白字），看过的空心（白底蓝圈蓝字）。"""
     o = {"fill_opacity": op, "stroke_opacity": op} if op < 1 else {}
     shape = pg.new_shape()
-    shape.draw_circle(c, BADGE_R)
+    shape.draw_circle(c, BADGE_R * k)
     shape.finish(color=col, fill=(1, 1, 1) if seen else col, width=1.8, **o)
-    shape.commit()
     if num:
-        fs = BADGE_FS * 0.9
+        fs = BADGE_FS * 0.9 * k
         w = fs * 0.5 * len(num)  # 数字约半个字宽
-        pg.insert_text(fitz.Point(c.x - w / 2, c.y + fs * 0.36), num, fontsize=fs, color=col if seen else (1, 1, 1), **NOTE_KW, **o)
+        shape.insert_text(fitz.Point(c.x - w / 2, c.y + fs * 0.36), num, fontsize=fs, color=col if seen else (1, 1, 1), **NOTE_KW, **o)
+    shape.commit()
 
 
 _FONT_OBJ = []
@@ -880,53 +1125,158 @@ def _font():
     return _FONT_OBJ[0]
 
 
-_TOKEN = re.compile(r"[A-Za-z0-9.,'+\-*/^=_()\[\]]+|\s+|.")
-_NO_HEAD = set("，。、；：？！）》」』,.;:?!)")  # 不放在行首的标点
+# 楷体里没有的字（上标 ⁿ、勾 ✓ 之类）换一种有这个字的本机字体写，不画成方框（2026-11-27 用户定）。按顺序用第一个有这个字的
+FALLBACK_FONTS = [Path(r"C:\Windows\Fonts\msyh.ttc"), Path(r"C:\Windows\Fonts\segoeui.ttf"),
+                  Path(r"C:\Windows\Fonts\seguisym.ttf"), Path(r"C:\Windows\Fonts\cambria.ttc")]
+_FALLBACK_OBJ = []
+
+
+def _fallbacks():
+    """[(insert_text 的字体参数, Font)]；第一次用时才载入，没有或载不了的跳过。"""
+    if not _FALLBACK_OBJ:
+        out = []
+        for k, p in enumerate(FALLBACK_FONTS):
+            if p.is_file() and str(p) != NOTE_FONT:
+                try:
+                    out.append(({"fontname": f"notefb{k}", "fontfile": str(p)}, fitz.Font(fontfile=str(p))))
+                except Exception:  # noqa: BLE001 - 某个字体文件坏了：少一个后备，照样画
+                    continue
+        _FALLBACK_OBJ.append(out)
+    return _FALLBACK_OBJ[0]
+
+
+def text_runs(text):
+    """一行蓝字按用哪种字体写切成几段：[(字体参数, 这段字, Font)]。楷体有的字和空白用楷体（NOTE_KW）；
+    楷体没有的用 _fallbacks 里第一个有这个字的；都没有的照旧用楷体（还是方框）。没有楷体、用内置字体时不切。"""
+    main = _font()
+    if not text:
+        return []
+    if not NOTE_FONT:
+        return [(NOTE_KW, text, main)]
+    out = []
+    for ch in text:
+        kw, fo = NOTE_KW, main
+        if not ch.isspace() and not main.has_glyph(ord(ch)):
+            hit = next(((k, f) for k, f in _fallbacks() if f.has_glyph(ord(ch))), None)
+            if hit:
+                kw, fo = hit
+        if out and out[-1][0] is kw:
+            out[-1][1] += ch
+        else:
+            out.append([kw, ch, fo])
+    return [tuple(r) for r in out]
+
+
+def insert_note_text(target, point, text, fontsize, **kw):
+    """写一行蓝字：target 是 Page 或 Shape，point 是这一行起点（基线上）；其余参数（color、morph、透明度）原样交给 insert_text。
+    整行楷体都有时和原来一样只写一次；有楷体没有的字时一段一段接着写，每段起点按前面几段的字宽往后挪。"""
+    runs = text_runs(text)
+    if len(runs) <= 1:
+        return target.insert_text(point, text, fontsize=fontsize, **NOTE_KW, **kw)
+    p = fitz.Point(point)
+    x = p.x
+    for fkw, seg, fo in runs:
+        target.insert_text(fitz.Point(x, p.y), seg, fontsize=fontsize, **fkw, **kw)
+        x += fo.text_length(seg, fontsize=fontsize)
+
+
+_WORD = re.compile(r"[A-Za-z0-9.,'+\-*/^=_()\[\]]")
+_NO_HEAD = set("，。、；：？！”’」』》）】〉〕］｝,.;:?!)]}")
+_NO_TAIL = set("“‘「『《（【〈〔［｛([{")
 
 
 def wrap_text(text, width, fs):
-    """按宽度折行（用写蓝字的那个字体量宽度）：英文单词、数字串不从中间断开（比一行还长的才断）；
-    段落之间的空行留成 ""。返回行的列表。"""
+    """与平板一样，先合上不可拆的相邻字符，保留空格。只有比整行宽的英数串才从中间断。"""
     font = _font()
 
-    def w(s):
-        return font.text_length(s, fontsize=fs)
+    def fits(s):
+        return font.text_length(s, fontsize=fs) <= width
 
     out = []
     for para in str(text).replace("\r\n", "\n").split("\n"):
         if not para.strip():
-            if out and out[-1] != "":
+            if out and out[-1]:
                 out.append("")
             continue
-        line = ""
-        for tok in _TOKEN.findall(para):
-            if tok.isspace():
-                if line and w(line + " ") <= width:
-                    line += " "
-                elif line:
-                    out.append(line.rstrip())
+        atoms = []
+        for ch in para:
+            follows = ch in _NO_HEAD or unicodedata.category(ch).startswith("M") or unicodedata.decomposition(ch).startswith(("<super>", "<sub>"))
+            if atoms and (follows or atoms[-1][-1] in _NO_TAIL):
+                atoms[-1] += ch
+            else:
+                atoms.append(ch)
+        i, line = 0, ""
+        while i < len(atoms):
+            end = i + 1
+            while end < len(atoms) and _WORD.fullmatch(atoms[end - 1][-1]) and _WORD.fullmatch(atoms[end][0]):
+                end += 1
+            word = "".join(atoms[i:end])
+            for piece in atoms[i:end] if end > i + 1 and not fits(word) else [word]:
+                if line and not fits(line + piece):
+                    out.append(line)
                     line = ""
-                continue
-            if w(line + tok) <= width:
-                line += tok
-                continue
-            if line and tok in _NO_HEAD:  # 标点跟着上一行，宁可略出一点
-                line += tok
-                continue
-            if line.strip():
-                out.append(line.rstrip())
-            while w(tok) > width and len(tok) > 1:  # 一个词比一行还长：硬断
-                k = len(tok) - 1
-                while k > 1 and w(tok[:k]) > width:
-                    k -= 1
-                out.append(tok[:k])
-                tok = tok[k:]
-            line = tok
-        if line.strip():
-            out.append(line.rstrip())
-    while out and out[-1] == "":
+                line += piece
+            i = end
+        out.append(line)
+    while out and not out[-1]:
         out.pop()
     return out
+
+
+def _formula_lines(source, width, measure):
+    lines = []
+    start = 0
+    while start < len(source):
+        end = cut = start
+        while end < len(source) and source[end] != "\n":
+            ch = source[end]
+            if end > start and (ch.isspace() or ch in "=+-,\\"):
+                cut = end
+            if end > start and measure(source[start:end + 1]) > width:
+                break
+            end += 1
+        if end < len(source) and source[end] != "\n" and cut > start:
+            end = cut
+        lines.append(source[start:end])
+        start = end + int(source[end:end + 1] == "\n")
+    return lines
+
+
+def _draw_formula(pg, origin, lay, tex, col, tx):
+    w, h = _num(lay.get("w")), _num(lay.get("h"))
+    if w <= 0 or h <= 0:
+        return
+    font = _font()
+    for fs in range(14, 8, -1):
+        def measure(s):
+            return font.text_length(s, fontsize=fs)
+
+        lines = _formula_lines("公式：" + tex, w, measure)
+        lh = fs * 1.25
+        count = int(h / lh)
+        if fs == 9 or (len(lines) <= count and all(measure(s) <= w for s in lines)):
+            break
+    if not count:
+        return
+    if len(lines) > count:
+        last = lines[count - 1]
+        while last and measure(last + "…") > w:
+            last = last[:-1]
+        lines[count - 1] = last + "…"
+    # 把这条公式的所有行一次写入同一段 PDF 指令，用局部裁剪挡住字形外伸；同页公式共享原有字体。
+    font_kw = NOTE_KW
+    if not NOTE_FONT:
+        # 内置简中编码把省略号映成另一字形，拉丁字宽也与量宽用的字体不同。直接嵌入量过的字体。
+        pg.insert_font(fontname="FormulaCJK", fontbuffer=font.buffer)
+        font_kw = {"fontname": "FormulaCJK"}
+    shape = pg.new_shape()
+    for i, line in enumerate(lines[:count]):
+        shape.insert_text((origin.x, origin.y + fs + i * lh), line, fontsize=fs, color=col, **font_kw, **tx)
+    shape.commit()
+    rect = fitz.Rect(origin.x, origin.y, origin.x + w, origin.y + h) * ~pg.transformation_matrix
+    clip = f"q {rect.x0:.6f} {rect.y0:.6f} {rect.width:.6f} {rect.height:.6f} re W n\n".encode("ascii")
+    xref = pg.get_contents()[-1]
+    pg.parent.update_stream(xref, clip + pg.parent.xref_stream(xref) + b"\nQ\n")
 
 
 ANSWER_FS = 20
@@ -954,7 +1304,7 @@ def _answer_pages(doc, answers, no, width):
         if y + lh > height - m:
             new_page()
         if line:
-            pg.insert_text((m, y + fs), line, fontsize=fs, color=color, **NOTE_KW)
+            insert_note_text(pg, (m, y + fs), line, fs, color=color)
         y += lh
 
     new_page()
@@ -965,13 +1315,11 @@ def _answer_pages(doc, answers, no, width):
         if a.get("q"):
             for ln in wrap_text("问：" + str(a["q"]), inner, ANSWER_FS):
                 put(ln, ANSWER_FS, Q_COLOR)
-        for ln in wrap_text(a.get("text") or "", inner, ANSWER_FS):
+        for ln in wrap_text(answer_text(a), inner, ANSWER_FS):
             put(ln, ANSWER_FS, AI)
-        for seg in more_of(a):  # 接在卡片下面的各段回应（回应卡片上的红字），前面写着它回应的那句红字；红字本身这里不画
+        for seg in card_replies(a):  # 接在卡片下面的各段回应（回应卡片上的红字），前面写着它回应的那句红字；红字本身这里不画
             put("", ANSWER_FS, AI)
-            if redo_head(seg):  # 点「再短点」「展开讲」请重写的那一段（2026-11-17）
-                put(redo_head(seg), ANSWER_FS - 2, Q_COLOR)
-            elif seg.get("q"):
+            if seg.get("q"):
                 for ln in wrap_text("红字：" + str(seg["q"]), inner, ANSWER_FS - 2):
                     put(ln, ANSWER_FS - 2, MQ_COLOR)
             for ln in wrap_text(seg["text"], inner, ANSWER_FS):
@@ -987,24 +1335,71 @@ def _answer_pages(doc, answers, no, width):
                 put(ln, ANSWER_FS - 2, Q_COLOR)
 
 
-def _draw_open(pg, sp, P, ox, oy, col, tx, op):
+def _padded(box, pad):
+    return [box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad]
+
+
+def _touches(box, clips):
+    return not clips or any(box_dist(box, clip) == 0 for clip in clips)
+
+
+def _text_visible(x, baseline, text, fs, clips):
+    if not clips or not isinstance(text, str) or len(text.splitlines()) > 1:
+        return True
+    # 平板存的行宽有时比电脑字体短。按实际字号量这一行，两端给字形外伸留余量；
+    # 内置简中字体写入 PDF 时可能把半角字当全角字，量宽时也按全角兜底。
+    width = _font().text_length(text, fontsize=fs)
+    if not NOTE_FONT:
+        width = max(width, len(text) * fs)
+    return _touches(_padded([x, baseline, x + width + .001 * fs * len(text), baseline], 2 * fs), clips)
+
+
+def _path_visible(d, width, clips):
+    if not clips:
+        return True
+    box = _path_box(d)
+    # 曲线包含在端点和控制点的外框内。少见的带小数点结尾的科学计数法无法用 _path_box 量。
+    return not box or ".e" in d.lower() or _touches(_padded(box, width), clips)
+
+
+def _badge_visible(at, it, clips):
+    if not at:
+        return False
+    x, y = at
+    k = paper_scale(it)
+    if _touches(_padded([x, y, x, y], BADGE_R * k + 1), clips):
+        return True
+    num = str(it.get("n") or "")
+    fs = BADGE_FS * .9 * k
+    return bool(num) and _text_visible(x - fs * .25 * len(num), y + fs * .36, num, fs, clips)
+
+
+def _draw_open(pg, it, sp, P, ox, oy, col, tx, op, clips):
     """画摊在纸上的一段长回答（open_of 的结果）：细线（lead），每一行字照平板上的位置写（基线在行顶 + 字号，和短批注一样），
     公式那一行写它的 LaTeX 源码（小一号；PDF 里排不出 KaTeX 的样子，照实写出来，不编一个看着像的）。"""
-    if sp.get("lead"):
-        shape = pg.new_shape()
+    shape = pg.new_shape()
+    if sp.get("lead") and _path_visible(str(sp["lead"]), 1.3, clips):
         draw_svg_path(shape, str(sp["lead"]), (ox, oy))
         shape.finish(color=col, width=1.3, lineCap=1, lineJoin=1, closePath=False, stroke_opacity=op)
-        shape.commit()
+    fs = _num(sp.get("fs"), OPEN_FS * paper_scale(it)) if "blueScale" in it else OPEN_FS
     for r in sp["rows"]:
         y = sp["y"] + _num(r.get("y"))
         if isinstance(r.get("tex"), str):
             h = _num(r.get("h"), OPEN_LH)
-            pg.insert_text(P(sp["x"], y + h / 2 + 6), r["tex"], fontsize=15, color=col, **NOTE_KW, **tx)
-        elif r.get("t"):
-            pg.insert_text(P(sp["x"], y + OPEN_FS), r["t"], fontsize=OPEN_FS * 0.9, color=col, **NOTE_KW, **tx)
+            if "blueScale" in it:
+                w = _num(r.get("w"), sp["w"])
+                if _touches([sp["x"], y, sp["x"] + w, y + h], clips):
+                    shape.commit()
+                    _draw_formula(pg, P(sp["x"], y), {"w": w, "h": h}, r["tex"], col, tx)
+            elif _text_visible(sp["x"], y + h / 2 + 6, r["tex"], 15, clips):
+                insert_note_text(shape, P(sp["x"], y + h / 2 + 6), r["tex"], 15, color=col, **tx)
+        elif r.get("t") and _text_visible(sp["x"], y + fs, r["t"], fs * .9, clips):
+            insert_note_text(shape, P(sp["x"], y + fs), r["t"], fs * 0.9, color=col, **tx)
+    shape.commit()
 
 
-def _draw_page(doc, page, base_h, bg=None, ai=True, struck="skip", blank=False):
+def _draw_page(doc, page, base_h, bg=None, ai=True, struck="skip", blank=False, ink_clip=None, ink_ids=None,
+               submission_ink=False, ai_clips=()):
     """在 doc 里新开一页，画底图（书页/推送页）、笔迹（黑/红）、Claude 写回的批注；返回 (pg, P, R, ox, oy)。
 
     ai=False：只画我自己写的（原稿）。struck：横划掉的蓝字怎么画——"skip" 不画（发给 Claude 的图、缩略图，照旧），
@@ -1013,10 +1408,24 @@ def _draw_page(doc, page, base_h, bg=None, ai=True, struck="skip", blank=False):
     （整张纸，有东西出了纸就扩到包住它）。原稿和往来稿用同一个大小（都按往来稿里画的东西算），两份的页对得齐。
     返回的 ox、oy：页面坐标的原点在这一页 PDF 里的位置（页面坐标 + (ox, oy) = PDF 坐标）。
     """
+    extend = ink_clip if ink_ids is not None or submission_ink else None
+    pg, P, R, ox, oy = _draw_paper(doc, page, base_h, bg, blank, struck, extend)
+    items = _drawing_items(page, struck) if ai else []
+    _draw_figures(pg, R, items, struck, ai_clips)
+    regions = [ink_clip] if ink_clip else []
+    _draw_ink(pg, P, page, regions, ink_ids, submission_ink, bool(submission_ink or ink_ids is not None or ai_clips))
+    _draw_notes(pg, P, items, ox, oy, struck, ai_clips)
+    return pg, P, R, ox, oy
+
+
+def _draw_paper(doc, page, base_h, bg, blank, struck, extend):
     h = max(base_h, page.get("h") or 0)
     w, tw = widths(page)
     if blank:
         x0, y0, x1, y1 = blank_rect(page, base_h, "faded" if struck == "faded" else "skip")
+        if extend:
+            # 分片和总览都画足裁框，包括纸边外的留白和擦掉的笔迹。
+            x0, y0, x1, y1 = union([x0, y0, x1, y1], extend)
         ox, oy = -x0, -y0
     else:
         ox, oy = origin(page)
@@ -1031,31 +1440,71 @@ def _draw_page(doc, page, base_h, bg=None, ai=True, struck="skip", blank=False):
         pg.insert_image(R(0, 0, PAGE_W, base_h), stream=bg, rotate=(360 - (page.get("rot") or 0)) % 360)
     if not blank:
         pg.draw_line(P(w, -oy), P(w, h), color=(0.89, 0.86, 0.8), width=1.5)
+    return pg, P, R, ox, oy
 
-    for s in ink(page):
-        if not s.get("pts") or s.get("erasedAt"):
+
+def _drawing_items(page, struck):
+    # 图上可以写字，图注仍要压在字上面。两次绘制共用同一批可见条目。
+    return [part for it in ai_shown(page, struck)
+            for part in ([it["from"], it] if it.get("keepNote") and from_note(it) else [it])]
+
+
+def _draw_figures(pg, R, items, struck, ai_clips):
+    for it in items:
+        fig = it.get("fig")
+        if not fig or it.get("type") == "write" or (struck != "faded" and dot_at(it)):
+            continue
+        if not _touches([fig["x"], fig["y"], fig["x"] + fig["w"], fig["y"] + fig["h"]], ai_clips):
+            continue
+        if FIG_DIR and FIG_NAME.match(str(it.get("img") or "")) and (FIG_DIR / it["img"]).is_file():
+            pg.insert_image(R(fig["x"], fig["y"], fig["x"] + fig["w"], fig["y"] + fig["h"]), filename=str(FIG_DIR / it["img"]))
+
+
+def _draw_ink(pg, P, page, regions, ink_ids, submission_ink, batched):
+    # 每笔仍单独定颜色和线宽；拼接图批量提交，免得渲染器逐笔重读整页。
+    batch = pg.new_shape() if batched else None
+    strokes = ink(page)
+    if submission_ink:
+        strokes.sort(key=lambda s: not bool(s.get("erasedAt")))
+    for s in strokes:
+        if not s.get("pts") or (s.get("erasedAt") and not submission_ink):
+            continue
+        if ink_ids is not None and s.get("id") not in ink_ids:
+            continue
+        # 截图外的笔不影响像素；大页有几百笔时，免得为一个小框重画整页矢量笔迹。
+        if regions and not _touches(stroke_box(s), regions):
             continue
         color = RED if s.get("c") == "r" else INK  # 回答过的红笔问题不变淡
         pts, sw = s["pts"], s.get("w", 2.1)
-        shape = pg.new_shape()
+        shape = batch if batch is not None else pg.new_shape()
+        if submission_ink and s.get("erasedAt"):
+            color = (195/255,) * 3
         if len(pts) == 1:
-            shape.draw_circle(P(pts[0][0], pts[0][1]), sw * 0.6)
+            radius = sw * (.45 + .9 * (pts[0][2] or .5)) / 2 if submission_ink else sw * .6
+            shape.draw_circle(P(pts[0][0], pts[0][1]), radius)
             shape.finish(color=None, fill=color)
         else:
+            if submission_ink and any(p[2] != pts[0][2] for p in pts):
+                # 总览按平板每一小段的轻重画线宽。
+                for a, b in zip(pts, pts[1:]):
+                    shape.draw_line(P(*a[:2]), P(*b[:2]))
+                    pressure = (a[2] + b[2]) / 2 or .5
+                    shape.finish(color=color, width=sw * (.45 + .9 * pressure), lineCap=1, closePath=False)
+                continue
             avg_p = sum(p[2] for p in pts) / len(pts)
+            if submission_ink and not avg_p:
+                avg_p = .5
             shape.draw_polyline([P(p[0], p[1]) for p in pts])
             shape.finish(color=color, width=sw * (0.45 + 0.9 * avg_p), lineCap=1, lineJoin=1, closePath=False)
-        shape.commit()
-    if not ai:
-        return pg, P, R, ox, oy
+        if batch is None:
+            shape.commit()
+    if batch is not None:
+        batch.commit()
 
-    live = live_ids(page)
-    font = NOTE_KW
-    for it in page.get("ai") or []:
-        if it.get("erasedAt") or ai_gone(it, live):
-            continue
-        if it.get("dismissed") and struck != "faded":
-            continue
+
+def _draw_notes(pg, P, items, ox, oy, struck, ai_clips):
+    shape = pg.new_shape()
+    for it in items:
         op = 0.25 if it.get("dismissed") else 1  # 横划掉的：同平板，画淡
         tx = {"fill_opacity": op, "stroke_opacity": op} if op < 1 else {}
         lay = it.get("lay")
@@ -1063,24 +1512,34 @@ def _draw_page(doc, page, base_h, bg=None, ai=True, struck="skip", blank=False):
         at = badge_at(it)
         sp = open_of(it)
         if sp:  # 摊在纸上的长回答（2026-11-17）：和平板一样画那一段字（连到所答笔迹的细线照画）；公式画不出排好的样子，写它的 LaTeX 源码
-            _draw_open(pg, sp, P, ox, oy, col, tx, op)
+            k = paper_scale(it)
+            shape.commit()
+            _draw_open(pg, it, sp, P, ox, oy, col, tx, op, ai_clips)
+            tail = _spread_badge_at(it, sp)
+            if _badge_visible(tail, it, ai_clips):
+                draw_badge(pg, P(*tail), str(it.get("n") or ""), col, bool(it.get("seen")), op, k)
             continue
         if it.get("type") == "write":  # 收着的长回答：纸上只有圈号（蓝圈加数字），不画回答文字；和平板一样，没看过的实心、看过的空心
-            if at:
-                draw_badge(pg, P(*at), str(it.get("n") or ""), col, bool(it.get("seen")), op)
+            if _badge_visible(at, it, ai_clips):
+                shape.commit()
+                draw_badge(pg, P(*at), str(it.get("n") or ""), col, bool(it.get("seen")), op, paper_scale(it))
             continue
         dot = dot_at(it)
         if dot and struck != "faded":  # 收成小蓝点的短批注：给 Claude 的图、缩略图里和平板上一样只画那个点；往来稿照旧写字（在 lay 那里）
-            shape = pg.new_shape()
-            shape.draw_circle(P(*dot), DOT_R)
-            shape.finish(color=None, fill=col, fill_opacity=op)
+            if not _touches(_padded([*dot, *dot], DOT_R * paper_scale(it)), ai_clips):
+                continue
             shape.commit()
+            shape.draw_circle(P(*dot), DOT_R * paper_scale(it))
+            shape.finish(color=None, fill=col, fill_opacity=op)
             continue
-        fig = it.get("fig")
-        if fig and FIG_DIR and FIG_NAME.match(str(it.get("img") or "")) and (FIG_DIR / it["img"]).is_file():  # Claude 放上来的图
-            pg.insert_image(R(fig["x"], fig["y"], fig["x"] + fig["w"], fig["y"] + fig["h"]), filename=str(FIG_DIR / it["img"]))
+        first_path = True
         for path in it.get("paths") or []:
-            shape = pg.new_shape()
+            if not _path_visible(path.get("d", ""), path.get("w") or 2.2, ai_clips):
+                continue
+            if first_path:
+                # Shape 会先画线再写字。下一条路径前先落下前面的字，避免相交处的覆盖次序改变。
+                shape.commit()
+                first_path = False
             draw_svg_path(shape, path.get("d", ""), (ox, oy))
             if path.get("cls") == "hl":  # 荧光笔：黄色半透明底
                 shape.finish(color=None, fill=HIGHLIGHT, fill_opacity=0.45 * op, closePath=True)
@@ -1088,17 +1547,136 @@ def _draw_page(doc, page, base_h, bg=None, ai=True, struck="skip", blank=False):
                 dash = path.get("cls") in ("sbox", "dash") and it.get("verdict") != "yes"  # 还没同意的建议：虚线
                 shape.finish(color=col, width=path.get("w") or 2.2, lineCap=1, lineJoin=1, closePath=False,
                              dashes="[7 5] 0" if dash else None, stroke_opacity=(0.35 if it.get("verdict") == "no" else 1) * op)
-            shape.commit()
-        if lay:
+        if lay and it.get("type") == "formula":
+            if _touches([lay["x"], lay["y"], lay["x"] + _num(lay.get("w")), lay["y"] + _num(lay.get("h"))], ai_clips):
+                # 公式有自己的 PDF 裁框。先落下它前面的路径，防止裁框或覆盖顺序串到旁边的字。
+                shape.commit()
+                _draw_formula(pg, P(lay["x"], lay["y"]), lay, it.get("tex") or it.get("text") or "".join(lay.get("lines") or []), col, tx)
+        elif lay:
             for k, line in enumerate(lay.get("lines") or []):
-                pg.insert_text(P(lay["x"], lay["y"] + lay["fs"] + k * lay["lh"]), line,
-                               fontsize=lay["fs"] * 0.9, color=col, **font, **tx)
+                baseline = lay["y"] + lay["fs"] + k * lay["lh"]
+                if _text_visible(lay["x"], baseline, line, lay["fs"] * .9, ai_clips):
+                    insert_note_text(shape, P(lay["x"], baseline), line, lay["fs"] * .9, color=col, **tx)
         for lb in it.get("labels") or []:  # 示意图里的字
-            pg.insert_text(P(lb["x"], lb["y"] + lb["fs"]), lb["text"], fontsize=lb["fs"] * 0.9, color=col, **font, **tx)
-    return pg, P, R, ox, oy
+            if _text_visible(lb["x"], lb["y"] + lb["fs"], lb["text"], lb["fs"] * .9, ai_clips):
+                insert_note_text(shape, P(lb["x"], lb["y"] + lb["fs"]), lb["text"], lb["fs"] * .9, color=col, **tx)
+    shape.commit()
 
 
-def _render_page(page, out_png, base_h, bg=None, label_groups=(), scale=0.8, clip=None, mark=None, blank=False):
+def label_obstacles(page):
+    boxes = []
+    for item in ai_shown(page):
+        for a in ([item["from"], item] if item.get("keepNote") and from_note(item) else [item]):
+            if a.get("erasedAt") or a.get("type") == "proposal":
+                continue
+            op = open_of(a)
+            if op:
+                boxes.append(ai_box(dict(a, spread=dict(op, lead=None))))
+            elif badge_at(a) or dot_at(a):
+                boxes.append(ai_box(dict(a, keepNote=False)))
+            else:
+                for key in ("hit", "fig", "lay"):
+                    if a.get(key):
+                        boxes.append(ai_box({key: a[key]}))
+                boxes.extend(ai_box({"labels": [lb]}) for lb in a.get("labels") or [])
+                boxes.extend(_path_box(path.get("d")) for path in a.get("paths") or [])
+    return [b for b in boxes if b]
+
+
+@lru_cache(maxsize=1)
+def label_font():
+    for name in ("arialbd.ttf", "DejaVuSans-Bold.ttf"):
+        try:
+            return ImageFont.truetype(name, 13)
+        except OSError:
+            continue
+    return ImageFont.load_default(size=13)
+
+
+def _view_clip(clip, scale):
+    # 最终裁框向外取整到像素，还要容下边沿抗锯齿。
+    return _padded(clip, 2 / scale)
+
+
+def _ink_variants(page, group, views, ink_ids, submission_ink):
+    if len(group) == 1:
+        yield group
+        return
+    regions = [views[i][0] for i in group]
+    boxes = []
+    for s in ink(page):
+        if not s.get("pts") or (s.get("erasedAt") and not submission_ink) or (ink_ids is not None and s.get("id") not in ink_ids):
+            continue
+        box = stroke_box(s)
+        if _touches(box, regions):
+            boxes.append(box)
+            if any(not 0 <= p[2] <= 1 for p in s["pts"]):
+                # 旧数据若带了异常压力，线宽可能伸出 stroke_box，保留各图原来的选笔。
+                yield from ([i] for i in group)
+                return
+    safe = []
+    for i in group:
+        clip, scale, _ = views[i]
+        # 旧图先按笔框选笔，再把像素向外取整。别的窗口带来的笔如果恰在这圈边沿，要单画这层。
+        padded = _view_clip(clip, scale)
+        if any(box_dist(b, clip) > 0 and box_dist(b, padded) == 0 for b in boxes):
+            yield [i]
+        else:
+            safe.append(i)
+    if safe:
+        yield safe
+
+
+def _compile_views(page, base_h, bg, blank, rect, indices, views, submission_ink, shared):
+    # 保存底图和批注的内容流。换一张局部图只替换中间的笔迹，底色、插图、笔迹、蓝字的覆盖顺序照旧。
+    with fitz.open() as doc:
+        pg, P, R, ox, oy = _draw_paper(doc, page, base_h, bg, blank, "skip", rect)
+        clips = [_view_clip(views[i][0], views[i][1]) for i in indices]
+        items = _drawing_items(page, "skip")
+        _draw_figures(pg, R, items, "skip", clips)
+        below = pg.get_contents()
+        _draw_notes(pg, P, items, ox, oy, "skip", clips)
+        above = pg.get_contents()[len(below):]
+        by_selection = {}
+        for i in indices:
+            by_selection.setdefault(views[i][2], []).append(i)
+        for ids, group in by_selection.items():
+            pressure = submission_ink and ids is None
+            for variant in _ink_variants(page, group, views, ids, pressure):
+                doc.xref_set_key(pg.xref, "Contents", "[]")
+                _draw_ink(pg, P, page, [views[i][0] for i in variant], ids, pressure, True)
+                streams = below + pg.get_contents() + above
+                doc.xref_set_key(pg.xref, "Contents", "[" + " ".join(f"{xref} 0 R" for xref in streams) + "]")
+                vector = pg.get_displaylist(), ox, oy
+                for i in variant:
+                    shared[i] = vector
+
+
+@contextmanager
+def shared_views(page, base_h, bg, blank, views, submission_ink):
+    """每个 (裁框, 比例, 选笔集合) 对应一张矢量图；纸的范围不同或单图时可独立画。"""
+    shared = [None] * len(views)
+    try:
+        if len(views) > 1:
+            paper = paper_rect(page, base_h, blank)
+            by_rect = {}
+            for i, (clip, _, ids) in enumerate(views):
+                # 扩纸会改变原点和纸高。保留原值，免得 PDF 坐标取整后边缘差一个像素。
+                rect = union(paper, clip) if blank and (submission_ink or ids is not None) else paper
+                by_rect.setdefault(tuple(rect), []).append(i)
+            with FITZ_LOCK:
+                for rect, indices in by_rect.items():
+                    if len(indices) > 1:
+                        _compile_views(page, base_h, bg, blank, rect, indices, views, submission_ink, shared)
+        yield shared
+    finally:
+        # 最后一张图用完再释放 MuPDF 对象；释放也不能与别的线程画图同时进行。
+        with FITZ_LOCK:
+            shared.clear()
+
+
+def _render_page(page, out_png, base_h, bg=None, label_groups=(), scale=0.8, clip=None, mark=None, blank=False, zoom=False,
+                 ink_ids=None, pixel_size=None, prepared=None):
     """把一页画成 PNG：底图（书页/推送页）、笔迹（黑/红）、Claude 写回的批注、笔迹分组编号。
 
     page：页面 JSON（strokes、ai、h、rot）；base_h：底图高度（页面坐标；页面转过时为转后的高度）；bg：底图字节；
@@ -1106,21 +1684,83 @@ def _render_page(page, out_png, base_h, bg=None, label_groups=(), scale=0.8, cli
     图里的像素 (px, py) 对应页面坐标 (clip[0] + px / scale, clip[1] + py / scale)——clip 在这一页里面时（调用的地方都按
     content_origin / content_extent / paper_rect 取，都在里面）；Claude 回的 box 就按这个换回页面坐标（整本检测记下的 crop）。
     """
-    doc = fitz.open()
-    pg, P, R, ox, oy = _draw_page(doc, page, base_h, bg, blank=blank)
+    if prepared is None:
+        with fitz.open() as doc:
+            pg, _, R, ox, oy = _draw_page(doc, page, base_h, bg, blank=blank, ink_clip=clip if zoom or pixel_size else None,
+                                          ink_ids=ink_ids, submission_ink=pixel_size is not None,
+                                          ai_clips=[_view_clip(clip, scale)] if clip else [])
+            if mark:
+                pg.draw_rect(R(mark[0] - 8, mark[1] - 8, mark[2] + 8, mark[3] + 8), color=(0.118, 0.42, 1), width=2.5, dashes="[8 5] 0")
+            vector = pg.get_displaylist()
+    else:
+        vector, ox, oy = prepared
 
-    if mark:
-        pg.draw_rect(R(mark[0] - 8, mark[1] - 8, mark[2] + 8, mark[3] + 8), color=(0.118, 0.42, 1), width=2.5, dashes="[8 5] 0")
+    requested = fitz.Rect(clip[0]+ox, clip[1]+oy, clip[2]+ox, clip[3]+oy) if clip else vector.rect
+    area = requested & vector.rect
+    matrix = fitz.Matrix(scale, scale)
+    align_crop = bool(zoom or pixel_size or label_groups)
+    if align_crop:
+        matrix.pretranslate(-requested.x0, -requested.y0)
+    pix = vector.get_pixmap(matrix=matrix, clip=area, alpha=False)
+    if not pixel_size and not label_groups:
+        pix.save(out_png)
+        return []
+    if pixel_size:
+        # 平板在自己的像素网格上取整。纸外补白，不能为凑尺寸缩放或移动笔迹。
+        image = Image.new("RGB", pixel_size, "white")
+        if pix.width and pix.height:
+            image.paste(Image.frombytes("RGB", (pix.width, pix.height), pix.samples), (pix.x, pix.y))
+        x0, y0 = clip[:2]
+    else:
+        image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+        x0, y0 = clip[:2] if align_crop and clip else (-ox, -oy)
+        x0 += pix.x / scale
+        y0 += pix.y / scale
+    crop = dict(x0=x0, y0=y0, scale=scale, w=image.width, h=image.height)
+    missing = paint_submission_labels(image, page, label_groups, crop)
+    image.save(out_png)
+    return missing
 
-    fs = 13 / scale
-    for g in label_groups:
-        x, y = max(-ox, g["bbox"][0]), max(-oy + fs + 2, g["bbox"][1] - 2)
-        pg.draw_rect(R(x, y - fs, x + fs * 0.62 * len(g["id"]) + 4, y + 2), color=None, fill=(1, 1, 1), fill_opacity=0.85)
-        pg.insert_text(P(x + 2, y), g["id"], fontsize=fs, color=LABEL)
 
-    area = (R(*clip) & pg.rect) if clip else pg.rect
-    pg.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=area, alpha=False).save(out_png)
-    doc.close()
+def paint_submission_labels(image, page, label_groups, crop):
+    crop = dict(crop, w=image.width, h=image.height)
+    labels = [dict(id=g["id"], bbox=[math.floor(v+.5) for v in g["bbox"]]) for g in label_groups]
+    frames = [g for g in labels if g["id"].startswith("P")]
+    blocked = None
+    if frames:
+        # 底图印字、蓝字、既有片号也要让开；虚线经过相邻字时在那里断开。
+        blocked = image.convert("L").point(lambda v: int(v < 235))
+        blocked = ImageChops.lighter(blocked, label_room.ink_mask(ink(page), crop))
+        edge = Image.new("L", image.size)
+        pen = ImageDraw.Draw(edge)
+        for g in frames:
+            l, t, r, b = [round(v) for v in label_room.pixels(g["bbox"], crop)]
+            l, t, r, b = l-4, t-4, r+4, b+4
+            for x in range(l, r+1, 8):
+                for y in (t, b):
+                    pen.line((x, y, min(x+3, r), y), fill=1)
+            for y in range(t, b+1, 8):
+                for x in (l, r):
+                    pen.line((x, y, x, min(y+3, b)), fill=1)
+        edge = ImageChops.subtract(edge, blocked)
+        image.paste("#c8c8c8", (0, 0, *image.size), edge.point(lambda v: v * 255))
+        blocked = ImageChops.lighter(blocked, edge)
+    placed = label_room.layout(labels, ink(page), label_obstacles(page), crop, blocked)
+    draw = ImageDraw.Draw(image)
+    for label in placed:
+        if label["line"]:
+            if label["id"].startswith("P"):
+                leader = Image.new("L", image.size)
+                ImageDraw.Draw(leader).line(label["line"], fill=1)
+                image.paste("#c8c8c8", (0, 0, *image.size), ImageChops.subtract(leader, blocked).point(lambda v: v * 255))
+            else:
+                draw.line(label["line"], fill="#c8c8c8", width=1)
+    for label in placed:
+        x, y = label["box"][:2]
+        draw.text((x+2, y+12), label["id"], font=label_font(), anchor="ls", fill="#8a8a8a",
+                  stroke_width=1, stroke_fill="white")
+    shown = {p["id"] for p in placed}
+    return [g["id"] for g in labels if g["id"].startswith("g") and g["id"] not in shown]
 
 
 def render_page(*args, **kwargs):

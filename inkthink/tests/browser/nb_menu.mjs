@@ -40,14 +40,14 @@ const menu = () => js(`(() => { const m = document.querySelector('#nbMenu'); ret
   items: [...m.querySelectorAll('button')].map((b) => b.dataset.act + ':' + b.textContent + (b.id ? '#' + b.id : '')) }; })()`);
 const onMarks = () => js(`[...document.querySelectorAll('#nbList .nb-more.on')].map((b) => b.closest('.nb-item').dataset.nb)`);
 
-// 1. 每本只剩一个「⋯」，行里没有图标了（推送本子 2026-11-17 起和别的本子一样有；草稿本 2026-11-18 起也有，里面只有「复制这本…」）
+// 1. 每本只剩一个「⋯」，行里没有图标了（推送本子 2026-11-17 起和别的本子一样有；草稿本 2026-11-18 起也有，里面有「复制这本…」和「存到平板…」）
 await drawer(true);
 const rows = await js(`[...document.querySelectorAll('#nbList .nb-item')].map((r) => ({ nb: r.dataset.nb, more: r.querySelectorAll('.nb-more').length,
   icons: r.querySelectorAll('[data-icon]').length, text: (r.querySelector('.nb-more') || {}).textContent || '' }))`);
 T.ok('每本（草稿本、自己的本子、推送本子、导入的书）右边只有一个「⋯」，没有图标了', rows.length === 6 && rows.some((r) => r.nb.startsWith('board:'))
   && rows.some((r) => r.nb === 'scratch') && rows.every((r) => r.more === 1 && r.icons === 0 && r.text === '⋯'), rows);
 await tap(moreOf('scratch'), 400);
-T.ok('草稿本的「⋯」里只有「复制这本…」（不改名、不删、不进文件夹、不挪）', JSON.stringify((await menu()).items) === JSON.stringify(['copy:复制这本…#actCopyNb']), await menu());
+T.ok('草稿本的「⋯」里有「复制这本…」和「存到平板…」（不改名、不删、不进文件夹、不挪）', JSON.stringify((await menu()).items) === JSON.stringify(['copy:复制这本…#actCopyNb', 'pad:存到平板…#actToPad']), await menu());
 await tap(moreOf('scratch'), 300);
 const room = await js(`(() => { const r = document.querySelector(${JSON.stringify(rowSel(P1))}), n = r.querySelector('.nb-name'), m = r.querySelector('.nb-more');
   return { row: Math.round(r.getBoundingClientRect().width), name: Math.round(n.getBoundingClientRect().width), more: Math.round(m.getBoundingClientRect().width),
@@ -58,8 +58,8 @@ T.ok('「⋯」不宽（名字占了这一行的大半），够得着手指（�
 const before = await js(`window.__ink.S.nb.id`);
 await tap(moreOf(P1), 400);
 let m = await menu();
-T.ok('点「随笔」的「⋯」：弹出它的菜单——移入文件夹…、上移、下移、改名…、复制这本…（2026-11-18）、删除这本…（不是当前这本，没有 id、没有存回 PDF）',
-  m.open && m.nb === P1 && JSON.stringify(m.items) === JSON.stringify(['folder:移入文件夹…', 'up:上移', 'down:下移', 'rename:改名…', 'copy:复制这本…', 'delete:删除这本…']), m);
+T.ok('点「随笔」的「⋯」：弹出它的菜单——移入文件夹…、上移、下移、改名…、复制这本…、存到平板…、删除这本…（不是当前这本，没有 id、没有存回 PDF）',
+  m.open && m.nb === P1 && JSON.stringify(m.items) === JSON.stringify(['folder:移入文件夹…', 'up:上移', 'down:下移', 'rename:改名…', 'copy:复制这本…', 'pad:存到平板…', 'delete:删除这本…']), m);
 const geo = await js(`(() => { const p = document.querySelector('#nbMenu').getBoundingClientRect(), b = document.querySelector(${JSON.stringify(moreOf(P1))}).getBoundingClientRect(),
   cs = getComputedStyle(document.querySelector(${JSON.stringify(moreOf(P1))}));
   return { gap: Math.round(p.top - b.bottom), right: Math.round(Math.abs(p.right - b.right)), inScreen: p.left >= 0 && p.right <= innerWidth && p.top >= 0 && p.bottom <= innerHeight,
@@ -95,12 +95,12 @@ await drawer(true);
 await tap(moreOf(B1), 400);
 m = await menu();
 T.ok('当前这本（从电脑上的 PDF 导入）：菜单里多一项「存回 PDF」，各项是原来那几个图标的 id',
-  JSON.stringify(m.items) === JSON.stringify(['folder:移入文件夹…#actFolder', 'up:上移#actUp', 'down:下移#actDown', 'rename:改名…#actRename', 'copy:复制这本…#actCopyNb',
+  JSON.stringify(m.items) === JSON.stringify(['folder:移入文件夹…#actFolder', 'up:上移#actUp', 'down:下移#actDown', 'rename:改名…#actRename', 'copy:复制这本…#actCopyNb', 'pad:存到平板…#actToPad',
     'save:存回 PDF#actSavePdf', 'delete:删除这本…#actDelete']), m);
 await tap(moreOf(B1), 300); // 收起（菜单往下开，盖着下面那本的「⋯」）
 await tap(moreOf(B2), 400);
 m = await menu();
-T.ok('另一本书（不是当前这本）：没有「存回 PDF」，也没有那几个 id', JSON.stringify(m.items) === JSON.stringify(['folder:移入文件夹…', 'up:上移', 'down:下移', 'rename:改名…', 'copy:复制这本…', 'delete:删除这本…']), m);
+T.ok('另一本书（不是当前这本）：没有「存回 PDF」，也没有那几个 id', JSON.stringify(m.items) === JSON.stringify(['folder:移入文件夹…', 'up:上移', 'down:下移', 'rename:改名…', 'copy:复制这本…', 'pad:存到平板…', 'delete:删除这本…']), m);
 await tap(moreOf(B2), 300);
 
 // 7. 点菜单里的一项：菜单收起、抽屉还开着，做的事照旧

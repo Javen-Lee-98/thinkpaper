@@ -12,6 +12,8 @@
 例子都是编的（出门时间、买菜）。
 """
 import json
+import shutil
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -125,6 +127,79 @@ class OpenPagesTest(unittest.TestCase):
             self.assertIn("记得带伞", texts[0])
             self.assertTrue(any("第 1 页的回答" in t for t in texts[1:]))                 # 回答页照旧列出它
 
+    def test_tier_view_uses_saved_body_latest_legacy_or_original(self):
+        cases = [
+            (answer(tier="brief", tiers={"clear": "清楚", "brief": "简短"}), "brief", "简短"),
+            (answer(text="旧正文", more=[{"redo": "full", "text": "前一段"}, {"redo": "full", "text": "后一段"}]), "clear", "旧正文"),
+            (answer(text="只有原文"), "clear", "只有原文"),
+        ]
+        for a, current, text in cases:
+            before = json.dumps(a)
+            self.assertEqual(pages.answer_tiers(a)[0], current)
+            self.assertEqual(pages.answer_text(a), text)
+            self.assertEqual(json.dumps(a), before)
+            sheet = pages._rough_sheet(a)
+            self.assertIn(text, "".join(r["t"] for b in sheet["blocks"] for r in b["rows"]))
+        self.assertEqual(pages.answer_tiers(cases[1][0])[1]["full"], "后一段")
+        self.assertEqual(pages.card_replies(cases[1][0]), [])
+
+    @unittest.skipUnless(shutil.which("node"), "需要 Node 对照页面脚本")
+    def test_note_tiers_match_page_script_field_by_field(self):
+        bodies = {"brief": "九点", "clear": "九点出门比较稳", "full": "先看天气再出门"}
+        cards = [{"type": "question", "text": bodies["brief"]},
+                 {"type": "note", "text": bodies["brief"], "tier": "brief", "tiers": bodies},
+                 *[answer(text=bodies["brief"], initialTier="brief", tier=t, tiers=bodies) for t in ("clear", "full")]]
+        script = """const view = require('./static/answer_tiers.js').answerTiers;
+                    const cards = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+                    process.stdout.write(JSON.stringify(cards.map(view)));"""
+        raw = subprocess.check_output(["node", "-e", script], cwd=Path(pages.__file__).parent,
+                                      input=json.dumps(cards).encode("utf-8"))
+        views = json.loads(raw)
+        for a, js, expected in zip(cards, views, ("brief", "brief", "clear", "full"), strict=True):
+            current, saved = pages.answer_tiers(a)
+            self.assertEqual(current, expected)
+            self.assertEqual(saved, bodies if "tiers" in a else {"brief": bodies["brief"]})
+            self.assertEqual(js, {"current": expected, "text": bodies[expected], "bodies": saved})
+
+    def test_reviewed_short_note_and_current_card_in_export(self):
+        note = {"type": "note", "text": "九点", "lay": {"x": 250, "y": 190, "w": 60, "h": 30,
+                "lh": 28, "fs": 21, "lines": ["九点"]}}
+        page = self.page(spread=None, text="九点", initialTier="brief", tier="clear", tiers={"clear": "留足路程时间"},
+                         keepNote=True, **{"from": note})
+        self.assertLessEqual(pages.ai_box(page["ai"][0])[0], 250)
+        with ts.tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "round.pdf"
+            pages.export_pdf([(page, 1414, None, 1)], str(out), ai=True, blank=True)
+            with fitz.open(str(out)) as doc:
+                self.assertIn("九点", doc[0].get_text())
+                self.assertIn("留足路程时间", doc[1].get_text())
+        self.assertIn("留足路程时间", ts.pdfsave.marks_of(page, 1414)["notes"][0]["text"])
+
+    def test_export_keeps_reviewed_paper_and_uses_current_card_body(self):
+        page = self.page(tier="brief", tiers={"brief": "新正文"}, more=[
+            {"id": "old", "redo": "full", "text": "旧重写"}, {"id": "reply", "q": "为什么", "text": "追问回应"}])
+        with ts.tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "往来稿.pdf"
+            pages.export_pdf([(page, 1414, None, 1)], str(out), ai=True, blank=True)
+            with fitz.open(str(out)) as doc:
+                self.assertIn("记得带伞", doc[0].get_text())
+                appendix = doc[1].get_text()
+        note = ts.pdfsave.marks_of(page, 1414)["notes"][0]["text"]
+        for text in (appendix, note):
+            self.assertIn("新正文", text)
+            self.assertIn("追问回应", text)
+            self.assertNotIn("旧重写", text)
+            self.assertNotIn("记得带伞", text)
+
+    def test_images_split_by_mark_tier_and_acknowledge_every_mark(self):
+        marks = [{"id": "red1", "pts": [[10, 20]], "blk": "a"}, {"id": "red2", "pts": [[15, 20]], "tier": "full", "blk": "a"}]
+        a = answer(text="原文", tier="full", tiers={"clear": "原文", "full": "展开"}, marks=marks)
+        groups = pages.cards_to_send({"ai": [a]})
+        self.assertEqual([(pages.answer_text(view), [m["id"] for m in ms]) for view, ms in groups],
+                         [("原文", ["red1"]), ("展开", ["red2"])])
+        self.assertEqual(pages.card_mark_ids([{"id": "w1", "marks": ["red1"]}, {"id": "w1", "marks": ["red2"]}]),
+                         {"w1": ["red1", "red2"]})
+
     def test_redo_segment_head(self):
         self.assertEqual(pages.redo_head({"redo": "brief"}), "按「再短点」重写：")
         self.assertEqual(pages.redo_head({"redo": "full"}), "按「展开讲」重写：")
@@ -142,7 +217,7 @@ class OpenPromptTest(unittest.TestCase):
 
     def test_prev_list_names_the_button_for_rewritten_segments(self):
         s = prompt.fmt_prev({"n": 1, "text": "原来", "more": [{"redo": "brief", "q": "再短点", "text": "短的"}, {"q": "这句不对", "text": "改了"}]})
-        self.assertIn("\n  - 接着（按「再短点」重写）：短的", s)
+        self.assertIn("\n  - 接着（按「简短」重写）：短的", s)
         self.assertIn("\n  - 接着（回应红字「这句不对」）：改了", s)
 
     def test_size_line(self):
@@ -160,18 +235,21 @@ class OpenPromptTest(unittest.TestCase):
 
     def test_redo_message(self):
         r = {"n": 3, "want": "full", "q": "为什么？", "text": "因为单价不变。", "label": "草稿本第 1 页", "by": "「old」的对话",
-             "more": [{"q": "这句不对", "text": "改过一次"}, {"redo": "brief", "text": "短的说法"}]}
+             "more": [{"q": "这句不对", "text": "改过一次"}], "tiers": {"clear": "因为单价不变。", "brief": "短的说法"}}
         m = prompt.build_redo_message(r, "SUB1")
         self.assertTrue(m.startswith("【草稿纸·重写】我在平板上点了圈号 3 那张卡片上的「展开讲」：请把这条回答展开讲"), m)
         self.assertIn("页面：草稿本第 1 页。", m)
         self.assertIn("这条回答是「old」的对话写的（不是你）", m)
         self.assertIn("原来的回答（问：为什么？）：\n因为单价不变。", m)
-        self.assertIn("卡片下面接着回过的：\n- （回应红字「这句不对」）改过一次\n- （按「再短点」重写）短的说法", m)
+        self.assertIn("卡片下面接着回过的：\n- （回应红字「这句不对」）改过一次", m)
+        self.assertIn("已有的「简短」：\n短的说法", m)
+        self.assertIn("已有的「讲清楚」：\n因为单价不变。", m)
         self.assertNotIn("这次要的长短", m)   # 平时交页用的那句不带：「点一下」那句要的是短批注，和这里要的一条 write 对不上
         self.assertTrue(m.endswith('写回用 mcp__inkpad__ink_reply（submission="SUB1"）：一条 write（再短也用 write，不用 note），card 填 3，'
-                                   'text 写重写后的整条回答；它接在那张卡片下面，不出新的圈号。'), m)
+                                   'text 写这一档的一条长回答，作为卡片正文。'), m)
         b = prompt.build_redo_message(dict(r, want="brief"), "SUB1")
-        self.assertIn("「再短点」：请把这条回答写短一点：只留最要紧的一两句", b)
+        self.assertIn("「简短」：请把这条回答写短一点：只留最要紧的一两句", b)
+        self.assertIn("「讲清楚」：请把这条回答讲清楚：写出必要的几步推导或一段解释", prompt.build_redo_message(dict(r, want="clear"), "SUB1"))
         self.assertNotIn("短批注", b)       # 不叫它写成短批注
 
 
@@ -208,6 +286,9 @@ class OpenServerTest(unittest.TestCase):
             self.assertIn("- 圈号 1（摊在纸上）（问：几点出门？）：九点", text)
             self.assertIn("- 圈号 2：收着的", text)
             self.assertIn(prompt.OPEN_HINT, text)
+            st, reply = self.j("POST", "/bridge/reply", {"sid": "A", "submission": r["id"], "items": [{"type": "write", "text": "写好了"}]})
+            self.assertEqual(st, 200, reply)
+            self.assertEqual(self.pending_items()[-1]["initialTier"], "full" if size == "full" else "clear")
             if want:
                 self.assertEqual(text.count(want), 1, text[-400:])
                 self.assertLess(text.index(want), text.rindex("\n\n") + 2)                 # 在最后那句（怎么写回）前面
@@ -256,6 +337,78 @@ class OpenServerTest(unittest.TestCase):
         ai = [answer(author=author, more=[{"id": "m1", "t": T0 + 1, "q": "这句不对", "text": "改过一次"}]), answer(id="w2", n=2, at=[900.0, 400.0], text="第二条")]
         self.put_page(0, [ts.stroke("a", T0, 120, 200, red=True, n=30)], ai=ai)
 
+    def test_two_annotated_tiers_attach_distinct_card_images(self):
+        def sheet(text, y):
+            return {"w": 440, "h": 120, "blocks": [{"id": "a", "y": y, "h": 30, "rows": [
+                {"x": 16, "y": 0, "t": text, "fs": 20, "w": 60, "h": 30}]}]}
+        a = answer(text="原文", tier="full", tiers={"clear": "原文", "full": "展开"},
+                   sheet=sheet("原文", 8), tierSheets={"full": sheet("展开", 70)}, marks=[
+                       {"id": "c", "blk": "a", "pts": [[50, 10]]},
+                       {"id": "f", "blk": "a", "pts": [[50, 10]], "tier": "full"}])
+        with ts.tempfile.TemporaryDirectory() as d:
+            cards = self.app.card_images({"ai": [a]}, Path(d))
+            self.assertEqual(pages.card_mark_ids(cards), {"w1": ["c", "f"]})
+            self.assertNotEqual(cards[0]["img"], cards[1]["img"])
+            for card, y, other in zip(cards, (8, 70), (70, 8)):
+                pix = fitz.Pixmap(card["img"])
+                self.assertGreater(pix.pixel(100, (y + 10) * 2)[0] - pix.pixel(100, (y + 10) * 2)[1], 60)
+                self.assertEqual(pix.pixel(100, (other + 10) * 2)[:3], (255, 255, 255))
+
+    def test_clear_reply_uses_requested_tier(self):
+        self.hello(("A", "paper"))
+        self.put_page(0, [], ai=[answer(text="完整解答", initialTier="full", tier="full")])
+        st, sub = self.j("POST", "/api/redo", {"nb": "scratch", "page": 0, "id": "w1", "want": "clear", "target": "A"})
+        self.assertEqual(st, 200, sub)
+        self.assertIn("已有的「展开讲」：\n完整解答", self.poll("A")["text"])
+        st, rep = self.j("POST", "/bridge/reply", {"sid": "A", "submission": sub["id"], "items": [{"type": "write", "text": "必要步骤"}]})
+        self.assertEqual(st, 200, rep)
+        it = self.pending_items()[-1]
+        self.assertEqual((it["cid"], it["redo"], it["text"]), ("w1", "clear", "必要步骤"))
+        self.assertNotIn("more", it)
+
+    def test_note_redo_three_tiers_use_stroke_reading_and_stable_id(self):
+        self.hello(("A", "paper"), ("B", "other"))
+        for kind, want in (("note", "brief"), ("question", "clear"), ("note", "full")):
+            with self.subTest(kind=kind, want=want):
+                a = {"type": kind, "id": "short", "text": "带伞", "on": ["a"], "author": {"sid": "A"},
+                     "lay": {"lines": ["带伞"]}}
+                page = {"v": 1, "strokes": [ts.stroke("a", T0, 120, 200, red=True, n=30)], "ai": [a],
+                        "reads": [{"ids": ["other"], "text": "不相关"}, {"ids": ["a"], "text": "下雨怎么办"}]}
+                self.assertEqual(self.call("PUT", "/api/page?nb=scratch&i=0", page)[0], 200)
+                st, sub = self.j("POST", "/api/redo", {"id": "short", "want": want, "target": "B"})
+                self.assertEqual((st, sub.get("target")), (200, "A"), sub)
+                text = self.poll("A")["text"]
+                for part in ("带伞", "下雨怎么办", "「" + prompt.REDO_WANT[want][0] + "」", "一条 write", "不用填 card"):
+                    self.assertIn(part, text)
+                self.assertNotIn("不相关", text)
+                st, result = self.j("POST", "/bridge/reply", {"sid": "A", "submission": sub["id"],
+                                    "items": [{"type": "write", "text": "带上折叠伞"}]})
+                self.assertEqual(st, 200, result)
+                it = self.pending_items()[-1]
+                self.assertEqual((it["cid"], it["redo"], it["type"]), ("short", want, "write"))
+                self.assertNotIn("card", it)
+
+    def test_note_redo_refuses_other_types_and_erased_target(self):
+        self.hello(("A", "paper"))
+        req = {"id": "short", "want": "clear", "target": "A"}
+        note = {"type": "note", "id": "short", "text": "九点", "lay": {"lines": ["九点"]}}
+        for kind in ("suggest", "formula", "label"):
+            self.put_page(0, [], ai=[dict(note, type=kind)])
+            self.assertEqual(self.j("POST", "/api/redo", req)[0], 400)
+        img = Path(self.tmp.name) / "board.png"
+        fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 40, 30), 0).save(str(img))
+        st, shown = self.j("POST", "/bridge/show", {"sid": "A", "path": str(img)})
+        self.assertEqual(st, 200, shown)
+        self.put_page(0, [], nb=shown["nb"], ai=[note])
+        self.assertEqual(self.j("POST", "/api/redo", dict(req, nb=shown["nb"]))[0], 400)
+        self.put_page(0, [], ai=[note])
+        st, sub = self.j("POST", "/api/redo", req)
+        self.assertEqual(st, 200, sub)
+        self.put_page(0, [], ai=[dict(note, erasedAt=T0)])
+        self.assertEqual(self.j("POST", "/api/redo", req)[0], 400)
+        self.assertEqual(self.j("POST", "/bridge/reply", {"sid": "A", "submission": sub["id"],
+                                 "items": [{"type": "write", "text": "多留一点时间"}]})[0], 400)
+
     def test_redo_goes_to_the_author_when_it_is_still_here(self):
         self.hello(("A", "paper"), ("B", "idea"))
         self.assertEqual(self.j("POST", "/api/notebook/target", {"nb": "scratch", "sid": "B"})[0], 200)
@@ -266,14 +419,14 @@ class OpenServerTest(unittest.TestCase):
         self.assertEqual(self.app.nb_target("scratch")["sid"], "B")                         # 这本还是发往 B
         sub = self.poll("A")
         text = sub["text"]
-        self.assertTrue(text.startswith("【草稿纸·重写】我在平板上点了圈号 1 那张卡片上的「再短点」"), text)
+        self.assertTrue(text.startswith("【草稿纸·重写】我在平板上点了圈号 1 那张卡片上的「简短」"), text)
         self.assertIn("原来的回答（问：几点出门？）：\n九点出门比较稳\n记得带伞", text)
         self.assertIn("卡片下面接着回过的：\n- （回应红字「这句不对」）改过一次", text)
         self.assertNotIn("这次要的长短", text)
         self.assertIn(f'submission="{r["id"]}"）：一条 write（再短也用 write，不用 note），card 填 1', text)
         self.assertNotIn("不是你", text)                                                  # 是它自己写的
         meta = json.loads((self.app.data / "submissions" / r["id"] / "meta.json").read_text("utf-8"))
-        self.assertEqual((meta["kind"], meta["redo"], meta["target"]), ("redo", {"id": "w1", "n": 1, "want": "brief"}, "A"))
+        self.assertEqual((meta["kind"], meta["redo"], meta["target"]), ("redo", {"id": "w1", "n": 1, "want": "brief", "startRev": 0}, "A"))
         # A 回：没写 card、填了 q——服务补上 card，记下是「再短点」，q 不当成红字
         st, rep = self.j("POST", "/bridge/reply", {"sid": "A", "submission": r["id"], "items": [{"type": "write", "q": "再短点", "text": "九点出门。"}]})
         self.assertEqual(st, 200, rep)

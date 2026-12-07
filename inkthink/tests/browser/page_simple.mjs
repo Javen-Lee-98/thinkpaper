@@ -144,8 +144,8 @@ try { execFileSync('taskkill', ['/PID', String(T.srv.pid), '/T', '/F'], { stdio:
 await T.sleep(1200);
 await T.pen(T.line(120, 700, 200));
 let tr = '';
-for (let i = 0; i < 40 && !tr.includes('还没存上'); i++) { await T.sleep(500); tr = await T.text('#trouble'); }
-T.ok('服务停了又写了字：顶上提示字还没存上、先别刷新', (await T.visible('#trouble')) && tr.includes('还没存上') && tr.includes('先别刷新'), tr);
+for (let i = 0; i < 40 && !tr.includes('连上后自动补存'); i++) { await T.sleep(500); tr = await T.text('#troubleMsg'); }
+T.ok('服务停了又写了字：顶上提示留在平板上、连上后补存', (await T.visible('#trouble')) && tr === '连不上电脑：新写的字先留在这台平板上，连上后自动补存', tr);
 await T.shot('8-offline.png');
 
 T.ok('服务还在的时候页面没有报错', !errorsOnline.length, errorsOnline);

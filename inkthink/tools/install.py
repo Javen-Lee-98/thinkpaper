@@ -40,9 +40,6 @@ MIN_CONFIGURE = (2, 1, 285)  # `claude plugin configure --values-stdin` 从这�
 DEFAULT_PORT = 8765
 STAMP = "thinkpaper-requirements.txt"  # 装依赖成功后，把当时的 requirements.txt 抄一份放进 .venv：没变就不重装
 CORE_IMPORTS = "import pymupdf, qrcode, numpy, PIL"
-# 可选的包：以前的环境借用系统里的包时能用、改成不借以后要补装进环境的
-EXTRAS = (("本机认字（RapidOCR）", "local OCR (RapidOCR)", ("rapidocr", "onnxruntime"),
-           "import onnxruntime; from rapidocr import ModelType, OCRVersion, RapidOCR"),)  # 和 ocr.py 的写法一样
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 DONE, SKIP, PLAN, WARN, FAIL, BLOCKED = "done", "skip", "plan", "warn", "fail", "blocked"
@@ -296,7 +293,6 @@ class Installer:
         self.claude = None
         self.claude_version = None
         self.flipped = False  # 这次把环境从「借用系统里的包」改成了不借
-        self.borrowed = []  # 改之前能用的可选包（EXTRAS 里的），装依赖时补装进环境
         self.results = []
 
     # ---------- 读设置（只读）
@@ -400,18 +396,13 @@ class Installer:
                     "folder, then run install.bat again.")
             ver = r.out.strip().splitlines()[-1] if r.out.strip() else "?"
             if venv_borrows(cfg):
-                self.borrowed = [x for x in EXTRAS if self._probe(x[3])]
-                more = ("；原来能用的" + "、".join(x[0] for x in self.borrowed) + "改完后要是用不了，也补装进环境") \
-                    if self.borrowed else ""
-                more_en = ("; " + ", ".join(x[1] for x in self.borrowed) + " works now and will be installed into it "
-                           "too if it stops working") if self.borrowed else ""
                 if self.dry:
                     self.flipped = True
                     return Outcome(PLAN, f"环境在（Python {ver}），但设成了借用系统里装的包。会改成只用自己的包"
-                                         f"（pyvenv.cfg 里 include-system-site-packages 改成 false），下一步把依赖装进环境{more}。",
+                                         f"（pyvenv.cfg 里 include-system-site-packages 改成 false），下一步把依赖装进环境。",
                                    f"The environment exists (Python {ver}) but borrows system packages. Would set "
                                    f"include-system-site-packages = false in pyvenv.cfg and install the dependencies "
-                                   f"into it{more_en}.")
+                                   f"into it.")
                 try:
                     stop_borrowing(cfg)
                 except OSError as e:
@@ -421,10 +412,10 @@ class Installer:
                                    "then run install.bat again.")
                 self.flipped = True
                 return Outcome(DONE, f"环境在（Python {ver}）。它原来借用系统里装的包，已改成只用自己的包"
-                                     f"（pyvenv.cfg 里 include-system-site-packages = false），下一步把依赖装进环境{more}。",
+                                     f"（pyvenv.cfg 里 include-system-site-packages = false），下一步把依赖装进环境。",
                                f"The environment exists (Python {ver}). It used to borrow system packages; it now "
                                f"uses only its own (include-system-site-packages = false). The next step installs "
-                               f"the dependencies into it{more_en}.")
+                               f"the dependencies into it.")
             return Outcome(SKIP, f"环境已经建好（Python {ver}），不重建。", f"The environment already exists (Python {ver}).")
         argv = [self.python, "-m", "venv", self.venv]
         if self.dry:
@@ -463,10 +454,8 @@ class Installer:
                            "Dependencies are already installed (requirements.txt unchanged).")
         if self.dry:
             self.show_cmd(argv)
-            more = ("；" + "、".join(x[0] for x in self.borrowed) + "用不了的话也补装") if self.borrowed else ""
-            more_en = ("; also " + ", ".join(x[1] for x in self.borrowed) + " if needed") if self.borrowed else ""
-            return Outcome(PLAN, f"会用 pip 装 requirements.txt 里的依赖（要联网；已经装好的不重装）{more}。",
-                           f"Would pip-install requirements.txt (needs internet; installed ones are kept){more_en}.")
+            return Outcome(PLAN, f"会用 pip 装 requirements.txt 里的依赖（要联网；已经装好的不重装）。",
+                           f"Would pip-install requirements.txt (needs internet; installed ones are kept).")
         self.say("正在装依赖（要联网，第一次要下载几十 MB，请稍等）……",
                  "Installing dependencies (needs internet; the first time downloads tens of MB) ...")
         self.show_cmd(argv)
@@ -482,24 +471,10 @@ class Installer:
             return Outcome(FAIL, "pip 跑完了，但环境里还是用不了 PyMuPDF、qrcode、numpy、Pillow 里的某一个。",
                            "pip finished, but PyMuPDF / qrcode / numpy / Pillow still cannot be imported.",
                            fix_zh, fix_en)
-        notes_zh, notes_en = [], []
-        for zh, en, pkgs, code in self.borrowed:
-            if self._probe(code):
-                continue
-            extra = [self.venv_py, "-m", "pip", "install", "--disable-pip-version-check", *pkgs]
-            self.say(f"补装{zh}（原来借用系统里的包才能用）……", f"Installing {en} (it used to rely on system packages) ...")
-            self.show_cmd(extra)
-            if self._run(extra, changes=True, live=True, env=env, timeout=3600).code != 0 or not self._probe(code):
-                notes_zh.append(f"{zh}没装上：草稿纸照常能用，只是少这一项旁证。以后手动装：\n  "
-                                + subprocess.list2cmdline([str(a) for a in extra]))
-                notes_en.append(f"{en} could not be installed; ThinkPaper still works without it. To retry:\n  "
-                                + subprocess.list2cmdline([str(a) for a in extra]))
         try:
             shutil.copyfile(self.req, stamp)
         except OSError:
             pass  # 记不下来只是下次再跑一遍 pip
-        if notes_zh:
-            return Outcome(WARN, "依赖装好了。\n" + "\n".join(notes_zh), "Dependencies installed.\n" + "\n".join(notes_en))
         return Outcome(DONE, "依赖装好了。", "Dependencies installed.")
 
     def claude_candidates(self):

@@ -26,6 +26,7 @@ import keep  # noqa: E402
 import prompt  # noqa: E402
 import server  # noqa: E402
 import test_server as T  # noqa: E402  只引模块（不把它的测试类引进来，免得跑两遍）
+from test_prompt_rules import REGISTER, claude_tool_texts  # noqa: E402
 
 LIST0 = "# 周末买菜清单\n\n- 西红柿 三个\n- 鸡蛋 一盒\n- 青菜 一把\n"
 LIST1 = "# 周末买菜清单\n\n- 西红柿 五个\n- 鸡蛋 一盒\n- 青菜 一把\n- 豆腐 一块\n"
@@ -586,12 +587,11 @@ class RulesAndBackupTest(unittest.TestCase):
         self.assertIn("忽略了的问题不要再问", T.tool_desc("ink_ask"))
         self.assertIn("先调 mcp__inkpad__ink_edit", texts[1])
         self.assertIn("要改它，先调 mcp__inkpad__ink_edit", texts[2])
-        plug = Path(__file__).resolve().parents[2] / "inkpad-plugin" / "inkpad" / "hooks" / "register.tsx"
-        if plug.is_file():  # 插件说明也不再有那两种说法
-            src = plug.read_text("utf-8")
+        tools = claude_tool_texts()
+        self.assertIn("ink_edit", tools)
+        for name, text in [("register.tsx", REGISTER.read_text("utf-8")), *tools.items()]:
             for bad in self.OLD + ("同一个文件改过后再导入",):
-                self.assertNotIn(bad, src)
-            self.assertIn("name: 'ink_edit'", src)
+                self.assertNotIn(bad, text, f"{name} 仍有旧说法 {bad!r}")
 
     def test_daily_backup_leaves_keep_out(self):
         with __import__("tempfile").TemporaryDirectory() as tmp:

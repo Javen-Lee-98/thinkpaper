@@ -67,7 +67,7 @@ T.ok('蓝字已经写回', await T.waitFor("window.__ink.S.page.ai.some(a => a.t
 await js('window.__ink.S.aiQueue.then(() => true)');
 await js("window.__ink.openCard(window.__ink.S.page.ai.find(a => a.type === 'write'))");
 await T.saved();
-await T.tap('#acShorter');
+await T.tap('#acTiers [data-want="brief"]');
 await got('A');
 T.ok('重写后这一次还在', (await label()).includes('这一次 notes'));
 await js('window.__ink.closeCard()');

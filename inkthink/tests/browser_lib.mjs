@@ -83,10 +83,19 @@ export async function boot(opts = {}) {
   // 要别的配置（比如假的 Zotero 接口、往来稿导出到哪）用 opts.config 给
   const CONFIG = join(ROOT, 'config.json');
   writeFileSync(CONFIG, JSON.stringify(Object.assign({ zotero: 'http://127.0.0.1:9' }, opts.config || {})), 'utf8');
-  const srv = run(PY, ['server.py', '--host', '127.0.0.1', '--port', String(PORT), '--data', DATA, '--books', BOOKS, '--config', CONFIG], { cwd: APP });
+  const SRV_ARGS = ['server.py', '--host', '127.0.0.1', '--port', String(PORT), '--data', DATA, '--books', BOOKS, '--config', CONFIG];
+  const srv = run(PY, SRV_ARGS, { cwd: APP });
   await waitHttp(`${B}/bridge/ping`, 20000);
   const code = readFileSync(join(DATA, 'access_code.txt'), 'utf8').trim();
   const T = { SP, ROOT, DATA, BOOKS, OUT, B, PORT, code, sleep, srv };
+  // 真的连不上电脑：把测试服务停掉，之后原样起回来（同一个端口、同一份数据目录，访问码、配对过的设备、数据编号都不变）。
+  // 不用拦请求的办法（Network.setBlockedURLs）：页面离开那一下发出的请求它拦不住，照样到得了服务
+  T.stopServer = async () => {
+    killTree(T.srv);
+    for (let k = 0; k < 60; k++) { try { await fetch(`${B}/bridge/ping`); } catch (e) { return; } await sleep(100); }
+    throw new Error('测试服务停不下来');
+  };
+  T.startServer = async () => { T.srv = run(PY, SRV_ARGS, { cwd: APP }); await waitHttp(`${B}/bridge/ping`, 20000); await T.hello(); };
 
   // ---- 和服务说话
   // 插件那一侧的接口（/bridge/...）：本机来的不用访问码
@@ -149,6 +158,8 @@ export async function boot(opts = {}) {
   // 新手引导第一次打开时出来、盖在纸上面：别的测试先记下「看过了」（和点过「知道了」一样存在这台设备上）。
   // 页面本身不看测试参数，真的第一次打开照样出引导；测引导的用 guide: true
   if (!opts.guide) await cdp('Page.addScriptToEvaluateOnNewDocument', { source: "try { localStorage.setItem('inkthink.guideSeen', 'true'); } catch (e) {}" });
+  // 样式方案试看：环境变量 INK_RESTYLE 指着一个脚本文件，每次页面打开前注入（它在页面载入后改写样式表的规则），只为出对比截图；平时不设
+  if (process.env.INK_RESTYLE) await cdp('Page.addScriptToEvaluateOnNewDocument', { source: readFileSync(process.env.INK_RESTYLE, 'utf8') });
 
   // 等页面开好：本子和这一页都载入了、连上了服务
   T.ready = async (ms = 30000) => {

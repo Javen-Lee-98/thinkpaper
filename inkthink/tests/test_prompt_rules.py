@@ -21,6 +21,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 import prompt  # noqa: E402
+from tool_text import tools_for  # noqa: E402
 
 PLUGIN = HERE.parents[1] / "inkpad-plugin" / "inkpad"
 REGISTER = PLUGIN / "hooks" / "register.tsx"
@@ -202,8 +203,8 @@ def ts_strings(src):
 
 
 def plugin_texts():
-    """插件里给 Claude（和给装插件的人）看的字：register.tsx 里带汉字的字符串、README、plugin.json。{名字: 字}"""
-    texts = {}
+    """插件里给 Claude（和给装插件的人）看的字：Claude 的工具说明、register.tsx 里带汉字的字符串、README、plugin.json。{名字: 字}"""
+    texts = {f"tool_text.ts {name}": desc for name, desc in claude_tool_texts().items()}
     if REGISTER.is_file():
         for _, line, s in ts_strings(REGISTER.read_text("utf-8")):
             if CJK.search(s):
@@ -216,13 +217,24 @@ def plugin_texts():
     return texts
 
 
+def tool_strings(node):
+    """工具名、说明及参数里实际交给插件的每个字符串，包括枚举值。"""
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, dict):
+        for child in node.values():
+            yield from tool_strings(child)
+    elif isinstance(node, list):
+        for child in node:
+            yield from tool_strings(child)
+
+
+def claude_tool_texts():
+    return {tool["name"]: "\n".join(tool_strings(tool)) for tool in tools_for("claude")}
+
+
 def tool_desc(name):
-    """register.tsx 里某个工具的说明（description 和各参数的说明连起来）：从 name: 'ink_x' 到下一个工具之前。"""
-    src = REGISTER.read_text("utf-8")
-    a = src.index(f"name: '{name}'")
-    b = src.find("$.tool.register(", a)
-    b = src.find("$.command.register(", a) if b < 0 else b
-    return "".join(s for off, _, s in ts_strings(src) if a <= off < b)
+    return claude_tool_texts()[name]
 
 
 # -- prompt.py 这边：固定说明、各常量、用合成的输入拼出来的消息和工具返回
@@ -375,10 +387,11 @@ class GoneWordsTest(unittest.TestCase):
         """读插件源码的那一段要真读到了东西：八个工具的说明都在，正则字面量、注释里的字不算进来。"""
         src = REGISTER.read_text("utf-8")
         strs = [s for _, _, s in ts_strings(src)]
+        tools = claude_tool_texts()
         for name in ("ink_reply", "ink_show", "ink_snapshot", "ink_import", "ink_scan", "ink_confirm", "ink_ask", "ink_edit"):
-            self.assertIn(name, strs)
-            self.assertTrue(CJK.search(tool_desc(name)), name)
-        self.assertTrue(any(s.startswith("把回答写回用户平板上的草稿纸") for s in strs))
+            self.assertIn(name, tools)
+            self.assertTrue(CJK.search(tools[name]), name)
+        self.assertTrue(any(s.startswith("把回答写回用户平板上的草稿纸") for s in tools["ink_reply"].splitlines()))
         self.assertIn("草稿纸服务已停止。要再用，输入 /ink。", strs)
         self.assertFalse(any("本会话的连接状态" in s for s in strs))  # 注释
         got = ts_strings("const re = /\"([^\"]*)\"|(\\S+)/g\nconst a = '好' // 'x'\nconst b = `x${f('y')}z`\n<Box a=\"b\" />")
@@ -423,10 +436,12 @@ class ProtocolPointsTest(unittest.TestCase):
             self.assertIn(must, self.p)
 
     def test_reads(self):
-        """读法：规则里只留半句（2026-11-16 规则瘦身 B 组④），漏了哪几组服务在工具结果里点名，怎么显示在工具说明里。"""
-        self.assertIn("每次回都给红笔那几组和回应到的那几组各交一条 read（照写的原样转写）", self.p)
+        """读法：规则里只留半句（2026-11-16 规则瘦身 B 组④），漏了哪几组服务在工具结果里点名，怎么显示在工具说明里。
+        2026-11-27 用户定「黑字也交读法」：消息里列出的还没有读法的组也要交。"""
+        self.assertIn("每次回都给红笔那几组、回应到的那几组和消息里列出的「还没有读法的组」各交一条 read（照写的原样转写）", self.p)
         reply = tool_desc("ink_reply")
-        for must in ("照写的原样转写，不翻译、不解释", "「AI 读到了什么」", "灰色小字显示在那几笔下面", "漏了的组，工具结果里会点名"):
+        for must in ("照写的原样转写，不翻译、不解释", "「AI 读到了什么」", "灰色小字显示在那几笔下面", "漏了的组，工具结果里会点名",
+                     "消息里列出的「还没有读法的组」"):
             self.assertIn(must, reply)
 
     def test_confirm_ask_and_files(self):
@@ -436,6 +451,11 @@ class ProtocolPointsTest(unittest.TestCase):
             self.assertIn(must, self.p)
         self.assertIn("解释、检查、提建议", self.p)  # 「检查」作动词照常
         self.assertIn("图里清晰可辨时直接以图为准", tool_desc("ink_confirm"))
+        for wording in ("这次还要回答的红笔问题、要代进计算的数字和符号、要据此改文件的内容", "与消息里电脑识别",
+                        "在实词、数字或符号上明显不同，别凭上下文猜", "一轮合问一次，最多三处，拿到回答再答",
+                        "仅标点、语气词不同不问", "其余草稿和背景照图读，拿不准就说明假设"):
+            self.assertIn(wording, self.p)
+        self.assertIn(prompt.CONFIRM_HINT, tool_desc("ink_confirm"))
         ask, edit = tool_desc("ink_ask"), tool_desc("ink_edit")
         for must in ("能写在纸上的都写在纸上", "不要替用户选", "忽略了的问题不要再问"):
             self.assertIn(must, ask)
@@ -471,7 +491,7 @@ class ProtocolPointsTest(unittest.TestCase):
 
     def test_pointers_name_real_tools(self):
         """指路的话里提到的工具名都是插件真注册了的（写错一个字，Claude 就找不到）；每段指路的都写了工具全名。"""
-        real = set(re.findall(r"name: '(ink_[a-z]+)'", REGISTER.read_text("utf-8")))
+        real = set(claude_tool_texts())
         self.assertEqual(len(real), 8, real)
         named = re.findall(r"(?<![a-z_])(ink_[a-z]+)", self.p)
         self.assertTrue(named)
@@ -606,6 +626,44 @@ class MessageHintsTest(unittest.TestCase):
         self.assertIn("短批注", readme)
         self.assertIn("/ink stop", readme)
         self.assertIn("offer_new_files", readme)
+
+
+    def test_sheet_paths_priority_and_omitted_groups(self):
+        def message(files, omitted=False):
+            return prompt.build_message(meta(sheet_omitted=omitted), dict(crop="crop.jpg", sheets=files), "纸", "", "S1")
+
+        one = message(["sheet.png"])
+        self.assertIn("字帖：sheet.png（每行笔迹裁出来、统一字高，左边是编号；认字时看这张）", one)
+        two = message(["sheet.png", "sheet-2.png"])
+        self.assertIn("看这三张图", two)
+        self.assertIn("字帖：sheet.png、sheet-2.png（每行笔迹裁出来、统一字高，左边是编号；最新写的、还没答的优先放在第一张）", two)
+        self.assertNotIn("没上字帖", two)
+        self.assertIn("没上字帖的较早笔迹或记号，看整页图", message(["sheet.png", "sheet-2.png"], omitted=True))
+
+
+class LayoutMessageTest(unittest.TestCase):
+    def test_joined_block_shape_and_fraction(self):
+        left = dict(id="g1", n=30)
+        right = dict(id="g5", n=20)
+        right["reco_join"] = {"with": ["g1:2"], "self": "g5:1", "text": ["谮"], "n": 10, "bbox": [0, 0, 40, 20]}
+        self.assertEqual(prompt.fmt_joined(right, {"g1": left}), "｜g5:1 和 g1:2 连起来认：「谮」")
+        right["reco_join"]["bbox"][2] = 100
+        self.assertEqual(prompt.fmt_joined(right, {"g1": left}), "")
+        right["reco_join"]["text"] = ["清楚"]
+        left["reco_fraction"] = True
+        self.assertEqual(prompt.fmt_joined(right, {"g1": left}), "｜g5:1 和 g1:2 连起来认：「清楚」")
+        right["reco_join"]["fraction"] = True
+        self.assertEqual(prompt.fmt_joined(right, {"g1": left}), "")
+
+    def test_legacy_join_and_table_verbatim(self):
+        right = {"id": "g2", "reco_join": {"with": ["g1"], "text": ["原文", "原问"]}}
+        self.assertEqual(prompt.fmt_joined(right, {"g1": {"n": 2}}), "｜和 g1 连起来认：「原文」（或：原问）")
+        self.assertEqual(prompt.fmt_joined(right, {"g1": {"reco_fraction": True}}), "")
+        rows = [dict(group="g2", pid="P1", text=" B ", sep="\n", status="已更正"),
+                dict(group="g1", pid="P2", text=" A ", sep="", status="已确认")]
+        for row in rows:
+            row.update(sentence=["g1", "g2"], red=True)
+        self.assertEqual(prompt.paragraph_table(rows), "已读段落表\n有 P 号的是用户确认或更正过的读法；标「AI 读·未核」的是以前 AI 交的读法，用户没核过，照图重读。图上和表不符时以图为准，并用 ink_confirm 问。\n一行里有几个组号的，是同一句话分几组写的，读法按写的先后接起来；回写、交读法仍按单个组号。\nP2、P1 [g1、g2｜红｜已更正] A\nB")
 
 
 if __name__ == "__main__":

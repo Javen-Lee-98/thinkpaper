@@ -63,6 +63,7 @@
 
 <main id="stage">
   <canvas id="bg"></canvas>
+  <svg id="aiUnder" xmlns="http://www.w3.org/2000/svg"><g id="aiUnderRoot"></g></svg>
   <canvas id="ink"></canvas>
   <canvas id="live"></canvas>
   <svg id="ai" xmlns="http://www.w3.org/2000/svg"><g id="aiRoot"></g></svg>
@@ -92,10 +93,9 @@
       <svg id="acInk" xmlns="http://www.w3.org/2000/svg"></svg>
     </div>
   </div>
-  <!-- 卡片底下一排（2026-11-17，暂定）：「摊在纸上」（收着的）/「收起」（摊开着的），只在空白本子里有；「再短点」「展开讲」：请写这条回答的
-       对话按新的长短重写，接在这张卡片下面（交了以后那个钮写「已发送」，回应到了恢复）。贴在卡片底下，内容滑动时它不动（不在 acPage 里：
-       不影响红字的坐标）；小蓝点浮出来的小卡片上没有 -->
-  <div id="acActs" hidden><button id="acSpread" data-act="open">摊在纸上</button><button id="acFull" hidden>放到推送本子</button><span class="ac-fill"></span><button id="acShorter" data-want="brief">再短点</button><button id="acLonger" data-want="full">展开讲</button></div>
+  <!-- 操作排在 acPage 外，窄卡片折行时也不会改变红字在正文内的坐标。 -->
+  <div id="acActs" hidden><button id="acSpread" data-act="open">摊在纸上</button><button id="acFull" hidden>放到推送本子</button><span class="ac-fill"></span>
+    <span id="acTiers" role="group" aria-label="回答长短"><button id="acShorter" data-want="brief">简短</button><button id="acClear" data-want="clear">讲清楚</button><button id="acLonger" data-want="full">展开讲</button></span></div>
 </div>
 
 <!-- 左侧抽屉：本子、页面缩略图、加页删页 -->
@@ -297,6 +297,23 @@
   </div>
 </div>
 
+<div id="padAsk" class="overlay" hidden>
+  <div class="card" role="dialog" aria-labelledby="padAskTitle">
+    <h3 id="padAskTitle"></h3>
+    <div id="padScope" class="cp-opts" role="radiogroup" aria-label="存哪些页">
+      <button class="cp-opt" data-scope="nb" role="radio">整本</button>
+      <button class="cp-opt" data-scope="page" role="radio"></button>
+    </div>
+    <div id="padMode" class="cp-opts" role="radiogroup" aria-label="带什么">
+      <button class="cp-opt" data-mode="all" role="radio"><span class="cp-l1">保留全部</span><span class="cp-l2">黑笔、红笔和 AI 写的都带上</span></button>
+      <button class="cp-opt" data-mode="noai" role="radio"><span class="cp-l1">不带 AI 的蓝字</span><span class="cp-l2">留下你写的黑笔和红笔</span></button>
+      <button class="cp-opt" data-mode="ink" role="radio"><span class="cp-l1">只留黑笔</span><span class="cp-l2">不含红笔和蓝字</span></button>
+    </div>
+    <p id="padAskHint"></p>
+    <div class="card-btns"><button id="padCancel">取消</button><button id="padOk" class="primary">存到平板</button></div>
+  </div>
+</div>
+
 <!-- 给文件夹或本子起名字：和新建本子同一种卡片 -->
 <div id="nameAsk" class="overlay" hidden>
   <div class="card">
@@ -340,7 +357,7 @@
        和抽屉里那两个加页图标同一个办法 -->
   <button id="chipAdd" data-icon="addv" aria-label="在这一页后面加一张空白页" hidden></button>
 </div>
-<div id="trouble" role="status" hidden></div><!-- 只在出问题时出现：连不上电脑、有字没存上 -->
+<div id="trouble" role="status" hidden><span id="troubleMsg"></span><button id="troublePad" hidden>把这一页存到平板</button></div>
 <div id="tools">
   <span class="fb-grip" id="toolsGrip" role="button" aria-label="按住拖动工具条">⋮⋮</span>
   <button id="toolsBars" aria-label="退出全屏：显示顶栏和左侧工具栏">退出全屏</button>
@@ -364,6 +381,9 @@
 <script src="/static/straight.js"></script>
 <script src="/static/lasso.js"></script>
 <script src="/static/i18n.js"></script>
+<script src="/static/answer_tiers.js"></script>
+<script src="/static/label_room.js"></script>
+<script src="/static/paragraphs.js"></script>
 <script src="/static/app.js"></script>
 <!-- 脚本没载全（网络抖了一下，上面某个文件没取到）：后面的脚本照样会跑、然后报错，页面开着但是坏的（2026-11-17 用户定）。
      这一段写在页面里（不是另一个文件，不会取不到），不靠别的脚本：缺了就自己重新加载一次；重新加载后还缺（一分钟以内），
@@ -371,7 +391,7 @@
      公式用的 KaTeX 不查：缺了只是公式排不出来，纸照样能写。这里的字不走 i18n.js（它也可能没取到）：中文、英文各写一句，按界面语言选 -->
 <script>
 (function () {
-  var need = { Gesture: 'gesture.js', Turn: 'turn.js', Brush: 'brush.js', Straight: 'straight.js', Lasso: 'lasso.js', InkLang: 'i18n.js', __ink: 'app.js' };
+  var need = { Gesture: 'gesture.js', Turn: 'turn.js', Brush: 'brush.js', Straight: 'straight.js', Lasso: 'lasso.js', InkLang: 'i18n.js', AnswerTiers: 'answer_tiers.js', LabelRoom: 'label_room.js', __ink: 'app.js' };
   var missing = Object.keys(need).filter(function (k) { return !window[k]; }).map(function (k) { return need[k]; });
   var KEY = 'ink.reloadTry', tried = 0, canStore = true;
   try { tried = Number(sessionStorage.getItem(KEY)) || 0; } catch (e) { canStore = false; }

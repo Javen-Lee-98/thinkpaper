@@ -72,7 +72,7 @@ T.ok('每本（连推送本子、2026-11-18 起连草稿本）都有「⋯」', 
 // 推送本子不能复制（2026-11-18）：它的「⋯」里没有「复制这本…」，别的照旧
 await T.tap(`#nbList .nb-item[data-nb=${JSON.stringify(NBP)}] .nb-more`, 400);
 const pushMenu = await js(`[...document.querySelectorAll('#nbMenu button')].map((b) => b.dataset.act)`);
-T.ok('推送本子的「⋯」里没有「复制这本…」', JSON.stringify(pushMenu) === '["folder","up","down","rename","delete"]', pushMenu);
+T.ok('推送本子的「⋯」里没有「复制这本…」', JSON.stringify(pushMenu) === '["folder","up","down","rename","pad","delete"]', pushMenu);
 await T.tap(`#nbList .nb-item[data-nb=${JSON.stringify(NBP)}] .nb-more`, 300);
 await drawer(false);
 

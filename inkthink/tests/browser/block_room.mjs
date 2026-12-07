@@ -49,7 +49,7 @@ const A = s1.meta && s1.meta.groups[0].bbox;
 T.ok('（前提）交上去了：一句红笔问题', Boolean(A), s1.meta && s1.meta.groups);
 await T.post('/bridge/reply', { sid: 'S1', submission: s1.sub.id, items: [{ type: 'formula', anchor: 'g1', tex: TEX }, { type: 'figure', anchor: 'g1', path: PNG, text: '一周的步数' }] });
 T.ok('（前提）两样都落下、画完了', await landed(2));
-await T.waitFor(`document.querySelector('#aiRoot image.fig') && document.querySelector('#aiRoot image.fig').getBBox().width > 0`, 5000);
+await T.waitFor(`document.querySelector('#aiUnderRoot image.fig') && document.querySelector('#aiUnderRoot image.fig').getBBox().width > 0`, 5000);
 let I = await items(), SB = await strokeBoxes(), P = await paper();
 const fm = I.formula, fg = I.figure;
 T.ok('公式落在那句的右边（和它在同一高度上）', Boolean(fm) && fm.hit[0] > A[2] && fm.hit[0] < A[2] + 60 && fm.hit[1] < A[3] && fm.hit[3] > A[1], [fm && fm.hit, A]);
@@ -62,7 +62,7 @@ await T.pen(line(fg.fig.x + 20, fg.fig.y + fg.fig.h / 2, fg.fig.w - 40));
 await T.pen([[fg.fig.x + 60, fg.fig.y + 30], [fg.fig.x + 120, fg.fig.y + 90], [fg.fig.x + 60, fg.fig.y + 150], [fg.fig.x + 20, fg.fig.y + 90], [fg.fig.x + 60, fg.fig.y + 30]]);
 I = await items();
 T.ok('在图上写画：图不收起（没有变成小蓝点，照旧画着、位置不变），两笔都留在纸上', Boolean(I.figure) && !I.figure.dot && !I.figure.dot && I.figure.drawn && JSON.stringify(I.figure.fig) === JSON.stringify(fg.fig)
-  && (await strokeBoxes()).length === 3 && (await T.count('#aiRoot image.fig')) === 1, [I.figure && I.figure.fig, fg.fig]);
+  && (await strokeBoxes()).length === 3 && (await T.count('#aiUnderRoot image.fig')) === 1, [I.figure && I.figure.fig, fg.fig]);
 T.ok('公式也照旧', Boolean(I.formula) && I.formula.drawn && !I.formula.dot && (await T.count('#tex .tx')) === 1);
 await T.tap('#toolsUndo');
 await T.tap('#toolsUndo'); // 撤掉这两笔：下面翻到第 2 页交的时候只交那一页
@@ -93,7 +93,7 @@ const s4 = await send();
 const A4 = s4.meta && s4.meta.groups[0].bbox;
 await T.post('/bridge/reply', { sid: 'S1', submission: s4.sub.id, items: [{ type: 'figure', anchor: 'g1', path: PNG, text: '一周的步数' }] });
 T.ok('（前提）落下了', await landed(1));
-await T.waitFor(`document.querySelector('#aiRoot image.fig') && document.querySelector('#aiRoot image.fig').getBBox().width > 0`, 5000);
+await T.waitFor(`document.querySelector('#aiUnderRoot image.fig') && document.querySelector('#aiUnderRoot image.fig').getBBox().width > 0`, 5000);
 I = await items();
 SB = await strokeBoxes();
 P = await paper();

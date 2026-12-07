@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -24,9 +25,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # 单独跑这个文件时也找得到 test_prompt_rules
 
 import pymupdf as fitz  # noqa: E402
+from PIL import Image, ImageChops
 
 import folders  # noqa: E402
 import keep  # noqa: E402
+import launch  # noqa: E402
 import ocr  # noqa: E402
 import pages  # noqa: E402
 import pdfsave  # noqa: E402
@@ -34,9 +37,6 @@ import prompt  # noqa: E402
 import server  # noqa: E402
 import zotero  # noqa: E402
 from test_prompt_rules import tool_desc  # noqa: E402  插件里某个工具的说明（2026-11-16 规则瘦身后不少说法只在那里）
-
-# 本机 PP-OCR（可选安装）在测试里不跑：慢，结果也随模型变；OcrTest 里换成假的识别器
-ocr.AVAILABLE = False
 
 TINY_JPEG =base64.b64encode(fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 4, 4), 0).tobytes("jpg")).decode()
 
@@ -71,6 +71,14 @@ def send_payload(target="", nb="scratch", page=0, level="ask"):
 def stroke(sid, t0, x, y, red=False, n=8):
     """一笔横线：n 个点、每点 30 毫秒。"""
     s = {"id": sid, "t0": t0, "w": 2.1, "pts": [[x + 8 * k, y + (k % 2), 0.5, 30 * k] for k in range(n)]}
+    if red:
+        s["c"] = "r"
+    return s
+
+
+def glyph(sid, t0, x, y, red=True):
+    """一笔「之」字形：在 x 和 x+30 之间来回、每个点往下 10，宽高 30。像一个字，不是一道线、一个勾（test_red_runs 用）。"""
+    s = {"id": sid, "t0": t0, "w": 2.1, "pts": [[x + (30 if k % 2 else 0), y + 10 * k, 0.5, 60 * k] for k in range(4)]}
     if red:
         s["c"] = "r"
     return s
@@ -439,6 +447,23 @@ class FigureTest(unittest.TestCase):
             self.assertEqual(res["marks"], 1)
             self.assertEqual([(t, c) for _, t, _, c in own_annots(src)], [("Stamp", "图（Claude 生成）：曲线")])
 
+    def test_handwriting_over_figure_in_render_and_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = make_app(tmp)
+            png, _ = self.figure_files(tmp)
+            img = app.store_figure(str(png))["img"]
+            page = {"ai": [{"type": "figure", "img": img, "fig": {"x": 100, "y": 100, "w": 200, "h": 100}}],
+                    "strokes": [{"id": "s1", "w": 5, "pts": [[80, 150, 0.5, 0], [320, 150, 0.5, 100]]}]}
+            rendered, pdf = Path(tmp) / "page.png", Path(tmp) / "page.pdf"
+            pages.render_page(page, str(rendered), 400, scale=1)
+            pages.export_pdf([(page, 400, None)], pdf)
+            with fitz.open(pdf) as doc:
+                for source, pm in [("render_page", fitz.Pixmap(str(rendered))), ("export_pdf", doc[0].get_pixmap())]:
+                    with self.subTest(source=source):
+                        # 两点都在图的红色半边，只有横线上那一点应当被黑笔盖住。
+                        self.assertEqual(pm.pixel(150, 130), (220, 30, 30))
+                        self.assertLess(max(pm.pixel(150, 150)), 90)
+
     def test_reply_with_figure_and_serve(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = make_app(tmp)
@@ -510,29 +535,115 @@ class PageRevTest(unittest.TestCase):
             self.assertEqual(app.save_page("scratch", 0, json.dumps({"v": 1, "strokes": [], "ai": []}), client="old"), 4)  # 旧版页面不带 rev：照旧存
 
 
-class LaunchTest(unittest.TestCase):
-    def test_auto_restart_respects_user_stop(self):
-        import launch
+    def test_same_content_again_from_another_page_is_not_a_conflict(self):
+        """页面离开时发出的存盘到了电脑，页面没等到回话；重开后（算另一个页面）拿着旧版本号补存同一份内容。"""
         with tempfile.TemporaryDirectory() as tmp:
-            old_root, old_argv, old_alive = launch.ROOT, sys.argv, launch.alive
-            launch.ROOT = Path(tmp)
-            launch.alive = lambda p: False
-            started = []
-            old_wmi, old_det = launch.start_via_wmi, launch.start_detached
-            launch.start_via_wmi = lambda extra, log: started.append(extra) or False
-            launch.start_detached = lambda extra, log: started.append(extra)
-            try:
-                (Path(tmp) / "data").mkdir()
-                (Path(tmp) / "data" / "stopped.flag").write_text("x", "utf-8")
-                sys.argv = ["launch.py", "--auto"]
-                self.assertEqual(launch.main(), 0)
-                self.assertEqual(started, [])                                    # 用户自己停的：自动重启不启动
-                sys.argv = ["launch.py", "--port", "1"]
-                launch.main()
-                self.assertEqual(started[0], ["--port", "1"])                     # /ink 明确要启动：照常启动
-            finally:
-                launch.ROOT, sys.argv, launch.alive = old_root, old_argv, old_alive
-                launch.start_via_wmi, launch.start_detached = old_wmi, old_det
+            app = make_app(tmp)
+            body = lambda rev, n: json.dumps({"v": 1, "strokes": [stroke(f"s{k}", 1, 10 * k, 10) for k in range(n)], "ai": [], "rev": rev})  # noqa: E731
+            self.assertEqual(app.save_page("scratch", 0, body(0, 1), client="page-a"), 1)
+            self.assertEqual(app.save_page("scratch", 0, body(1, 2), client="page-a"), 2)   # 离开时发出的那一次：到了
+            again = app.put_page("scratch", 0, body(1, 2), client="page-b")                 # 重开后补存同一份
+            self.assertEqual((again["rev"], again.get("unchanged")), (2, True))
+            saved = json.loads(app.load_page("scratch", 0))
+            self.assertEqual((len(saved["strokes"]), saved["rev"], saved["by"]), (2, 2, "page-a"))  # 没有再写一遍
+            self.assertFalse((Path(tmp) / "data" / "conflicts").exists() and list((Path(tmp) / "data" / "conflicts").iterdir()))
+            with self.assertRaises(server.Conflict):                                          # 内容不一样的，照旧算冲突
+                app.put_page("scratch", 0, body(1, 3), client="page-b")
+            self.assertNotIn("unchanged", app.put_page("scratch", 0, body(2, 3), client="page-b"))  # 正常存的回话里没有这一项
+
+
+class LaunchTest(unittest.TestCase):
+    def setUp(self):
+        # 临时目录可能是 Windows 的 8.3 短文件名；launch.py 把 --data 展开成完整写法，这里先展开再比
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(mock.patch.object(launch, "ROOT", self.root))
+        self.alive = self.enterContext(mock.patch.object(launch, "alive"))
+        self.wmi = self.enterContext(mock.patch.object(launch, "start_via_wmi", return_value=False))
+        self.detached = self.enterContext(mock.patch.object(launch, "start_detached"))
+        self.enterContext(mock.patch.object(launch.time, "sleep"))
+
+    def run_launch(self, *args):
+        self.alive.side_effect = [False, True]
+        self.wmi.reset_mock()
+        self.detached.reset_mock()
+        with mock.patch.object(sys, "argv", ["launch.py", *args]):
+            self.assertEqual(launch.main(), 0)
+        if self.wmi.called:
+            self.assertEqual(self.wmi.call_args, self.detached.call_args)
+        return self.detached.call_args
+
+    def test_auto_restart_respects_user_stop(self):
+        data = self.root / "data"
+        data.mkdir()
+        (data / "stopped.flag").touch()
+        self.assertIsNone(self.run_launch("--auto"))
+        self.assertEqual(self.run_launch("--port", "1").args[0], ["--port", "1"])
+
+    def test_custom_data_log(self):
+        data = self.root / "trial" / "my data"
+        extra = ["--port", "8791", "--data", str(data), "--books", "my books"]
+        self.assertEqual(self.run_launch("--auto", *extra), mock.call(extra, data / "server.log"))
+        self.assertTrue(data.is_dir())
+        self.assertFalse((self.root / "data").exists())
+
+    def test_custom_data_stop_flag(self):
+        data = self.root / "trial"
+        data.mkdir()
+        flag = data / "stopped.flag"
+        flag.touch()
+        extra = ["--data", str(data)]
+        self.assertIsNone(self.run_launch("--auto", *extra))
+        self.assertFalse((self.root / "data").exists())
+        flag.unlink()
+        (self.root / "data").mkdir()
+        (self.root / "data" / "stopped.flag").touch()
+        self.assertEqual(self.run_launch("--auto", *extra), mock.call(extra, data / "server.log"))
+
+    def test_data_equals(self):
+        data = self.root / "trial"
+        extra = [f"--data={data}"]
+        self.assertEqual(self.run_launch(*extra), mock.call(extra, data / "server.log"))
+
+    def test_relative_data(self):
+        extra = ["--data", "trial data"]
+        self.assertEqual(self.run_launch(*extra), mock.call(extra, self.root / "trial data" / "server.log"))
+
+    def test_abbreviated_data_like_server(self):
+        # server.py 的 argparse 认 --d、--da=…，重复给时后一个算；launch.py 要和它认成同一个目录
+        trial = self.root / "trial"
+        for extra in (["--d", "trial"], ["--da=trial"], ["--data=a", "--dat=trial"]):
+            with self.subTest(extra=extra):
+                self.assertEqual(self.run_launch(*extra), mock.call(extra, trial / "server.log"))
+        (trial / "stopped.flag").touch()
+        self.assertIsNone(self.run_launch("--auto", "--d=trial"))
+
+    def test_default_log_and_restart_recognition(self):
+        from tools import restart
+        formal = self.run_launch()
+        self.assertEqual(formal, mock.call([], self.root / "data" / "server.log"))
+        trial = self.run_launch("--data", str(self.root / "trial data"))
+        for call, expected in ((formal, True), (trial, False)):
+            extra, log = call.args
+            line = subprocess.list2cmdline([sys.executable, str(self.root / "server.py"), "--log", str(log), *extra])
+            self.assertEqual(restart.is_ours(line, self.root), expected)
+
+
+class LaunchStartTest(unittest.TestCase):
+    """两种起服务的办法都把 launch.py 选好的日志交给 server.py（--log），工作目录是 inkthink。"""
+
+    def test_log_reaches_server(self):
+        log = Path("X:/trial/server.log")
+        extra = ["--port", "8791", "--data", "X:/trial"]
+        expected = [sys.executable, str(launch.ROOT / "server.py"), "--log", str(log), *extra]
+        with mock.patch.object(launch.subprocess, "Popen") as popen:
+            launch.start_detached(extra, log)
+        self.assertEqual(popen.call_args.args[0], expected)
+        self.assertEqual(popen.call_args.kwargs["cwd"], launch.ROOT)
+        with mock.patch.object(launch.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+            self.assertTrue(launch.start_via_wmi(extra, log))
+        env = run.call_args.kwargs["env"]
+        self.assertEqual(env["INK_CMD"], subprocess.list2cmdline(expected))
+        self.assertEqual(env["INK_CWD"], str(launch.ROOT))
 
 
 class BackupTest(unittest.TestCase):
@@ -703,7 +814,8 @@ class PromptTest(unittest.TestCase):
         self.assertIn("\n   g1｜00:00 开始", scan)
         self.assertIn("已经全部擦掉的（★ g3，共 3 笔）不逐条列出", scan)
         kept = [dict(g, erased=0, erasedAt=None) if g["id"] == "g3" else g for g in groups_fixture()]
-        self.assertIn("回头补写", prompt.build_timeline(kept, now, True))
+        # 旧投递只有 revisit，没有能核对的对象；重发不能据此猜补在谁旁边。
+        self.assertNotIn("回头补写", prompt.build_timeline(kept, now, True))
         self.assertIn("最近一笔在 30 秒前", tl)
         red = [dict(g, red=(g["id"] == "g2")) for g in groups_fixture()]
         self.assertIn("2 笔已擦掉（01:30 擦）｜红笔（问题）", prompt.build_timeline(red, now, True))
@@ -774,19 +886,56 @@ class PromptTest(unittest.TestCase):
             self.assertNotIn(gone, msg)
         both = prompt.build_message(send_payload(), dict(paths, sheet="E:\\d\\sheet.png"), "x", "", "S1")
         self.assertIn("先用 Read 看这两张图：", both)
-        self.assertIn("\n- 字帖：E:\\d\\sheet.png（每组笔迹裁出来、统一字高，左边是编号；认字时看这张）", both)
+        self.assertIn("\n- 字帖：E:\\d\\sheet.png（每行笔迹裁出来、统一字高，左边是编号；认字时看这张）", both)
         # 快照：平板按笔迹的外框截图，页面上有笔迹时不是整页，照实说；没有笔迹时截的是整页
         snap = prompt.build_message(send_payload(), paths, "x", "", "S2", snapshot=True)
         self.assertIn("- 这一页有笔迹的那一块：E:\\d\\crop.jpg（快照只截到笔迹的外框，框外的内容不在图里；", snap)
         empty = prompt.build_message(dict(send_payload(), groups=[]), paths, "x", "", "S2", snapshot=True)
         self.assertIn("- 这一页：E:\\d\\crop.jpg（", empty)
 
-    def test_reco_from_two_recognizers(self):
+    def test_reco_ignores_legacy_ocr(self):
         self.assertEqual(prompt.fmt_reco({"reco": ["给出", "绘出"]}), "｜电脑识别：「给出」（或：绘出）")
-        self.assertEqual(prompt.fmt_reco({"reco": ["给出"], "ocr": "给出来"}), "｜电脑识别：Windows「给出」；PP-OCR「给出来」")
-        self.assertEqual(prompt.fmt_reco({"ocr": "ρ"}), "｜电脑识别：PP-OCR「ρ」")
+        self.assertEqual(prompt.fmt_reco({"reco": ["给出"], "ocr": "给出来"}), "｜电脑识别：「给出」")
+        self.assertEqual(prompt.fmt_reco({"ocr": "ρ"}), "")
         self.assertEqual(prompt.fmt_reco({}), "")
-        self.assertIn("不必因电脑识别拆错或形近字误识而犹豫", prompt.protocol())
+        self.assertIn("图里清晰可辨时直接以图为准", prompt.protocol())
+
+    def test_garbled_reading(self):
+        group = {"n": 16, "bbox": [0, 0, 100, 28]}
+        for word in ("彘十1e)t:", "彘", "趄谮", "蠡楙"):
+            with self.subTest(word=word):
+                self.assertTrue(prompt.looks_garbled(group, word))
+        for word in ("存在直线吗", "彘骨", "直", "coffee", "2000", "3.5 mm", "e", "=", "μ", "温度3.5°C", "邝的读数3.5°C（实测）"):
+            with self.subTest(word=word):
+                self.assertFalse(prompt.looks_garbled(group, word))
+        self.assertFalse(prompt.looks_garbled(dict(group, erased=12), "彘"))
+
+    def test_timeline_filtered_readings(self):
+        junk = "彘十1e)t:"
+        cases = [
+            (["给 出！", "另一解"], "给出", "｜电脑识别：「给 出！」（或：另一解）"),
+            (["coffee!"], "coffee", "｜电脑识别：「coffee!」"),
+            (["5!"], "5", "｜电脑识别：「5!」"),
+            (["3.5 mm"], "35 mm", "｜电脑识别：「3.5 mm」"),
+            (["="], "≠", "｜电脑识别：「=」"),
+            ([junk, "给出"], "给出", ""),
+            (["给出", junk], junk, "｜电脑识别：「给出」"),
+            ([junk], junk, ""),
+            ([], "给出", ""),
+        ]
+        for process in (False, True):
+            for win, ocr_text, expected in cases:
+                with self.subTest(process=process, win=win, ocr=ocr_text):
+                    g = dict(groups_fixture()[0], reco=win, ocr=ocr_text)
+                    line = prompt.build_timeline([g], 0, process).splitlines()[1]
+                    self.assertEqual(line[line.find("｜电脑识别"):] if "｜电脑识别" in line else "", expected)
+            groups = groups_fixture()[:2]
+            groups[0].update(n=8)
+            groups[1].update(n=8, erased=0, reco=[junk], reco_lang="zh-only",
+                             reco_join={"with": ["g1"], "text": ["彘"]})
+            text = prompt.build_timeline(groups, 0, process)
+            for hidden in ("连起来认", "电脑识别", "只按中文认", "彘"):
+                self.assertNotIn(hidden, text)
 
     def test_timeline_without_process_has_no_times(self):
         tl = prompt.build_timeline(groups_fixture(), 0, False)
@@ -862,6 +1011,29 @@ def make_app(tmp):
     args = SimpleNamespace(host="127.0.0.1", port=0, config=str(Path(tmp) / "none.json"),
                            data=str(Path(tmp) / "data"), books=str(Path(tmp) / "books"), open=False)
     return server.App(args)
+
+
+class DataIdTest(unittest.TestCase):
+    def test_same_directory_keeps_id_after_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = make_app(tmp)
+            self.assertRegex(app.data_id, r"^[0-9a-f]{16}$")
+            self.assertEqual((app.data / "data_id.txt").read_text("utf-8"), app.data_id)
+            self.assertEqual(make_app(tmp).data_id, app.data_id)
+
+    def test_different_directories_have_different_ids(self):
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            self.assertNotEqual(make_app(a).data_id, make_app(b).data_id)
+
+    def test_invalid_id_is_replaced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = make_app(tmp).data / "data_id.txt"
+            for bad in (b"", b"abcd", b"x" * 16, b"\xff"):
+                with self.subTest(bad=bad):
+                    path.write_bytes(bad)
+                    value = make_app(tmp).data_id
+                    self.assertRegex(value, r"^[0-9a-f]{16}$")
+                    self.assertEqual(path.read_text("utf-8"), value)
 
 
 class PdfAndBoardTest(unittest.TestCase):
@@ -1110,10 +1282,13 @@ class UpdateDocumentTest(unittest.TestCase):
             app = make_app(tmp)
             app.bridge.enqueue("S", "sub-1")
             app.bridge.confirms["c1"] = {"id": "c1", "sid": "S", "answers": None, "done": threading.Event(), "late": False,
-                                         "questions": [], "nb": "scratch", "page": 0}
+                                         "questions": [{"ocr": "旧读法", "options": ["旧读法"]}],
+                                         "where": "草稿本", "label": "S", "nb": "scratch", "page": 0}
             app.bridge.persist()
             again = make_app(tmp)
             self.assertEqual(again.bridge.queues, {"S": ["sub-1"]})
+            card = server.confirm_public(again.bridge.confirms["c1"], again)
+            self.assertEqual(card["questions"][0]["options"], ["旧读法"])
             self.assertTrue(again.bridge.confirms["c1"]["late"])  # 原来等着的那次调用已断：之后的回答作为新消息送达
             self.assertEqual(again.bridge.pop("S"), "sub-1")
             self.assertEqual(make_app(tmp).bridge.queues, {})
@@ -2045,6 +2220,7 @@ class HttpTest(unittest.TestCase):
         st, cfg = self.j("GET", "/api/config")
         self.assertEqual(st, 200)
         self.assertTrue(cfg["pdf"])
+        self.assertEqual(cfg["dataId"], self.app.data_id)
         st, _, body = self.call("GET", "/")
         self.assertIn(b"app.js", body)
         self.assertEqual(self.call("GET", "/static/fonts/xiaolai-gb2312.woff2")[:2], (200, "font/woff2"))
@@ -2510,30 +2686,92 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(st, 200)
         return sent["id"], self.j("GET", f"/bridge/poll?sid={target}")[1]["submission"]["text"]
 
-    def test_sheet_and_ocr_go_with_the_message(self):
-        """第 3 阶段：字帖（每组统一字高）代替「只有笔迹」的图；PP-OCR 的读法和 Windows 的并列当旁证。"""
+    def test_sheet_goes_with_message_without_ocr(self):
         self.j("POST", "/bridge/hello", {"sid": "A", "label": "MY_PAPER", "cwd": "E:\\a"})
         t = 1_700_000_000_000
-        seen = []
-
-        def fake(cells, budget_s=0):
-            seen.extend(gid for gid, _ in cells)
-            return {"g1": "给出"}
-        old = (ocr.AVAILABLE, ocr.recognize)
-        ocr.AVAILABLE, ocr.recognize = True, fake
-        try:
+        with mock.patch.object(ocr, "recognize", side_effect=AssertionError("交稿调用了 PP-OCR")) as read:
             sub, text = self.send_strokes([stroke("a", t, 100, 100), stroke("b", t + 300, 170, 100),
                                            stroke("c", t + 90000, 100, 300, red=True)])
-        finally:
-            ocr.AVAILABLE, ocr.recognize = old
+        read.assert_not_called()
         sheet = self.app.data / "submissions" / sub / "sheet.png"
         self.assertTrue(sheet.exists())
         self.assertIn(f"字帖：{sheet}", text)
         self.assertNotIn("只有笔迹", text)
-        self.assertEqual(seen, ["g1", "g2"])
-        self.assertIn("PP-OCR「给出」", text)
+        self.assertNotIn("PP-OCR", text)
+        self.assertNotIn("两路", text)
         meta = json.loads((self.app.data / "submissions" / sub / "meta.json").read_text("utf-8"))
-        self.assertEqual([g.get("ocr") for g in meta["groups"]], ["给出", None])
+        self.assertTrue(all("ocr" not in g for g in meta["groups"]))
+
+    def test_sheet_files_and_groups_on_single_and_multi_page_send(self):
+        self.j("POST", "/bridge/hello", {"sid": "A", "label": "笔记"})
+        self.j("POST", "/bridge/hello", {"sid": "B", "label": "另一个对话"})
+        strokes = [stroke(f"s{i}", i * 60000, 30, 100 + i * 80, red=True) for i in range(1, 81)]
+        with mock.patch.object(server.recognize, "AVAILABLE", False), mock.patch.object(ocr, "recognize", return_value={}) as read:
+            sid, _ = self.send_strokes(strokes)
+            st, scan = self.j("POST", "/api/send-all", {"nb": "scratch", "target": "B", "only_new": False})
+            self.assertEqual(st, 200)
+            read.assert_not_called()
+            for sub, prefix in [(sid, ""), (scan["id"], "p001-")]:
+                folder = self.app.data / "submissions" / sub
+                meta = json.loads((folder / "meta.json").read_text("utf-8"))
+                manifest = meta["sheets"]
+                names = [prefix + "sheet.png", prefix + "sheet-2.png"]
+                self.assertEqual([s["file"] for s in manifest], names)
+                self.assertEqual(sorted(p.name for p in folder.glob("*sheet*.png")), sorted(names))
+                self.assertIn("g80", manifest[0]["groups"])
+                shown = set()
+                for s in manifest:
+                    ids = s["groups"]
+                    self.assertEqual(ids, sorted(set(ids), key=lambda gid: int(gid[1:])))
+                    cells = [(gid, server.inksheet.cell([strokes[int(gid[1:]) - 1]])) for gid in ids]
+                    expected = server.inksheet.sheet(cells)
+                    with Image.open(folder / s["file"]) as im:
+                        self.assertLessEqual(im.height, 1500)
+                        self.assertEqual(im.size, expected.size)
+                        self.assertIsNone(ImageChops.difference(im, expected).getbbox())
+                    self.assertIn(str(folder / s["file"]), (folder / "message.txt").read_text("utf-8"))
+                    shown.update(ids)
+                self.assertLess(len(shown), len(strokes))
+
+    def test_confirm_prefills_submission_readings(self):
+        for sid in ("A", "B"):
+            self.j("POST", "/bridge/hello", {"sid": sid, "label": sid})
+        junk = "彘十1e)t:"
+        raw = {"g1": {"text": ["直线", "直钱"], "lang": "zh"}, "g2": {"text": [junk], "lang": "zh"}}
+        with mock.patch.object(server.recognize, "AVAILABLE", True), mock.patch.object(
+                server.recognize, "recognize_lang", return_value=raw):
+            sub, msg = self.send_strokes([stroke("a", 1000, 80, 80, red=True), stroke("b", 90000, 80, 180, red=True)])
+            status, scan = self.j("POST", "/api/send-all", {"nb": "scratch", "target": "B", "only_new": False})
+            self.assertEqual(status, 200)
+        saved = self.app.load_submission(scan["id"])["pages"]["1"]["recognition"]
+        self.assertEqual(saved["g1"]["reco"], ["直线", "直钱"])
+        self.assertTrue(all("ocr" not in g for g in saved.values()))
+        self.assertNotIn(junk, msg)
+        self.assertEqual(self.app.load_submission(sub)["groups"][1]["reco"], [junk])
+        for submission in (sub, scan["id"]):
+            with self.subTest(submission=submission):
+                req = {"sid": "A", "submission": submission, "page": 1, "questions": [
+                    {"anchor": "g1", "guess": "重叠"}, {"anchor": "g1", "guess": "直线", "options": ["直线？", "直线", "重叠", "相交", "第四项"]},
+                    {"anchor": "g2", "guess": "给", "options": ["给"]}]}
+                status, card = self.j("POST", "/bridge/confirm", req)
+                self.assertEqual(status, 200)
+                shown = next(c for c in self.j("GET", "/api/confirms")[1] if c["id"] == card["id"])
+                self.assertEqual([q["options"] for q in shown["questions"]],
+                                 [["重叠", "直线"], ["直线", "重叠", "相交"], ["给"]])
+
+    def test_fraction_keeps_raw_readings_but_hides_them(self):
+        from test_inksheet import glyph, pen
+        strokes = glyph("n", 100, 55, 0, 20) + [pen((40, 28), (75, 28), sid="bar", t=300)] + glyph("d", 400, 57, 36, 20)
+        self.j("POST", "/bridge/hello", {"sid": "A", "label": "A"})
+        with mock.patch.object(server.recognize, "AVAILABLE", True), mock.patch.object(
+                server.recognize, "recognize_lang", return_value={"g1": {"text": ["2000"], "lang": "en"}}):
+            sub, text = self.send_strokes(strokes)
+        group, = self.app.load_submission(sub)["groups"]
+        self.assertEqual(group["reco"], ["2000"])
+        self.assertNotIn("ocr", group)
+        self.assertTrue(group["reco_fraction"])
+        self.assertNotIn("｜电脑识别", text)
+        self.assertEqual(server.confirm_options("e", [], group), ["e"])
 
     def test_corrections_are_remembered(self):
         """记住你的字：确认卡片上更正了 Claude 的读法，存进更正表；之后的发送附上相关的几条。"""
@@ -2550,6 +2788,81 @@ class HttpTest(unittest.TestCase):
         self.assertIn("你以前读错过的（我在确认卡片上更正的）：「绘出」→「给出」。", text)
         self.assertEqual(self.app.corrections_for([{"reco": ["给出来"]}], n=1, least=0), [{"guess": "绘出", "text": "给出"}])
         self.assertEqual(self.app.corrections_for([{"reco": ["无关"]}], least=0), [])
+
+    def test_read_fix_memory_matches_recognition_and_prefers_this_book(self):
+        def add(nb, guess, text, readings):
+            self.app.add_corrections({"nb": nb, "questions": [{"guess": guess, "recognition": readings}]}, [{"text": text}])
+        add("scratch", "马", "直线", ["XYZ"])
+        other = self.app.new_pad("其他")
+        add(other, "树", "树枝", ["XYZ"])
+        add(other, "马", "直线", ["ABC"])
+        rows = self.app.correction_rows()
+        self.assertEqual(len(rows), 3)
+        self.assertEqual((rows[0]["guess"], rows[0]["text"], rows[0]["recognition"], rows[0]["nb"]),
+                         ("马", "直线", ["XYZ"], "scratch"))
+        self.assertGreater(rows[0]["t"], 0)
+        self.assertEqual(self.app.corrections_for([{"reco": ["XYZ"]}], n=1, nb="scratch"), [{"guess": "马", "text": "直线"}])
+        self.assertEqual(self.app.corrections_for([{"reco": ["XYZ"]}], n=1, nb=other), [{"guess": "树", "text": "树枝"}])
+        self.assertEqual(len(self.app.corrections_for([], n=1, least=3)), 1)
+        self.assertEqual(self.app.corrections_for([{"ocr": "XYZ"}], least=0), [])
+        self.assertIn("直线", self.app.vocab_for("scratch", ""))
+        self.assertNotIn("树枝", self.app.vocab_for("scratch", ""))
+        self.app.set_setting(other, "local", True)
+        self.assertEqual(self.app.corrections_for([{"reco": ["XYZ"]}], nb="scratch"), [{"guess": "马", "text": "直线"}])
+
+    def test_read_fix_options_use_original_readings(self):
+        self.j("POST", "/bridge/hello", {"sid": "A", "label": "A"})
+        sub, _ = self.send_strokes([stroke("a", 1000, 80, 80)])
+        meta = self.app.load_submission(sub)
+        meta["groups"][0].update(reco=["直线", "曲线", "趄谮", "双曲线", "第四个"], ocr="旧候选")
+        (self.app.data / "submissions" / sub / "meta.json").write_text(json.dumps(meta), "utf-8")
+        args = dict(req=sub, key=meta["page_key"], anchor="g1", nb="scratch", text="曲线")
+        status, result = self.j("POST", "/api/read-options", args)
+        self.assertEqual(status, 200)
+        self.assertEqual(result["options"], ["直线", "双曲线", "第四个"])
+        self.assertEqual(result["recognition"], meta["groups"][0]["reco"])
+        self.assertEqual(server.confirm_options("模型", [], meta["groups"][0]), ["模型", "直线"])
+
+    def test_page_fix_message_once_for_single_and_multi_page_send(self):
+        self.j("POST", "/bridge/hello", {"sid": "A", "label": "A"})
+        strokes = [stroke("a", 1000, 80, 80)]
+        groups = [dict(g, inSel=True, ids=["a"]) for g in pages.compute_groups(strokes)]
+        body = dict(send_payload(target="A"), groups=groups)
+        notice = "这一页我更正了读法，请按更正后的理解：g1「曲线」→「直线」。"
+        for kind in ("send-all", "send"):
+            fix = {"id": kind, "at": 1234, "guess": "曲线", "recognition": ["机器结果"], "live": ["a"]}
+            page = {"strokes": strokes, "reads": [{"ids": ["a"], "anchor": "旧组号", "text": "直线", "fix": fix}]}
+            self.app.save_page("scratch", 0, json.dumps(page))
+            self.assertIn("直线", self.app.vocab_for("scratch", ""))
+            self.assertEqual(self.app.new_pages("scratch", "A"), [0])
+            self.assertNotIn(notice, self.app.save_submission(body, snapshot=True)[1])
+            for path, expected in [(kind, 1), ("send", 0)]:
+                status, reply = self.j("POST", "/api/" + path, dict(body, only_new=True))
+                self.assertEqual(status, 200, reply)
+                msg = self.j("GET", "/bridge/poll?sid=A")[1]["submission"]["text"]
+                self.assertEqual(msg.count(notice), expected, msg)
+            self.assertEqual(self.app.new_pages("scratch", "A"), [])
+
+    def test_failed_correction_write_restores_page_for_retry(self):
+        self.put_page(0, [stroke("a", 1000, 80, 80)])
+        before = self.app.load_page("scratch", 0)
+        page = json.loads(before)
+        page["reads"] = [{"ids": ["a"], "text": "直线", "fix": {"id": "f1", "guess": "曲线", "at": 2000}}]
+        with mock.patch.object(self.app, "add_corrections", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            self.app.save_page("scratch", 0, json.dumps(page))
+        self.assertEqual(self.app.load_page("scratch", 0), before)
+        self.app.save_page("scratch", 0, json.dumps(page))
+        row, = self.app.correction_rows()
+        self.assertEqual((row["guess"], row["text"], row["t"]), ("曲线", "直线", 2))
+
+    def test_confirmed_words_without_a_correction(self):
+        self.j("POST", "/bridge/hello", {"sid": "A", "label": "A"})
+        sub, _ = self.send_strokes([stroke("a", 1000, 80, 80)])
+        value = "直线 tangent CPU AB x"
+        card = self.j("POST", "/bridge/confirm", {"sid": "A", "submission": sub, "questions": [{"anchor": "g1", "guess": value}]})[1]
+        self.assertEqual(self.j("POST", "/api/confirm-answer", {"id": card["id"], "answers": [{"text": value}]})[0], 200)
+        self.assertEqual(self.app.correction_rows(), [])
+        self.assertCountEqual(self.app.vocab_for("scratch", ""), ["直线", "tangent", "CPU"])
 
     def test_vocab_from_the_project(self):
         """领域词表：对话所在项目的说明文件里的术语（出现两次以上的）。"""
@@ -2904,7 +3217,7 @@ class HttpTest(unittest.TestCase):
             strokes = [stroke("a", t, 100, 100, red=i != 1), stroke("b", t + 300, 100, 135, red=i != 1)]
             ai = [{"id": "note1", "type": "note", "text": "答过了", "on": ["a", "b"]}] if i == 2 else []
             self.put_page(i, strokes, ai=ai)
-        with mock.patch.object(ocr, "recognize", return_value={"g1": "给出"}) as read:
+        with mock.patch.object(ocr, "recognize", side_effect=AssertionError("整本交稿调用了 PP-OCR")) as read:
             st, sent = self.j("POST", "/api/send-all", {"nb": "scratch", "target": "B", "only_new": True})
             self.assertEqual((st, sent["pages"]), (200, 4))
             tablet = self.j("GET", "/bridge/poll?sid=B")[1]["submission"]
@@ -2915,16 +3228,16 @@ class HttpTest(unittest.TestCase):
                 if i in (1, 4):
                     self.assertTrue(sheet.is_file())
                     self.assertIn(f"字帖：{sheet}", section)
-                    self.assertIn("PP-OCR「给出」", section)
+                    self.assertNotIn("PP-OCR", section)
                 else:
                     self.assertFalse(sheet.exists())
                     self.assertNotIn("字帖：", section)
-            self.assertEqual(read.call_count, 2)
+            read.assert_not_called()
             st, scan = self.j("POST", "/bridge/scan", {"sid": "B", "nb": "scratch"})
             self.assertEqual((st, scan["pages"]), (200, 4))
             self.assertNotIn("字帖：", scan["text"])
             self.assertFalse(list((folder.parent / scan["id"]).glob("*sheet.png")))
-            self.assertEqual(read.call_count, 2)
+            read.assert_not_called()
         for msg in (tablet["text"], scan["text"]):
             self.assertEqual(msg.count("｜分 2 行（g1:1、g1:2）"), 4)
             self.assertEqual(msg.count("你以前读错过的（我在确认卡片上更正的）：「绘出」→「给出」。"), 1)
@@ -2956,7 +3269,8 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(st, 200)
         pend = self.j("GET", "/api/pending?nb=scratch&i=2")[1]
         self.assertIn("g1", pend[0]["groups"])
-        self.assertEqual(pend[0]["gx"]["g1"], {"ids": ["c"], "red": True, "sel": True})  # 平板据此记住批注指着哪几笔
+        self.assertEqual(pend[0]["gx"]["g1"], {"ids": ["c"], "red": True, "sel": True,
+                                               "version": [["c", "r", 2.1, 8, 2428020773]]})
         self.assertEqual(self.j("POST", "/bridge/reply", {"sid": "B", "submission": scan["id"],
                                                           "items": [{"type": "circle", "anchor": "g1"}]})[0], 400)
         # 看过之后：只要新笔迹 → 没有；第 1 页再写一组 → 只交第 1 页，只有新的那组标 ★
@@ -4430,7 +4744,7 @@ class StaticScriptTest(unittest.TestCase):
         """页面脚本里同一层不能有两个同名函数：后一个会悄悄盖掉前一个。
         2026-11-08 给橡皮加的 boxDist（点到盒子）盖掉了分组用的 boxDist（盒子到盒子），之后每一笔都自成一组，11-10 真机上才发现。"""
         static = Path(__file__).resolve().parent.parent / "static"
-        for name in ("app.js", "gesture.js", "turn.js", "lasso.js"):
+        for name in ("app.js", "gesture.js", "turn.js", "lasso.js", "label_room.js", "paragraphs.js"):
             seen = {}
             for no, line in enumerate((static / name).read_text("utf-8").splitlines(), 1):
                 m = re.match(r"^( *)(?:async )?function (\w+)\(", line)

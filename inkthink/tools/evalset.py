@@ -1,4 +1,5 @@
 """手写评测集（路线图阶段 0）：从真实笔迹里挑约 50 组，裁成图、预填已有读法，网页上逐条核对标准答案，再算识别的字错误率。
+2026-11-26 起 PP-OCR 仅用于评测，交稿服务不再使用。
 
     .venv\\Scripts\\python.exe tools\\evalset.py build  [--n 50]      生成候选（不覆盖已核对的答案）
     .venv\\Scripts\\python.exe tools\\evalset.py serve  [--port 8790] 本机网页 http://127.0.0.1:8790/ ，核对后存 labels.json
@@ -306,7 +307,6 @@ def render(ss, out, char_h=60):
 
 def build(data, projects, n=50, reco=None):
     """生成 data/evalset/items.json 和 img/*.png。已有的 labels.json 不动（按 key 对回去）。返回各来源的条数。"""
-    reco = reco or recognize.recognize
     files = page_files(data)
     strokes = Strokes(files)
     cands = gather(data, projects, strokes)
@@ -322,7 +322,8 @@ def build(data, projects, n=50, reco=None):
     chosen = pick(cands, fill, n)
     out = data / "evalset"
     (out / "img").mkdir(parents=True, exist_ok=True)
-    got = reco([(f"e{i + 1:02d}", c["strokes"]) for i, c in enumerate(chosen)]) or {}
+    groups = [(f"e{i + 1:02d}", c["strokes"]) for i, c in enumerate(chosen)]
+    got = (reco(groups) if reco else recognize.recognize(groups, inksheet.reading_lines)) or {}
     items = []
     for i, c in enumerate(chosen):
         iid = f"e{i + 1:02d}"
@@ -565,8 +566,8 @@ def lang_of(text):
 def run_reco(data, out, reco=None):
     """用现在的 Windows 识别（先判断中文还是英文，recognize.recognize_lang）重新认评测集的每组。
     返回 ({编号: 最可能的读法}, {编号: 判出的语种})；笔迹找不到全的组（页删了）不在里面。"""
-    reco = reco or recognize.recognize_lang
-    got = reco(list(item_strokes(data, out).items()))
+    groups = list(item_strokes(data, out).items())
+    got = reco(groups) if reco else recognize.recognize_lang(groups, inksheet.reading_lines)
     return {k: v["text"][0] for k, v in got.items()}, {k: v["lang"] for k, v in got.items()}
 
 
@@ -588,7 +589,8 @@ def cells(data, out):
     n = 0
     for it in load_items(out):
         ss = strokes.get(it["id"])
-        im = inksheet.cell(ss) if ss else None
+        rows = list(inksheet.row_cells(it["id"], ss or []))
+        im = rows[0][1] if len(rows) == 1 else inksheet.sheet(rows)
         dst = out / "cells" / f"{it['id']}.png"
         if im is None:
             from PIL import Image
@@ -600,7 +602,7 @@ def cells(data, out):
 
 
 def run_ocr(data, out, variants):
-    """PP-OCR 各版本、各档识别每组（和发送时一样：按笔画分行、每行只用识别模型）：存 ocr-版本-档.json，
+    """PP-OCR 各版本、各档识别每组（按笔画分行、每行只用识别模型）：存 ocr-版本-档.json，
     返回 {变体: (结果, 每组平均用时秒)}。"""
     import time
     import ocr

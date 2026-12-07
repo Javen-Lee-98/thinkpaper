@@ -340,8 +340,8 @@ await T.shot('lasso-moved.png');
 // 存到电脑上：普通的笔迹，点就是挪过的
 T.ok('（前提）存上了', await T.saved());
 const disk = T.pageFile('scratch', 0);
-T.ok('页面文件里：挪过的笔还是 id、t0、w、pts（红笔多一个 c），点和页面上的一样', [ids.A, ids.B, ids.C].every((id) => { const d = byId(disk.strokes, id), s = byId(ST1, id);
-  return d && same(Object.keys(d).sort(), id === ids.B ? ['c', 'id', 'pts', 't0', 'w'] : ['id', 'pts', 't0', 'w']) && same(d.pts, s.pts) && d.t0 === s.t0; }));
+T.ok('挪过的笔存下点和书写窗口，红笔还带颜色', [ids.A, ids.B, ids.C].every((id) => { const d = byId(disk.strokes, id), s = byId(ST1, id);
+  return d && same(Object.keys(d).sort(), id === ids.B ? ['c', 'id', 'pts', 't0', 'vw', 'w'] : ['id', 'pts', 't0', 'vw', 'w']) && same(d.vw, s.vw) && same(d.pts, s.pts) && d.t0 === s.t0; }));
 
 // ================= 5. 接着再拖；挪得太少算没挪；撤销、重做
 await drag([250 + dx1, 330 + dy1], -60, -30);

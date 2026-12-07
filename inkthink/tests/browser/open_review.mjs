@@ -28,16 +28,16 @@ const watchToasts = () => js(`(() => { window.__toasts = []; new MutationObserve
   .observe(document.querySelector('#toast'), { childList: true, characterData: true, subtree: true, attributes: true }); return 1; })()`);
 // 屏幕上的一点用笔点一下（一小笔：页面坐标）
 const penDot = (x, y) => T.pen([[x, y], [x + 2, y + 1], [x + 3, y + 1]]);
-// 「再短点」的那一次投递直接经 /api/redo 起（点钮的那条路在 answer_redo.mjs 里查），AI 回一条重写
+// 「简短」的那一次投递直接经 /api/redo 起（点钮的那条路在 answer_redo.mjs 里查），AI 回一条重写
 async function redo(id, text, extra = {}) {
   await T.saved();
   const r = await T.apiJson('/api/redo', { method: 'POST', body: JSON.stringify({ nb: 'scratch', page: await S('S.idx'), id, want: 'brief' }) });
   const sub = await T.waitSub('S1', 40);
-  const a = (await item(id)) || {}, k = (a.more || []).length;
+  const a = await item(id);
   const rep = await T.post('/bridge/reply', { sid: 'S1', submission: sub.id, items: [Object.assign({ type: 'write', card: a.n, text }, extra)] });
-  const ok = await T.waitFor(`(window.__ink.S.page.ai.find((o) => o.id === ${JSON.stringify(id)}).more || []).length > ${k}`, 10000);
+  const ok = await T.waitFor(`(window.__ink.S.page.ai.find((o) => o.id === ${JSON.stringify(id)}).tiers || {}).brief === ${JSON.stringify(text)}`, 10000);
   await js(`(() => { window.__written = false; window.__ink.S.aiQueue.then(() => { window.__written = true; }); })()`);
-  T.ok(`（前提）重写「${text.slice(0, 8)}」接到卡片下面了`, Boolean(r && r.id) && rep.ok === true && ok && (await T.waitFor('window.__written', 20000)), [r, rep]);
+  T.ok(`（前提）重写「${text.slice(0, 8)}」存进简短档了`, Boolean(r && r.id) && rep.ok === true && ok && (await T.waitFor('window.__written', 20000)), [r, rep]);
   return { r, sub, rep };
 }
 
@@ -110,12 +110,14 @@ T.ok('（前提）黑笔压上去：圈号 1 收起', !(await item(w1.id)).sprea
 const LONGR = Array.from({ length: 14 }, (_, k) => `重写的第 ${k + 1} 行。`).join('\n');
 await redo(w1.id, LONGR);
 let a1 = await item(w1.id);
-T.ok('（前提）较长的重写到了，接在卡片下面，收着', (a1.more || []).some((m) => m.text === LONGR) && !a1.spread, a1.spread);
+T.ok('（前提）较长的重写到了，接在卡片下面，收着', a1.tiers.brief === LONGR && !a1.spread, a1.spread);
+await T.tap('#toolsUndo'); // 先撤销切档，再撤销压字的笔
+T.ok('回到讲清楚，仍收着', (await item(w1.id)).tier === 'clear' && !(await item(w1.id)).spread);
 await T.tap('#toolsUndo');
 a1 = await item(w1.id);
-T.ok('E①. 撤销压字的那一笔：不把旧的那几行摊回去（纸上要么收着，要么是最新的那一段）', !a1.spread || rowsText(a1) === LONGR.split('\n').join('|'), [rowsText(a1)]);
+T.ok('E①. 撤销压字的那一笔：恢复当时那一档的排版', rowsText(a1) === W1, [rowsText(a1)]);
 const drawn1 = await js(`[...document.querySelectorAll('#aiRoot g.ai-open[data-id="${w1.id}"] > text')].map((t) => t.textContent).join('|')`);
-T.ok('E①. 纸上画的也不是旧的那一行', !drawn1.includes(W1), drawn1);
+T.ok('E①. 纸上画回最初那一行', drawn1 === W1, drawn1);
 
 // ================= E②. 用户点「收起」过的：较短的重写到了也不自动摊开；AI 带 fold: true 的也不摊开
 const w2 = await byText(W2);
@@ -130,7 +132,7 @@ T.ok('E②. 用户收起过的：较短的重写到了，照旧收着', !(await 
 const w3b = await item(w3.id);
 T.ok('（前提）圈号 3 还摊着', Boolean(w3b.spread));
 await redo(w3.id, '带伞。', { fold: true });
-T.ok('E②. AI 回重写时带 fold: true：收着，不摊开', !(await item(w3.id)).spread, (await item(w3.id)).spread);
+T.ok('E②. 红笔批过的原文保持摊开', rowsText(await item(w3.id)) === W3, (await item(w3.id)).spread);
 
 // ================= E③. 套索挪所答的笔迹，摊开的那一段跟着落到没选中的字上：收成圈号；撤销摊回原处，恢复又收起
 await T.openPage(1);

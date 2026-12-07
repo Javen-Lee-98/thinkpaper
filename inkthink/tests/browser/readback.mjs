@@ -3,7 +3,7 @@
 // 默认不显示；在「⋯」菜单（全屏时在抽屉最下面）打开后，每组的读法用小号灰色印刷体写在那几笔正下方，不压字；
 // 读法跟着那几笔走（接着在旁边写的字不算进去）；那几笔擦掉了就不写，撤销回来又写；同一组后来又交了读法只写新的；
 // 没带 anchor 的存着、不显示；开关记在这台设备上（刷新后还开着）；连续阅读时相邻页上的也写；书页上也写；关掉就没了；
-// 小灰字点不着：照常写字、照常点圈号打开长回答。截图存在 <临时目录>/readback/out/ 下。
+// 灰字不挡落笔，圈号优先打开长回答；手指点灰字更正的流程见 read_fix.mjs。截图存在 <临时目录>/readback/out/ 下。
 // 跑法：node tests/browser/readback.mjs [临时目录]；有一项不对退出码 1。
 import { execFileSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
@@ -19,7 +19,10 @@ const scribble = (x, y, w, n = 24) => Array.from({ length: n }, (_, i) => [x + (
 // 画在纸上的小灰字：每条的 data-k、字、页面坐标的框；在第几层（当前页 / 相邻页）
 const drawn = () => js(`[...document.querySelectorAll('#aiRoot > g.reads > g.read')].map((g) => { const b = g.getBBox();
   return { k: Number(g.dataset.k), text: [...g.querySelectorAll('text')].map((t) => t.textContent).join(''), b: [b.x, b.y, b.x + b.width, b.y + b.height] }; })`);
-const reads = () => js(`(window.__ink.S.page.reads || []).map((r) => ({ text: r.text, anchor: r.anchor || null, ids: r.ids || null }))`);
+const reads = () => js(`(window.__ink.S.page.reads || []).map((r) => ({
+  text: r.text, anchor: r.anchor || null, ids: r.ids || null, version: r.version, pid: r.pid,
+  fix: r.fix, reviewOnly: r.reviewOnly, cardId: r.cardId
+}))`);
 const liveBoxes = () => js(`window.__ink.S.page.strokes.filter((s) => !s.erasedAt).map((s) => { let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
   for (const p of s.pts) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); } return [x0, y0, x1, y1]; })`);
 const meet = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
@@ -57,7 +60,8 @@ T.ok('服务收下了 6 条', rep.ok === true && rep.count === 6, rep);
 T.ok('都落到这一页了', await landed(6), await reads());
 const R0 = await reads();
 T.ok('四条读法都存着：三条带组号和那几笔，没带组号的那条也存着（没有笔迹）', R0.length === 4 && R0.slice(0, 3).every((r, i) => r.anchor === `g${i + 1}` && r.ids && r.ids.length)
-  && R0[3].anchor === null && R0[3].ids === null, R0);
+  && R0.slice(0, 3).every(r => r.version?.length === r.ids.length && !r.pid && !r.fix && !r.reviewOnly && !r.cardId)
+  && R0[3].anchor === null && R0[3].ids === null && !R0[3].version, R0);
 T.ok('关着时纸上没有小灰字', (await drawn()).length === 0, await drawn());
 await T.saved();
 
@@ -87,7 +91,7 @@ await T.pen(scribble(520, 200, 160));
 const D2 = await drawn(), after = byText(D2, '周六去买菜');
 T.ok('在第一行右边接着写：读法还是那一句、位置没变', Boolean(after) && after.b.every((v, i) => Math.abs(v - before.b[i]) < 0.5) && D2.length === 3, { before, after, D2 });
 const n0 = await T.strokes();
-// 在小灰字上面写一笔：照常写上（小灰字点不着、不挡笔）
+// 在小灰字上面落笔仍是写字，只有手指轻点才更正。
 await T.pen([[before.b[0] + 4, before.b[1] + 4], [before.b[2] - 4, before.b[3] - 4]]);
 T.ok('在小灰字上落笔：照常写上', (await T.strokes()) === n0 + 1, [n0, await T.strokes()]);
 await T.tap('#toolsUndo');
@@ -126,7 +130,7 @@ await T.tap('#toolsUndo');
 T.ok('撤销擦除：写出来的是新的那句', await T.waitFor(`[...document.querySelectorAll('#aiRoot > g.reads text')].some((t) => t.textContent === '周六去超市买菜')`, 3000)
   && !byText(await drawn(), '周六去买菜') && (await drawn()).length === 3, await drawn());
 
-// 6. 圈号照常能点开（小灰字在批注层上、点不着）
+// 6. 圈号照常能点开，它比灰字优先。
 await waitPen();
 const badge = await js(`(() => { const c = document.querySelector('#aiRoot > .badge circle'); if (!c) return null; const r = c.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
 if (badge) await T.fingerTapAt(badge[0], badge[1], 700);

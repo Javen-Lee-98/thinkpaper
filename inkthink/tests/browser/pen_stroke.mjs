@@ -97,8 +97,8 @@ const disk = T.pageFile('scratch', 0), mine = await S('JSON.parse(JSON.stringify
 T.ok('已有的五笔存回去逐字段相同（画法改了，数据一点没动）', FIX.every((f) => { const d = disk.strokes.find((s) => s.id === f.id); return d && canon(d) === canon(f) && JSON.stringify(d.pts) === JSON.stringify(f.pts); }),
   disk.strokes.filter((s) => s.id.startsWith('fx')));
 const nd = disk.strokes.find((s) => s.id === mine.id);
-T.ok('新写的一笔：存下的和页面上的一样，字段还是 id、t0、w、pts，w 是 2.1', Boolean(nd) && canon(nd) === canon(mine) && JSON.stringify(nd.pts) === JSON.stringify(mine.pts)
-  && JSON.stringify(Object.keys(nd).sort()) === JSON.stringify(['id', 'pts', 't0', 'w']) && nd.w === 2.1, nd && Object.keys(nd));
+T.ok('新写的一笔存下窗口，点和页面上的一样，w 是 2.1', Boolean(nd) && canon(nd) === canon(mine) && JSON.stringify(nd.pts) === JSON.stringify(mine.pts)
+  && JSON.stringify(nd.vw) === JSON.stringify(mine.vw) && JSON.stringify(Object.keys(nd).sort()) === JSON.stringify(['id', 'pts', 't0', 'vw', 'w']) && nd.w === 2.1, nd && Object.keys(nd));
 T.ok('新写的一笔：每个点还是 [x, y, 轻重, 毫秒]，坐标一位小数，时刻不倒退', nd.pts.length >= 30 && nd.pts.every((p, i) => p.length === 4 && p.every(Number.isFinite)
   && Math.abs(p[0] * 10 - Math.round(p[0] * 10)) < 1e-6 && Math.abs(p[1] * 10 - Math.round(p[1] * 10)) < 1e-6 && p[2] > 0 && p[2] <= 1 && (i === 0 || p[3] >= nd.pts[i - 1][3])), nd.pts.slice(0, 3));
 

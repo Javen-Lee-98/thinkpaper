@@ -41,8 +41,28 @@ test('框和路径的换算', () => {
 const wrap = (t) => [t];
 const page = (extra) => Object.assign({ strokes: [], ai: [], reads: [], h: 0, xw: 0, ox: 0, oy: 0, rot: 0 }, extra);
 
+test('转页后简短档仍能回到新位置，隐藏时不撑大纸面', () => {
+  const src = { type: 'question', box: [120, 1800, 160, 1820], hit: [180, 1800, 280, 1840],
+    lay: { x: 180, y: 1800, w: 100, h: 40, fs: 21, lh: 28, lines: ['为什么'] } };
+  const opts = { h0: 1414, mainW: 1000 };
+  const visible = page({ ai: [structuredClone(src)] });
+  T.turnPage(visible, 1, opts);
+  assert.ok(visible.ox > 0);
+  for (const keepNote of [true, false]) {
+    const card = { type: 'write', initialTier: 'brief', at: [400, 200], keepNote,
+      from: structuredClone(src), fromMap: { x0: 174, y0: 1794, w: 112, h: 90, u: 1 } };
+    const p = page({ ai: [card] });
+    T.turnPage(p, 1, opts);
+    assert.deepEqual(card.from, visible.ai[0]);
+    assert.deepEqual(card.box, visible.ai[0].box);
+    nearPt([card.fromMap.x0, card.fromMap.y0], [card.from.lay.x - 6, card.from.lay.y - 6]);
+    assert.equal(p.ox, keepNote ? visible.ox : 0);
+  }
+});
+
 test('整页右转再左转：笔迹回到原处，笔宽、转角复原', () => {
   const p = page({ strokes: [{ id: 's', t0: 1, w: 2.1, pts: [[100, 100, 0.5, 0], [140, 110, 0.5, 30]], _box: [1, 2, 3, 4] }] });
+  p.strokes[0].vw = { clip: [10, 20, 300, 500], s: 2 };
   const r = T.turnPage(p, 1, { h0: 562.5, mainW: 1000, wrap });
   assert.equal(r.rot, 90); near(r.baseH, 1777.8);
   assert.equal(p.rot, 90);
@@ -50,11 +70,14 @@ test('整页右转再左转：笔迹回到原处，笔宽、转角复原', () =>
   assert.equal(p.strokes[0].pts[0][2], 0.5); // 压力、时间原样
   assert.equal(p.strokes[0]._box, undefined); // 缓存的外框作废
   near(p.strokes[0].w, 3.73, 0.01);
+  nearPt(p.strokes[0].vw.clip, [1000 - 500 * 1000 / 562.5, 10 * 1000 / 562.5]);
+  near(p.strokes[0].vw.s, 1.125, 1e-9);
   T.turnPage(p, -1, { h0: 562.5, mainW: 1000, wrap });
   assert.equal(p.rot, 0);
   nearPt(p.strokes[0].pts[0], [100, 100]);
   nearPt(p.strokes[0].pts[1], [140, 110]);
   near(p.strokes[0].w, 2.1, 0.01);
+  assert.deepEqual(p.strokes[0].vw, { clip: [10, 20, 300, 500], s: 2 });
 });
 
 test('转到纸外的内容：纸往那边扩（ox/oy/xw/h 按内容重新算）', () => {

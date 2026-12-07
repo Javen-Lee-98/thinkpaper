@@ -155,7 +155,7 @@ body.collapsed #drawer { top: 0; padding-top: calc(env(safe-area-inset-top) + 58
   touch-action: none;
 }
 #stage canvas, #stage svg { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
-#ai { pointer-events: none; overflow: visible; }
+#aiUnder, #ai { pointer-events: none; overflow: visible; }
 #tex { position: absolute; left: 0; top: 0; transform-origin: 0 0; pointer-events: none; }
 #tex .tx { position: absolute; display: flex; align-items: center; color: var(--ai); white-space: nowrap; }
 #tex .tx.faded { opacity: .35; }
@@ -324,10 +324,10 @@ body.collapsed #targetPick { top: calc(env(safe-area-inset-top) + 58px); left: c
   font: var(--fs-body)/1.2 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
 #acNav button { height: 30px; min-width: 0; padding: 0 12px; border-radius: var(--r-pill); font-size: var(--fs-body); white-space: nowrap; }
 /* 卡片底下一排（2026-11-17，暂定）：「摊在纸上」/「收起」靠左，「再短点」「展开讲」靠右；贴在卡片底下（内容滑动时不动），界面的字体。
-   按钮看上去高 32，点得到的范围往上下伸到这一排的上下沿（44），左右只伸进按钮之间的空里；交了还没回的那个写「已发送」（浅蓝底），两个都不能点 */
+   按钮看上去高 32，点得到的范围往上下伸到这一排的上下沿（44）。 */
 #acActs { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 0 8px; background: #fff;
   border-top: 1px solid rgba(47, 95, 174, .18); font: var(--fs-body)/1.2 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
-#acActs:has(#acFull:not([hidden])) { flex-wrap: wrap; gap: 0 4px; }
+#acActs { flex-wrap: wrap; gap: 0 4px; }
 #acActs:has(#acFull:not([hidden])) button { min-width: 44px; padding: 0 10px; }
 #bar #barBackFull, #chipRow > button.full-back#chipBackFull { height: 44px; min-width: 44px; max-width: 31vw; padding: 0 10px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ai); font-size: var(--fs-body); }
@@ -344,6 +344,18 @@ body.collapsed #targetPick { top: calc(env(safe-area-inset-top) + 58px); left: c
   box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--r-pill); background: #fff; }
 #acActs button.sent:disabled { color: #1f3d7a; opacity: 1; }
 #acActs button.sent::before { background: #dce6f5; border-color: var(--ai); }
+/* 三档一起换行，边框连在一起，手指仍可点满每格的 44 像素。 */
+#acTiers { display: inline-flex; margin-left: auto; flex: none; }
+#acTiers[hidden] { display: none; }
+#acActs #acTiers button { min-width: 44px; margin: 0; padding: 0 6px; color: #222; }
+#acActs #acTiers button::before { inset: 6px 0; border-radius: 0; }
+#acActs #acTiers button:first-child::before { border-radius: 8px 0 0 8px; }
+#acActs #acTiers button:last-child::before { border-radius: 0 8px 8px 0; }
+#acActs #acTiers [data-available="false"] { color: var(--muted); }
+#acActs #acTiers [aria-pressed="true"]::before { border: 2px solid currentColor; background: #fff; }
+#acActs #acTiers .sent::before { background: #fff; border-color: var(--line); }
+#acTiers .marked::after { content: ''; position: absolute; right: 2px; top: 5px; width: 7px; height: 7px;
+  border-radius: 50%; background: #d23c2e; border: 1px solid #fff; }
 #acSizer { position: relative; overflow: hidden; }
 #acPage { position: absolute; left: 0; top: 0; width: 440px; box-sizing: border-box; padding: 12px 16px 14px; transform-origin: 0 0; }
 /* 卡片上的红字：叠在内容上，和内容一起缩放、一起滑；不接点按（笔、手指由卡片自己接） */
@@ -502,6 +514,7 @@ body.collapsed #targetPick { top: calc(env(safe-area-inset-top) + 58px); left: c
 .cq .q { margin-bottom: 6px; }
 .cq .opts { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .cq .opts button { height: 38px; font-size: var(--fs-title); font-family: "Xiaolai", KaiTi, serif; }
+#qcard[data-kind="readFix"] button { min-height: 44px; min-width: 44px; }
 .cq .opts button.on { background: #fff; border-color: var(--ai); color: var(--ai); box-shadow: inset 0 0 0 1.5px var(--ai); }
 
 .cq input {
@@ -687,13 +700,20 @@ body:not(.collapsed) #trouble { top: calc(var(--bar) + env(safe-area-inset-top) 
   color: var(--muted);
   font-size: var(--fs-title);
 }
-/* 只在出问题时出现（连不上电脑、有字没存上），好了就消失；不挡笔：点不着 */
+/* 只在出问题时出现（连不上电脑、有字没存上），好了就消失；只有救急按钮接点按，文字不挡笔 */
 #trouble {
   position: fixed;
   left: 50%;
   top: calc(56px + env(safe-area-inset-top)); /* 全屏时在左上角那一排（本子名、翻页、单页 / 连续、加页）下面，不压着它 */
   transform: translateX(-50%);
-  max-width: min(70vw, 520px);
+  width: max-content;
+  max-width: min(calc(100vw - 16px), 520px);
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 10px;
   padding: 8px 16px;
   border: 1px solid var(--state-border);
   border-radius: var(--r-pill);
@@ -704,6 +724,8 @@ body:not(.collapsed) #trouble { top: calc(var(--bar) + env(safe-area-inset-top) 
   pointer-events: none;
   z-index: 26;
 }
+#troublePad { pointer-events: auto; min-height: 36px; max-width: 100%; } /* 和左上角那一排的钮一样高 */
+#trouble.with-pad { border-radius: var(--r-panel); } /* 里面带着救急的钮时是圆角方块：窄窗口下字和钮分两三行，胶囊形会撑成一个大椭圆 */
 #chipName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #chipPage { flex: none; font-variant-numeric: tabular-nums; }
 #chipPage:empty { display: none; }
@@ -812,13 +834,15 @@ body:not(.collapsed) #trouble { top: calc(var(--bar) + env(safe-area-inset-top) 
 #sizePick .sz-row.on::after { content: '✓'; font-size: 15px; flex: none; font-weight: 600; }
 /* 复制这本…、复制这一页…（2026-11-18）：带什么三选一，一行一项（写带什么、下面一句小字说明），每行至少 52 高；
    选中的那一行照选中按钮的样子（白底加粗边框，button.on），右边一个 ✓。没选中的不涂白底，和卡片同底 */
-#copyAsk .cp-opts { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 2px; }
-#copyAsk .cp-opt { position: relative; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px;
+#copyAsk .cp-opts, #padAsk .cp-opts { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 2px; }
+#copyAsk .cp-opt, #padAsk .cp-opt { position: relative; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px;
   width: 100%; height: auto; min-height: 52px; padding: 6px 36px 6px 12px; text-align: left; background: transparent; }
-#copyAsk .cp-opt.on { background: #fff; font-weight: 600; }
-#copyAsk .cp-opt .cp-l2 { color: var(--muted); font-size: var(--fs-small); font-weight: 400; }
-#copyAsk .cp-opt.on::after { content: '✓'; font-size: 15px; position: absolute; right: 12px; top: 50%; transform: translateY(-50%); font-weight: 600; }
-#copyAsk #copyAskWhere { margin: 10px 0 12px; font-size: var(--fs-body); }
+#copyAsk .cp-opt.on, #padAsk .cp-opt.on { background: #fff; font-weight: 600; }
+#copyAsk .cp-opt .cp-l2, #padAsk .cp-opt .cp-l2 { color: var(--muted); font-size: var(--fs-small); font-weight: 400; }
+#copyAsk .cp-opt.on::after, #padAsk .cp-opt.on::after { content: '✓'; font-size: 15px; position: absolute; right: 12px; top: 50%; transform: translateY(-50%); font-weight: 600; }
+#copyAsk #copyAskWhere, #padAsk #padAskHint { margin: 10px 0 12px; font-size: var(--fs-body); }
+#padAsk .card { box-sizing: border-box; width: min(422px, calc(100vw - 16px)); max-height: calc(100% - 16px); overflow: auto; overflow-wrap: anywhere; }
+#padAsk #padScope { margin-bottom: 14px; }
 /* 抽屉里「复制这一页」：书页、推送的页上灰着（还点得到，点了说一句为什么） */
 .dr-acts #actCopyPage.off { color: #c9c3b6; }
 #actTarget { text-align: left; padding: 0 10px; }

@@ -5,6 +5,8 @@
 """
 
 import re
+import unicodedata
+from pathlib import Path
 
 MAX_OTHER_GROUPS = 12  # 整本消息里，一页上不带 ★ 的组最多列出多少（取最近写的）
 
@@ -40,8 +42,9 @@ def fmt_box(b):
 
 
 def asking(g):
-    """还要回答的红笔问题：这一组红笔还没全部回答过。"""
-    return bool(g.get("red")) and not g.get("answered") and not g.get("aside")
+    """还要回答的红笔问题：这一组红笔还没全部回答过。单独的红色记号（lone_mark：一个勾、一短道线，2026-11-27 用户定，
+    见 red_runs.lone_marks）不算问题。"""
+    return bool(g.get("red")) and not g.get("answered") and not g.get("aside") and not g.get("lone_mark")
 
 
 def red_label(g):
@@ -55,28 +58,67 @@ def red_label(g):
     if g.get("aside"):
         return "｜红笔（这次没圈，不用答）"
     on = " ".join(str(g.get("note_on") or "").split())
-    if on:
-        return f"｜红笔（问题，写在蓝字批注「{on[:NOTE_ON_HEAD]}{'…' if len(on) > NOTE_ON_HEAD else ''}」上）"
-    return "｜红笔（问题）"
+    where = f"写在蓝字批注「{on[:NOTE_ON_HEAD]}{'…' if len(on) > NOTE_ON_HEAD else ''}」上" if on else ""
+    if g.get("lone_mark"):  # 单独一个红勾、一短道线（2026-11-27）：写在哪条批注上也说，看得出勾的是哪条
+        return f"｜红笔（记号，{where}，不用答）" if where else "｜红笔（记号，不用答）"
+    return f"｜红笔（问题，{where}）" if where else "｜红笔（问题）"
 
 
 NOTE_ON_HEAD = 16  # 红笔写在哪条批注上：写出那条批注的开头几个字
 
 
-def timeline_hints(listed):
+BARE_MAX = 6  # 「只是红色记号」那一句里最多点名这么多组
+BARE_HINT = ("{g} 只是红色记号、没有字：它指多大范围按内容定（那几个字、那一行，还是连着的一整片），"
+             "回答的头半句说出你取的范围；两种取法答出来差很多、又定不了的，先问我。")
+BARE_SIGNS = "写它位置的地方，「+」连的是纸上同一行里的几块，「/」是换一行。"
+
+
+def timeline_hints(listed, phrases=None):
     """列出来的这几组里真有的情况才带的说明（2026-11-16 规则瘦身 C 组，从固定说明挪到这里）：
-    有分了几行的组，说只指其中一行怎么写；电脑识别标着「只按中文认」「只按英文认」的，说那是什么意思。"""
+    有分了几行的组，说只指其中一行怎么写；电脑识别标着「只按中文认」「只按英文认」的，说那是什么意思；
+    有还要回答、只是记号没有字的红笔（bare，server.mark_bare），说它指多大范围由 AI 按内容定、要说出取的范围
+    （2026-11-29 用户定，见 docs/PRODUCT.md 第 2 节同日那一条）。phrases：这几组的位置关系（{组号: 一句话}）。"""
     out = []
+    bare = [g["id"] for g in listed if asking(g) and g.get("bare") and not g.get("bare_old")]  # 这个对话见过的旧记号不重复点
+    if bare:
+        words = BARE_HINT.format(g="、".join(bare[:BARE_MAX]) + (" 等" if len(bare) > BARE_MAX else ""))
+        if any("+" in (phrases or {}).get(gid, "") or " / " in (phrases or {}).get(gid, "") for gid in bare):
+            words += BARE_SIGNS
+        out.append(words)
     rows = [g for g in listed if (g.get("lines") or 0) >= 2]
     if rows:
         out.append(ROWS_HINT.format(g=rows[0]["id"]))
     for lang in ("zh-only", "en-only"):
-        if any(g.get("reco") and g.get("reco_lang") == lang for g in listed):
+        if any(g.get("reco_lang") == lang and usable_readings(g, g.get("reco")) for g in listed):
             out.append(RECO_ONLY[lang])
     return out
 
 
-def build_timeline(groups, now_ms, include_process, star=None):
+def _shown_ids(groups, star):
+    if not star:
+        return {g["id"] for g in groups}
+    # 整本和套索的旧黑字只列最近几组，省掉的行也不能占空间关系的名额。
+    rest = [g for g in groups if not g.get("inSel") and not asking(g)]
+    return ({g["id"] for g in groups if g.get("inSel") or asking(g)}
+            | {g["id"] for g in rest[-MAX_OTHER_GROUPS:]})
+
+
+def _relation_lines(pages, star):
+    ranked = []
+    for i, (groups, relations) in enumerate(pages):
+        shown = _shown_ids(sorted(groups, key=lambda g: g["t0"]), star)
+        for g in groups:
+            gid = g["id"]
+            if gid in shown and gid in relations and not g.get("note_on") and g.get("n", 0) > g.get("erased", 0):
+                ranked.append((bool(g.get("red")), bool(star and g.get("inSel")), g["t1"], i, gid))
+    # 单页整交时 inSel 是截图范围，按最后落笔时间优先就能保留这次新写的组。
+    chosen = [{} for _ in pages]
+    for _, _, _, i, gid in sorted(ranked, reverse=True)[:60]:
+        chosen[i][gid] = pages[i][1][gid]
+    return chosen
+
+
+def build_timeline(groups, now_ms, include_process, star=None, relations=None):
     """把笔迹分组写成文字。groups: [{id, t0, t1, n, erased, erasedAt, bbox, inSel, revisit}]。
 
     单页投递（不给 star）：整页都交上来了，每组都列，不标 ★。
@@ -86,19 +128,12 @@ def build_timeline(groups, now_ms, include_process, star=None):
     if not groups:
         return "这一页还没有手写笔迹。"
     groups = sorted(groups, key=lambda g: g["t0"])
+    by_id = {g["id"]: g for g in groups}
     page_t0 = groups[0]["t0"]
     wrote = lambda g: g.get("tw") or g["t1"]  # noqa: E731 - 这组写完的时刻（回头补的笔画不算，见 pages.compute_groups）
     prev_t1 = {g["id"]: (wrote(groups[i - 1]) if i else None) for i, g in enumerate(groups)}
-    legend = None
-    if star:
-        shown = [g for g in groups if g.get("inSel")]
-        legend = star if shown else None
-        rest = [g for g in groups if not g.get("inSel")]
-        # 不带 ★ 的：还要回答的红笔问题总要列出来；其余（回答过的红笔也算）只列最近写的几组
-        others = [g for g in rest if asking(g)] + [g for g in rest if not asking(g)][-MAX_OTHER_GROUPS:]
-        shown_ids = {g["id"] for g in shown} | {g["id"] for g in others}
-    else:
-        shown_ids = {g["id"] for g in groups}
+    legend = star if star and any(g.get("inSel") for g in groups) else None
+    shown_ids = _shown_ids(groups, star)
     omitted = len(groups) - len(shown_ids)
 
     def mark(g):  # 每行开头：整本消息里新写的标 ★、别的空着；单页不标
@@ -108,7 +143,7 @@ def build_timeline(groups, now_ms, include_process, star=None):
         lines = ["笔迹分组（这次没有附书写过程，只有位置）："]
         listed = [g for g in groups if g["id"] in shown_ids and g.get("n", 0) > g.get("erased", 0)]
         for g in listed:
-            lines.append(f"{mark(g)}{g['id']}｜{fmt_box(g['bbox'])}{red_label(g)}{fmt_reco(g)}")
+            lines.append(f"{mark(g)}{g['id']}｜{fmt_box(g['bbox'])}{red_label(g)}{fmt_reco(g, by_id)}")
         if legend:
             lines.append(f"★ 表示{legend}。")
         # 这里不写「分 N 行」（fmt_rows 只在书写过程里写），分行那句也就不带
@@ -131,6 +166,7 @@ def build_timeline(groups, now_ms, include_process, star=None):
         lines.append(f"已经全部擦掉的（{'；'.join(bits)}，共 {sum(g['n'] for g in gone)} 笔）不逐条列出。")
         shown_ids -= {g["id"] for g in gone}
     listed = [g for g in groups if g["id"] in shown_ids]
+    phrases = _relation_lines([(listed, relations)], star)[0] if relations else {}
     for g in listed:
         parts = [f"{fmt_clock(g['t0'] - page_t0)} 开始，写了 {fmt_span(wrote(g) - g['t0'])}"]
         if g.get("late") and g.get("lateAt"):
@@ -144,9 +180,14 @@ def build_timeline(groups, now_ms, include_process, star=None):
             desc += "，已全部擦掉" if g["erased"] >= g.get("n", 0) else f"，其中 {g['erased']} 笔已擦掉"
             if g.get("erasedAt"):
                 desc += f"（{fmt_clock(g['erasedAt'] - page_t0)} 擦）"
-        extra = "｜回头补写（写在较早的笔迹旁边）" if g.get("revisit") else ""
-        lines.append(f"{mark(g)}{g['id']}｜{'，'.join(parts)}｜{fmt_box(g['bbox'])}｜{desc}{red_label(g)}{extra}{fmt_rows(g)}{fmt_reco(g)}")
-    return "\n".join(lines + timeline_hints(listed))
+        extra = "｜" + phrases[g["id"]] if g["id"] in phrases else ""
+        lines.append(f"{mark(g)}{g['id']}｜{'，'.join(parts)}｜{fmt_box(g['bbox'])}｜{desc}{red_label(g)}{fmt_rows(g)}{fmt_reco(g, by_id)}{extra}")
+    return "\n".join(lines + timeline_hints(listed, phrases))
+
+
+def read_fix_line(fixes):
+    return "这一页我更正了读法，请按更正后的理解：" + "；".join(
+        f"{f['anchor']}「{f['guess']}」→「{f['text']}」" for f in fixes) + "。"
 
 
 def memory_lines(meta):
@@ -173,24 +214,98 @@ def fmt_rows(g):
 RECO_LANG = {"zh": "按中文认", "en": "按英文认", "zh-only": "只按中文认", "en-only": "只按英文认"}
 
 
-def fmt_reco(g):
-    """电脑识别的旁证：Windows 手写识别（按笔画）和 PP-OCR（看字帖里这一块）；只有 Windows 的时候照旧只写读法。
-    Windows 识别判断过语种的（reco_lang）在后面括号里写明按什么认的。"""
-    r, o = g.get("reco"), g.get("ocr")
-    if not r and not o:
-        return ""
-    lang = RECO_LANG.get(g.get("reco_lang")) if r else None
+def fmt_readings(r):
+    return f"「{r[0]}」" + (f"（或：{' / '.join(r[1:])}）" if len(r) > 1 else "")
+
+
+def rare_han(c):
+    # 用国标一级汉字的范围粗估常用程度；单凭字生僻不能断定认错。
+    if not unicodedata.name(c, "").startswith("CJK UNIFIED IDEOGRAPH"):
+        return False
+    encoded = c.encode("gb2312", errors="ignore")
+    return not encoded or encoded[0] >= 0xd8
+
+
+def looks_garbled(g, text):
+    if g.get("reco_fraction"):
+        return True
+    word = "".join(text.split())
+    if not any(rare_han(c) for c in word):
+        return False
+    if len(word) >= 2 and all(rare_han(c) for c in word):
+        # 整串两个以上全是生僻字、一个常用字都没有（一页真实的纸上连笔的常用词被认成「趄谮」「蠡楙」这样）：当乱码。
+        # 夹着常用字的（人名、术语里带一个生僻字）不算。
+        return True
+    if len(word) == 1:
+        n = (g.get("n") or 0) - (g.get("erased") or 0)
+        box = g.get("bbox")
+        wide = box and box[2] - box[0] >= 3 * max(1, box[3] - box[1])
+        return n >= 12 or bool(n >= 10 and wide)
+    # 人名、术语旁也会写数字和单位；只丢短串里零散的字母、数字和不成对的括号。
+    symbols = {c for c in word if unicodedata.category(c)[0] in "PS"}
+    return (len(word) <= 12 and len(symbols) >= 2 and bool(re.search(r"[A-Za-z]", word))
+            and not re.search(r"[A-Za-z]{2}", word) and any(c.isdigit() for c in word)
+            and any(word.count(right) > word.count(left) for left, right in ("()", "（）", "[]")))
+
+
+def usable_readings(g, readings):
+    # 第一个是识别器选的读法；它已是乱码时，不能擅自把备选提升为第一读法。
+    if not readings or not isinstance(readings[0], str) or not readings[0].strip() or looks_garbled(g, readings[0]):
+        return []
+    alternatives = [s for s in readings[1:] if isinstance(s, str) and s.strip() and not looks_garbled(g, s)]
+    return [readings[0], *alternatives]
+
+
+def reading_key(text):
+    # 忽略行文标点；小数点、比号、负号等会改数值，单独写的符号也要分清。
+    compact = "".join(text.split())
+    prose = re.sub(r'[。？?、；;「」『』“”"‘’]', "", compact)
+    prose = re.sub(r"[.](?![\da-zA-Z])|(?<!\d)[,，:：]|[,，:：](?!\d)", "", prose)
+    # coffee! 是句末感叹，n! 和 5! 则可能是阶乘。
+    prose = re.sub(r"(?<=[a-zA-Z]{2})[!！]|(?<![\w])[!！]|(?<=[\u3400-\u9fff])[!！]", "", prose)
+    return prose or compact
+
+
+def group_readings(g):
+    return usable_readings(g, g.get("reco"))
+
+
+def fmt_joined(g, by_id):
+    parts = []
+    for joined in (g.get("reco_join"), *g.get("reco_join_more", ())):
+        if not joined or not joined.get("with"):
+            continue
+        if "n" in joined:
+            shape = dict(n=joined["n"], bbox=joined.get("bbox"), reco_fraction=joined.get("fraction"))
+        else:
+            gids = [ref.split(":")[0] for ref in joined["with"]]
+            members = [by_id[gid] for gid in gids if gid in by_id] + [g]
+            shape = dict(n=sum((m.get("n") or 0) - (m.get("erased") or 0) for m in members),
+                         reco_fraction=any(m.get("reco_fraction") for m in members))
+            boxes = [m["bbox"] for m in members if m.get("bbox")]
+            if boxes:
+                shape["bbox"] = [min(b[0] for b in boxes), min(b[1] for b in boxes),
+                                 max(b[2] for b in boxes), max(b[3] for b in boxes)]
+        reads = usable_readings(shape, joined.get("text"))
+        if reads:
+            prefix = joined["self"] + " " if joined.get("self") else ""
+            parts.append(f"｜{prefix}和 {'、'.join(joined['with'])} 连起来认：{fmt_readings(reads)}")
+    return "".join(parts)
+
+
+def fmt_reco(g, by_id=None):
+    readings = group_readings(g)
+    extra = fmt_joined(g, by_id or {})
+    if not readings:
+        return extra
+    lang = RECO_LANG.get(g.get("reco_lang"))
     tag = f"（{lang}）" if lang else ""
-    win = f"「{r[0]}」" + (f"（或：{' / '.join(r[1:])}）" if len(r) > 1 else "") if r else ""
-    if not o:
-        return f"｜电脑识别{tag}：{win}"
-    return "｜电脑识别：" + "；".join(([f"Windows{tag}{win}"] if r else []) + [f"PP-OCR「{o}」"])
+    return f"｜电脑识别{tag}：{fmt_readings(readings)}{extra}"
 
 
 RECO_HINT = (
-    "「电脑识别」是本机的手写识别：Windows 按笔画顺序认，PP-OCR 看字帖里那一块；都常把相邻的字拆错、认成形近字，公式基本认不了，"
-    "只当旁证，以图为准，结合上下文判断。括号里写着 Windows 按中文还是英文认的（中英混写的按中文认）。"
-    "「你以前读错过的」是我在确认卡片上更正过的读法，「领域词表」是这本和项目里的常用术语，认字时参考。"
+    "「电脑识别」只当旁证：Windows 按笔画认，可能拆错字或误认形近字。"
+    "括号标明 Windows 按什么语种认，中英混写按中文认。认字时参考以前更正的读法和领域词表。"
 )
 
 # 识别结果标着「只按…认」时才带的一句（2026-11-16 规则瘦身 C 组：从固定说明挪到书写过程后面，见 timeline_hints）
@@ -435,6 +550,23 @@ KIND_ZH = {"note": "短批注", "question": "短批注", "suggest": "修改建�
            "sketch": "示意图", "figure": "图", "formula": "公式"}
 
 
+def _ids(v):
+    """一栏笔号（批注的 on、on2）：和 pages.id_list 一样（不 import pages：Codex、Antigravity 的小程序也读这个文件，
+    多 import 一个模块，改那个模块就得重开对话）。缺了、null 当空；一串的取能当笔号的；整栏是数、字符串、字典当空。
+    坏回应不挡交稿（2026-12-03）。"""
+    v = v or []
+    if not isinstance(v, list):
+        return []
+    out = []
+    for x in v:
+        try:
+            hash(x)
+        except TypeError:
+            continue
+        out.append(x)
+    return out
+
+
 def item_brief(it, sid2g=None):
     """一条蓝字简单说是什么（others_line 里没在列表中的那几条）：「勾（g3）」「短批注「先看边界条件」（g2）」「圈号 2」。
     sid2g：笔迹 id → 组号，指着哪几组写在括号里（最多三组）。"""
@@ -448,7 +580,7 @@ def item_brief(it, sid2g=None):
         if text and t != "formula":
             name += f"「{text[:16]}{'…' if len(text) > 16 else ''}」"
     gs = []
-    for x in list(it.get("on") or []) + list(it.get("on2") or []):
+    for x in _ids(it.get("on")) + _ids(it.get("on2")):
         g = (sid2g or {}).get(x)
         if g and g not in gs:
             gs.append(g)
@@ -524,6 +656,153 @@ def text_block(book_text, src=None):
     return out
 
 
+def sheet_line(paths, omitted):
+    if not paths:
+        return "字帖放不下这次的笔迹，看整页图。" if omitted else ""
+    hint = "每行笔迹裁出来、统一字高，左边是编号"
+    if len(paths) > 1:
+        hint += "；最新写的、还没答的优先放在第一张"
+    else:
+        hint += "；认字时看这张"
+    if omitted:
+        hint += "；没上字帖的较早笔迹或记号，看整页图"
+    return f"字帖：{'、'.join(paths)}（{hint}）"
+
+
+def stitch_groups(ids):
+    if not ids:
+        return "无手写组"
+    runs = []
+    for n in sorted({int(k[1:]) for k in ids}):
+        if runs and n == runs[-1][1] + 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    labels = [f"g{a}" if a == b else f"g{a}–g{b}" for a, b in runs]
+    if len(labels) > 8:
+        return f"{'、'.join(labels[:3])}……{'、'.join(labels[-2:])}（共 {len(ids)} 组）"
+    return "、".join(labels) + (f"（共 {len(ids)} 组）" if len(ids) > 8 else "")
+
+
+def tile_name(tile):
+    return "窗口图" if tile.get("file") == "window.png" else "局部图 " + "、".join(tile["regions"])
+
+
+def window_line(tile, folder):
+    return (f"- 窗口（点「AI」时屏幕上的范围）：{folder / tile['file']}（页面坐标 {fmt_box(tile['clip'])}；"
+            f"比例 {tile['scale']:.3f}）")
+
+
+def missing_labels(ids, name="这张图", tiles=()):
+    if not ids:
+        return []
+    where = ["位置见书写过程"]
+    for tile in tiles:
+        shown = set(ids).intersection(tile["groups"]).difference(tile.get("label_missing", []))
+        if shown:
+            where.append(f"{tile_name(tile)} 里有 {stitch_groups(shown)}")
+    return [f"{name}上没标编号的组：{stitch_groups(ids)}（{'；'.join(where)}）。"]
+
+
+def stitch_lines(plan, crop, notes, paragraphs=False):
+    folder = Path(crop).parent
+    frames = ("R 片的实线框有局部图、虚线框只在总览里；淡灰 P 框对应已读段落表" if paragraphs
+              else "实线框有局部图，虚线框只在总览里")
+    images = [f"- 总览：{folder / 'overview.png'}（{notes}；{frames}；box 的像素坐标按总览图算）"]
+    selected = set()
+    for tile in plan["tiles"]:
+        selected.update(tile["regions"])
+        if tile["file"] == "window.png":
+            images.append(window_line(tile, folder))
+            continue
+        name = "、".join(tile["regions"])
+        if tile.get("written"):
+            name += f"（写 {stitch_groups(tile['written'])} 时的窗口）"
+        images.append(f"- 局部 {name}：{folder / tile['file']}（页面坐标 {fmt_box(tile['clip'])}；"
+                      f"比例 {tile['scale']:.3f}；{stitch_groups(tile['groups'])}）")
+    details = missing_labels(plan.get("label_missing"), "总览图", plan["tiles"])
+    for tile in plan["tiles"]:
+        details += missing_labels(tile.get("label_missing"), tile_name(tile))
+    for link in plan["links"]:
+        a, b = link["regions"]
+        details.append(f"{link['group']} 从 {a} 连到 {b}（只说是同一条线，指向以图为准）。")
+    if plan["overview_only"]:
+        if "overview_marks" in plan:
+            marks = set(plan["overview_marks"])
+            questions = [k for k in plan["overview_only"] if k not in marks]
+            parts = []
+            for label, ids in (("未答红笔问题", questions), ("红笔记号", marks)):
+                if ids:
+                    parts.append(f"{label}只在总览里：{stitch_groups(ids)}")
+            details.append("；".join(parts) + "。")
+        else:
+            # 旧投递没有保存组形状，改发消息时沿用原来的称呼。
+            details.append(f"未答红笔只在总览里：{stitch_groups(plan['overview_only'])}。")
+    for r in plan["regions"]:
+        if r["id"] not in selected:
+            details.append(f"总览虚线框 {r['id']}：{stitch_groups(r['groups'])}。")
+    return images, details
+
+
+def _paragraph_line(line, by):
+    refs = line["refs"]
+    texts, members = [], []
+    for ref, sep in zip(refs, line["seps"]):
+        gid, _, k = ref.partition(":")
+        member = by[gid]
+        members.append(member)
+        text = member["pieces"][int(k) - 1] if k else member["text"]
+        texts.append(sep + text.strip())
+    pid, status = "—", "AI 读·未核"
+    if members[0]["pid"]:
+        pid = "、".join(dict.fromkeys(m["pid"] for m in members))
+        status = "已确认" if all(m["status"] == "已确认" for m in members) else "已更正"
+    return f"{pid} [{'、'.join(refs)}｜{'红' if members[0]['red'] else '黑'}｜{status}] {''.join(texts)}"
+
+
+def paragraph_table(rows):
+    """按组存的读法在这里按版面出表；旧交稿按当时记录的 sentence 和 sep 重放。"""
+    by = {row["group"]: row for row in rows}
+    out, done, layout_done = [], set(), set()
+    for row in rows:
+        if row.get("table_lines"):
+            for line in row["table_lines"]:
+                refs = tuple(line["refs"])
+                if refs not in layout_done:
+                    out.append(_paragraph_line(line, by))
+                    layout_done.add(refs)
+            continue
+        ids = row.get("sentence") or []
+        members = [by.get(g) for g in ids]
+        if len(ids) < 2 or not all(members):
+            out.append(f"{row['pid'] or '—'} [{row['group']}｜{'红' if row['red'] else '黑'}｜{row['status']}] {row['text']}")
+            continue
+        if ids[0] in done:
+            continue
+        done.add(ids[0])
+        if row["pid"]:
+            pid = "、".join(m["pid"] for m in members)
+            status = "已确认" if all(m["status"] == "已确认" for m in members) else "已更正"
+        else:
+            pid, status = "—", row["status"]
+        text = "".join((m.get("sep") or "") + m["text"].strip() for m in members)
+        out.append(f"{pid} [{'、'.join(ids)}｜{'红' if row['red'] else '黑'}｜{status}] {text}")
+    lines = ["已读段落表", "有 P 号的是用户确认或更正过的读法；标「AI 读·未核」的是以前 AI 交的读法，用户没核过，照图重读。图上和表不符时以图为准，并用 ink_confirm 问。"]
+    if layout_done:
+        lines.append("一行里有几个组号的，是纸上同一行（一条读法跨了几行时，连着那几行）的字，读法按位置从左到右、从上到下接起来；g3:1 这样的是那一组的第 1 行。回写、交读法仍按单个组号（按行交的照旧写 g3:1）。")
+    elif done:
+        lines.append("一行里有几个组号的，是同一句话分几组写的，读法按写的先后接起来；回写、交读法仍按单个组号。")
+    return "\n".join(lines + out)
+
+
+def unread_line(ids, more=0):
+    """还没有读法的组（2026-11-27 用户定「黑字也交读法」）：AI 这次一起交这些组的读法。"""
+    if not ids:
+        return f"另有 {more} 组还没有读法，下次再补。" if more else ""
+    line = f"还没有读法的组：{'、'.join(ids)}。这次把它们的读法也各交一条 read（照写的原样转写）。"
+    return line + (f"另有 {more} 组更早写的，下次再补。" if more else "")
+
+
 def build_message(meta, paths, page_label, book_text, sub_id, snapshot=False, src=None):
     """写成投递到对话里的一条消息：只放这一页的内容，固定说明在对话的系统提示里（protocol()）。
 
@@ -547,19 +826,45 @@ def build_message(meta, paths, page_label, book_text, sub_id, snapshot=False, sr
         head.append(facts)
     notes = "笔迹旁的灰色编号 g1、g2…… 是笔迹分组" + ("；浅灰色是我擦掉的笔迹" if include_process else "")
     # 点「AI」交的是整页；快照的图是平板按笔迹的外框截的，页面上有笔迹时不是整页，照实说
-    if snapshot and any(g.get("n", 0) > g.get("erased", 0) for g in groups):
+    details = []
+    plan = meta.get("stitch")
+    if plan:
+        imgs, details = stitch_lines(plan, paths["crop"], notes, any(r["pid"] for r in meta.get("paragraphs", [])))
+    elif snapshot and any(g.get("n", 0) > g.get("erased", 0) for g in groups):
         imgs = [f"- 这一页有笔迹的那一块：{paths['crop']}（快照只截到笔迹的外框，框外的内容不在图里；{notes}）"]
     else:
         imgs = [f"- 这一页：{paths['crop']}（{notes}）"]
-    if paths.get("sheet"):
-        imgs.append(f"- 字帖：{paths['sheet']}（每组笔迹裁出来、统一字高，左边是编号；认字时看这张）")
+    sheets = paths.get("sheets") or ([paths["sheet"]] if paths.get("sheet") else [])
+    hint = sheet_line(sheets, meta.get("sheet_omitted"))
+    if plan and meta.get("sheet_omitted"):
+        hint = (f"字帖：{'、'.join(sheets)}（补看待答笔迹，其余待答组按片号看局部图或总览）"
+                if sheets else "补漏字帖放不下完整的待答组，按片号看局部图或总览。")
+    if not plan:
+        details += missing_labels(meta.get("label_missing"))
+        if meta.get("window"):
+            imgs.append(window_line(meta["window"], Path(paths["crop"]).parent))
+            details += missing_labels(meta["window"].get("label_missing"), "窗口图")
+    for z in meta.get("zooms") or []:
+        details += missing_labels(z.get("label_missing"), z["file"])
+    if hint:
+        imgs.append(f"- {hint}")
+    zooms = paths.get("zooms") or []
+    for path in zooms:
+        imgs.append(f"- 放大：{path}（这次新写的和还没答的那一块放大了看；只用来看清，box 坐标仍按「这一页」那张图）")
     cards = [c for c in meta.get("cards") or [] if isinstance(c, dict) and c.get("img")]
     for c in cards:  # 长回答卡片上（或纸上的短批注上）我写了红字：每张卡片一张图
         imgs.append(card_image_line(c))
-    lines = head + [f"先用 Read 看这{count_zh(len(imgs))}张图：\n" + "\n".join(imgs)]
+    count = 1 + len(sheets) + len(zooms) + len(cards) + (len(plan["tiles"]) if plan else int(bool(meta.get("window"))))
+    lines = head + [f"先用 Read 看这{count_zh(count)}张图：\n" + "\n".join(imgs + details)]
     lines.append(f"页面：{page_label}。")
     lines += text_block(book_text, src)
-    lines.append(build_timeline(groups, meta.get("now") or 0, include_process, star=star))
+    lines.append(build_timeline(groups, meta.get("now") or 0, include_process, star=star, relations=meta.get("relations")))
+    if meta.get("paragraphs"):
+        lines.append(paragraph_table(meta["paragraphs"]))
+    if not snapshot and meta.get("unread"):
+        lines.append(unread_line(meta["unread"], meta.get("unread_more") or 0))
+    if not snapshot and meta.get("read_fixes"):
+        lines.append(read_fix_line(meta["read_fixes"]))
     lines += memory_lines(meta)
     if isinstance(meta.get("others"), dict) and meta["others"].get("n"):  # 这一页上有别的对话写的蓝字（2026-11-17）
         lines.append(others_line(meta["others"]))
@@ -603,7 +908,7 @@ WRITE_HINT = (
     "长的用 write，anchor 填所答的那条红字（或它讲的那处笔迹），q 填问题原文：旁边有空又不太长，草稿纸把它摊在纸上；"
     "否则标一个圈号，我点开才看到全文，不占纸面（想放哪、要收着，用 ink_reply 的 place、fold）。"
     "红笔是指令（标出、圈出、排序、整理……）时，可以只用标记回应，再用 tick 标在那条红笔上（anchor 填它的编号），表示处理过了。"
-    "每次回都给红笔那几组和回应到的那几组各交一条 read（照写的原样转写）。"
+    "每次回都给红笔那几组、回应到的那几组和消息里列出的「还没有读法的组」各交一条 read（照写的原样转写）。"
     "标记用来代替大段的话，不是越多越好，只标要紧的：对我写的东西（或文档页上的字）直接标在上面，各种批改符号怎么用见 ink_reply 的说明。"
     "只有非得用话说的才写成短批注或 write。"
     "对话里只用半句话说写了什么；代码、文件改动这类纸上放不下的照常在对话里做。"
@@ -667,7 +972,7 @@ REPLY_END_ANCHOR = ("第 {k} 条 write 的 anchor 写了 end，当成没指明�
 REPLY_NUMBER_DROPPED = "第 {k} 条 number 没画：它和长回答指着同一处，圈号是草稿纸自己标的，不用另画编号去配。"
 REPLY_REJECTED = "第 {k} 条{type}没写上：{why}。"  # 同一次的别的照写：工具结果开头那句「已写到草稿纸……共 N 条」说了
 REPLY_BAD_RESULT = "第 {k} 条 result 的 anchor「{s}」不是那次消息「修改建议的决定」里的 s 编号，没记上。"
-REPLY_MISSING_READS = ("还缺 {ids} 的读法（红笔那几组和这次回应到的组都要交）：各补一条 read（anchor 填组号，text 照写的原样转写，"
+REPLY_MISSING_READS = ("还缺 {ids} 的读法（红笔那几组、这次回应到的组和消息里列出的还没有读法的组都要交）：各补一条 read（anchor 填组号，text 照写的原样转写，"
                        "不翻译、不解释）。")
 # 一条批注为什么没写上（server.item_problem）：批改符号里 ✗、存疑、删除线必须带一句理由（2026-11-16 起不带的退回并说明，原来是悄悄不画）
 MISSING_TEXT = {"cross": "缺一句 text（为什么错）", "wavy": "缺一句 text（疑在哪）", "strike": "缺一句 text（改成什么或为什么删）",
@@ -720,31 +1025,33 @@ def build_undo_message(u):
 # 卡片上的「再短点」「展开讲」（2026-11-17 用户定「事后一键」，细节暂定）：用户点了，服务把这一条交给写它的那个对话重写，
 # 回应接在那张卡片下面（write 带 card，和回应卡片上的红字同一条路）。钮上的字、要怎么改
 REDO_WANT = {
-    "brief": ("再短点", "写短一点：只留最要紧的一两句（需要的话一个式子），别的删掉"),
+    "clear": ("讲清楚", "讲清楚：写出必要的几步推导或一段解释"),
+    "brief": ("简短", "写短一点：只留最要紧的一两句（需要的话一个式子），别的删掉"),
     "full": ("展开讲", "展开讲：完整地讲，该推的推一遍、每步写出依据"),
 }
 
 
 def build_redo_message(r, sub_id):
-    """用户在长回答的卡片上点了「再短点」或「展开讲」。r：{n 圈号, want（brief / full）, q, text 原来的回答,
-    more（卡片下面接着回过的各段 [{q, text}]）, label（页面）, by（这条是别的对话写的时怎么称呼它；是收消息的对话写的为空）}。"""
+    """补写指定档时给足原问题、各档正文和追问，让其他对话接手也能写。"""
     name, how = REDO_WANT[r["want"]]
     n = r.get("n") or ""
-    lines = [f"【草稿纸·重写】我在平板上点了圈号 {n} 那张卡片上的「{name}」：请把这条回答{how}。", f"页面：{r.get('label') or ''}。"]
+    card = "短批注的小卡片" if r.get("note") else f"圈号 {n} 那张卡片"
+    lines = [f"【草稿纸·重写】我在平板上点了{card}上的「{name}」：请把这条回答{how}。", f"页面：{r.get('label') or ''}。"]
     if r.get("by"):
         lines.append(f"这条回答是{r['by']}写的（不是你），你没有它的上下文：照下面的原文重写。")
     lines.append("原来的回答" + (f"（问：{r['q']}）" if r.get("q") else "") + "：\n" + str(r.get("text") or "").strip())
-    segs = [m for m in r.get("more") or [] if isinstance(m, dict) and str(m.get("text") or "").strip()]
+    for tier, body in (r.get("tiers") or {}).items():
+        if tier in REDO_WANT:
+            lines.append(f"已有的「{REDO_WANT[tier][0]}」：\n{body}")
+    segs = [m for m in r.get("more") or [] if m.get("text") and not m.get("redo")]
     if segs:
-        def seg_head(m):
-            if m.get("redo") in REDO_WANT:
-                return f"（按「{REDO_WANT[m['redo']][0]}」重写）"
-            return f"（回应红字「{m['q']}」）" if m.get("q") else ""
-        lines.append("卡片下面接着回过的：\n" + "\n".join(f"- {seg_head(m)}{_head(m['text'])}" for m in segs))
+        lines.append("卡片下面接着回过的：\n" + "\n".join(
+            (f"- （回应红字「{m['q']}」）" if m.get("q") else "- ") + _head(m["text"]) for m in segs))
     # 这里不带平时交页用的「这次要的长短」那句：「点一下」那句说的是「只给记号和一两句短批注」，和下面要的一条 write 对不上
     # （2026-11-18，审查指出的）；要多长上面第一句已经说了
-    lines.append(f'写回用 mcp__inkpad__ink_reply（submission="{sub_id}"）：一条 write（再短也用 write，不用 note），card 填 {n}，'
-                 "text 写重写后的整条回答；它接在那张卡片下面，不出新的圈号。")
+    address = "不用填 card" if r.get("note") else f"card 填 {n}"
+    lines.append(f'写回用 mcp__inkpad__ink_reply（submission="{sub_id}"）：一条 write（再短也用 write，不用 note），{address}，'
+                 "text 写这一档的一条长回答，作为卡片正文。")
     return "\n\n".join(lines)
 
 
@@ -761,8 +1068,10 @@ SKETCH_HINT = ("讲不清的画出来：方框图、流程用 sketch，要准确
 # 确认字迹：插件连着等 25 + 20 秒（register.tsx 的 waitConfirm）；等多久、等不到怎么办写在等不到时的返回里（插件的 CONFIRM_LATE，
 # 2026-11-16 规则瘦身 C 组从这里挪过去），这里只说明看图时什么情况要问
 CONFIRM_HINT = (
-    "图里本身读不准、且关系到意思的字迹（字、符号、下标、数字）不要猜：先用 mcp__inkpad__ink_confirm 在平板上问我，"
-    "拿到回答再往下写；图里清晰可辨时直接以图为准，不必因电脑识别拆错或形近字误识而犹豫。"
+    "图里本身读不准、且关系到意思的字迹要问；图里清晰可辨时直接以图为准。"
+    "只有这次还要回答的红笔问题、要代进计算的数字和符号、要据此改文件的内容，若你的读法与消息里电脑识别"
+    "在实词、数字或符号上明显不同，别凭上下文猜。用 mcp__inkpad__ink_confirm 一轮合问一次，最多三处，拿到回答再答。"
+    "仅标点、语气词不同不问；其余草稿和背景照图读，拿不准就说明假设。"
 )
 
 
@@ -784,6 +1093,8 @@ def build_scan_message(title, infos, sub_id, origin="claude", only_new=False, sk
         lines.append("没有符合条件的页。" + (f"（{skipped_old} 页没有新笔迹）" if skipped_old else ""))
         return "\n\n".join(lines)
     guide = "每页一张图，用 Read 逐页看。图里笔迹旁的灰色编号 g1、g2…… 是这一页的笔迹分组（编号每页各自从 g1 起）。"
+    if any(p.get("window") for p in infos):
+        guide += "当前页另附窗口图，box 坐标仍按该页的整页图算。"
     if any(g.get("inSel") for p in infos for g in p["groups"]):
         guide += "★ 是新写或擦改的笔迹，先看这些。你看过的页，从你上次看过时算起。"
     lines.append(guide)
@@ -795,7 +1106,8 @@ def build_scan_message(title, infos, sub_id, origin="claude", only_new=False, sk
     if notes:
         lines.append("；".join(notes) + "。")
     lines += memory_lines(memory or {})
-    for p in infos:
+    phrases = _relation_lines([(p["groups"], p.get("relations") or {}) for p in infos], True)
+    for p, page_phrases in zip(infos, phrases):
         new = sum(1 for g in p["groups"] if g.get("inSel"))
         bits = [f"── 第 {p['no']} 页：{p['label']}"]
         img = f"图：{p['image']}"
@@ -808,9 +1120,20 @@ def build_scan_message(title, infos, sub_id, origin="claude", only_new=False, sk
             off = "" if abs(y0) < 0.5 else (f" + {y0:.0f}" if y0 > 0 else f" − {-y0:.0f}")
             img += (f"（这一页很长，图缩小到 {p['scale']:.2f} 倍；看不清时用 ink_scan 的 region=[y0,y1] 放大某一段，"
                     f"页面 y 坐标 = 图里像素 ÷ {p['scale']:.2f}{off}）")
+        if p.get("read_fixes"):
+            bits.append(read_fix_line(p["read_fixes"]))
+        if p.get("paragraphs"):
+            bits.append(paragraph_table(p["paragraphs"]))
+        if p.get("unread") or p.get("unread_more"):
+            bits.append(unread_line(p.get("unread") or [], p.get("unread_more") or 0))
         bits.append(img)
-        if p.get("sheet"):
-            bits.append(f"字帖：{p['sheet']}（每组笔迹裁出来、统一字高，左边是编号；认字时看这张）")
+        if p.get("window"):
+            bits.append(window_line(p["window"], Path(p["image"]).parent))
+            bits += missing_labels(p["window"].get("label_missing"), "窗口图")
+        bits += missing_labels(p.get("label_missing"))
+        hint = sheet_line(p.get("sheets") or ([p["sheet"]] if p.get("sheet") else []), p.get("sheet_omitted"))
+        if hint:
+            bits.append(hint)
         if p.get("pdf"):
             bits.append(f"文档页原文在 {p['pdf']} 第 {p.get('pdf_page', p['no'])} 页（要核对印刷内容时再读）")
         if p.get("unplaced"):
@@ -830,7 +1153,7 @@ def build_scan_message(title, infos, sub_id, origin="claude", only_new=False, sk
         facts = role_facts({"role": p.get("role"), "groups": p["groups"]})
         if facts:
             bits.append(facts)
-        bits.append(build_timeline(p["groups"], p.get("now") or 0, True, star="上次之后新写或擦改的"))
+        bits.append(build_timeline(p["groups"], p.get("now") or 0, True, star="上次之后新写或擦改的", relations=page_phrases))
         if isinstance(p.get("others"), dict) and p["others"].get("n"):  # 这一页上有别的对话写的蓝字（2026-11-17）
             bits.append(others_line(p["others"]))
         listed = [a for a in p.get("answers") or [] if fmt_prev(a)]
@@ -840,6 +1163,9 @@ def build_scan_message(title, infos, sub_id, origin="claude", only_new=False, sk
             head = (f"这一页之前写回的长回答（图里的蓝色圈号；标着{OTHERS_TAG}的是别的对话写的）：" if tagged
                     else "你之前在这一页写过的长回答（图里的蓝色圈号）：")
             bits.append(head + "\n" + "\n".join(f"- {t}" for t in answers) + ("\n" + OPEN_HINT if has_open(listed) else ""))
+        if p.get("formulas"):
+            bits.append("这一页之前写回的公式：\n" + "\n".join(
+                f"- {OTHERS_TAG if f.get('other') else ''}{_head(f['text'])}" for f in p["formulas"]))
         if p.get("dots"):  # 图里只有小蓝点：让 Claude 知道那几个点是哪几条短批注
             bits.append(DOT_HINT + "这一页收起来的是：\n" + "\n".join(f"- {t}" for t in p["dots"]))
         if p.get("cards"):  # 长回答卡片上我写了红字：每张卡片另一张图
@@ -867,7 +1193,7 @@ def build_confirm_answer(c, answers, late=False):
         ask = qq["question"]
         guess = f"（你读成「{qq['guess']}」）" if qq.get("guess") else ""
         if a.get("skip"):
-            ans = "我没有回答（跳过了），按你的理解来，但在回复里说明这处是推测的。"
+            ans = "我没有回答（跳过了）。有要紧读法分歧的地方先留空，其余按你的理解来，在回复里说明这处是推测的。"
         elif qq.get("guess") and a["text"] == qq["guess"]:
             ans = f"对，是「{a['text']}」。"
         else:

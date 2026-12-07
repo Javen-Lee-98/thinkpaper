@@ -81,6 +81,8 @@
     for (const st of page.strokes) {
       st.pts = st.pts.map((p) => { const q = apply(m, p[0], p[1]); return [r1(q[0]), r1(q[1])].concat(p.slice(2)); });
       st.w = Math.round((st.w || 2.1) * k * 100) / 100;
+      // 转页会重建页面坐标，窗口和每屏像素对应的纸面长度也要一起换算。
+      if (st.vw) st.vw = { clip: box(m, st.vw.clip).map(r1), s: st.vw.s / k };
       delete st._box;
       if (!st.erasedAt && st.pts.length) {
         const xs = st.pts.map((p) => p[0]), ys = st.pts.map((p) => p[1]);
@@ -91,8 +93,15 @@
     // 页边上的批注另外摆；长回答的圈号跟着页面转（圆心换算）；其余（下划线、圈、箭头）整体换算，文字保持正着
     // 收成小蓝点的短批注（阶段 D1，空白本子）：点和圈号一样按圆心换算；它那几行字（lay）照下面的办法挪，
     // 浮出来写过红字时记下的换算（popMap）跟着那几行字一起挪，红字不错位
-    const margin = [], lay0 = new Map();
-    for (const a of page.ai) {
+    const margin = [], lay0 = new Map(), sources = new Map();
+    for (const card of page.ai) {
+      if (card.type === 'write' && card.initialTier === 'brief' && card.from?.lay && card.fromMap) {
+        sources.set(card.from, { card, x: card.from.lay.x, y: card.from.lay.y });
+      }
+    }
+    // 收存的简短档也按普通批注转到新位置；只有仍露在纸上的原文才占纸面范围。
+    const onPaper = (a) => !sources.has(a) || (sources.get(a).card.keepNote && !sources.get(a).card.erasedAt);
+    for (const a of [...page.ai, ...sources.keys()]) {
       if (a.type === 'write') {
         // 摊在纸上的长回答（2026-11-17）：转页后那一段和所答笔迹的相对位置对不上了，收回圈号（用户能在卡片上再点「摊在纸上」）
         if (a.spread) delete a.spread;
@@ -104,7 +113,7 @@
       }
       if (a.dot && Array.isArray(a.dot.at) && a.dot.at.length === 2) {
         a.dot.at = apply(m, a.dot.at[0], a.dot.at[1]).map(r1);
-        if (!a.erasedAt && !a.dismissed) grow([a.dot.at[0] - 10, a.dot.at[1] - 10, a.dot.at[0] + 10, a.dot.at[1] + 10]);
+        if (!a.erasedAt && !a.dismissed && onPaper(a)) grow([a.dot.at[0] - 10, a.dot.at[1] - 10, a.dot.at[0] + 10, a.dot.at[1] + 10]);
       }
       if (a.lay && a.popMap) lay0.set(a, [a.lay.x, a.lay.y]);
       if (a.lay && a.lay.x >= o.mainW - 1) { margin.push(a); continue; }
@@ -132,7 +141,7 @@
         lb.x = r1(c[0] - (lb.w || 0) / 2);
         lb.y = r1(c[1] - lb.fs / 2);
       }
-      if (a.hit && !a.dismissed) grow(a.hit);
+      if (a.hit && !a.dismissed && onPaper(a)) grow(a.hit);
     }
 
     const xw = B[2] > W ? Math.ceil(B[2] + 40 - W) : 0, mainW = W + xw;
@@ -152,11 +161,16 @@
       for (const p of a.paths || []) if (p !== leader) p.d = path(m, p.d); // 修改建议框在正文上的虚线框
       if (a.box) a.box = box(m, a.box).map(r1);
       a.hit = [r1(x - 6), r1(y - 4), r1(x + L.w), r1(y + L.h + 4)];
-      if (!a.dismissed) grow([B[0], a.hit[1], B[2], a.hit[3]]);
+      if (!a.dismissed && onPaper(a)) grow([B[0], a.hit[1], B[2], a.hit[3]]);
     }
     for (const [a, p0] of lay0) {
       a.popMap.x0 = r1(a.popMap.x0 + a.lay.x - p0[0]);
       a.popMap.y0 = r1(a.popMap.y0 + a.lay.y - p0[1]);
+    }
+    for (const [a, { card, x, y }] of sources) {
+      card.fromMap.x0 = r1(card.fromMap.x0 + a.lay.x - x);
+      card.fromMap.y0 = r1(card.fromMap.y0 + a.lay.y - y);
+      if (a.box) card.box = a.box.slice();
     }
 
     page.rot = nr;

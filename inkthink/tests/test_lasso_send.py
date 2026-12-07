@@ -148,7 +148,7 @@ class LassoSendTest(unittest.TestCase):
         self.assertFalse(prompt.asking(groups[0]))
         self.assertEqual(prompt.red_label(groups[0]), "｜红笔（这次没圈，不用答）")
         picked = inksheet.pick(groups, {"strokes": self.strokes})
-        self.assertEqual([gid for gid, _ in picked], ["g2", "g3"])
+        self.assertEqual([gid for gid, _ in picked], ["g3", "g2"])
 
 
 if __name__ == "__main__":

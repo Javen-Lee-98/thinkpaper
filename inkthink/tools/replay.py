@@ -2,7 +2,7 @@
 
 数据来源（只读）：data/submissions/<投递编号>/ 的 meta.json、message.txt 和图片。
 页面名、书本原文从原来的 message.txt 里取回（服务当时拼进去的），书写过程和识别结果在 meta.json 里。
-重拼出来的消息只有这一页的内容（固定说明在系统提示里，每个对话一次）、只列这一页的图和字帖；字帖按投递时每组的笔迹 id
+重拼出来的消息只有这一页的内容（固定说明在系统提示里，每个对话一次），放大图按投递时存下的文件计数。字帖按投递时每组的笔迹 id
 从 data/notebooks 找回笔迹现画（只读）；这一页的图按平板现在的尺寸上限折算（以前存下的更大）。
 
 token 是估计，算法和 tools/timing.py 一样：文字每字约 1 个 token，图片每 28×28 像素 1 个。
@@ -73,20 +73,17 @@ def stroke_index(data):
 
 
 def sheet_tokens(meta, strokes):
-    """按现在的做法给这次投递画字帖（当时范围内的和红笔的组，用投递时每组的笔迹 id 找回笔迹），返回它的 token；画不出来是 None。"""
-    cells = []
-    for g in meta.get("groups") or []:
-        if not (g.get("inSel") or prompt.asking(g)) or not g.get("ids"):
-            continue
-        ss = [strokes[i] for i in g["ids"] if i in strokes and not strokes[i].get("erasedAt")]
-        im = inksheet.cell(ss) if ss else None
-        if im is not None:
-            cells.append((g["id"], im))
-    if not cells:
-        return None
-    im = inksheet.sheet(cells[:inksheet.MAX_GROUPS])
-    k = min(1.0, 2576 / max(im.size))
-    return round(im.size[0] * k * im.size[1] * k / 784)
+    """按投递时的笔迹编号重画，分别算每张字帖的 token，不往原投递目录写图。"""
+    groups = [g for g in meta["groups"] if g.get("inSel") or prompt.asking(g)]
+    mine = {g["id"]: [strokes[i] for i in g.get("ids") or [] if i in strokes and not strokes[i].get("erasedAt")]
+            for g in groups}
+    picked = inksheet.priority(groups, mine)
+    tokens, shown = [], set()
+    for ids, im in inksheet.sheet_pages(picked):
+        k = min(1.0, 2576 / max(im.size))
+        tokens.append(round(im.width * im.height * k**2 / 784))
+        shown.update(ids)
+    return tokens, len(shown) < len(picked)
 
 
 CROP_MAX = 1200   # 平板现在画的这一页的图长边最多这么多（static/app.js 的 renderForAI）
@@ -110,18 +107,20 @@ def replay(d, strokes):
     old = (d / "message.txt").read_text("utf-8")
     label, book = old_parts(old)
     paths = {"crop": str(d / "crop.jpg")}
-    sheet = sheet_tokens(meta, strokes)
-    if sheet is not None:
-        paths["sheet"] = str(d / "sheet.png")
+    sheets, meta["sheet_omitted"] = sheet_tokens(meta, strokes)
+    files = [inksheet.sheet_path(d / "sheet.png", k) for k in range(1, len(sheets) + 1)]
+    paths["sheets"] = [str(p) for p in files]
+    zooms = [d / z["file"] for z in meta.get("zooms", [])]
+    paths["zooms"] = [str(p) for p in zooms]
     new = prompt.build_message(meta, paths, label, book, meta.get("id") or d.name, bool(meta.get("snapshot")))
     old_imgs = [p for p in d.iterdir() if p.suffix.lower() in IMG_EXT]
-    new_imgs = referenced_images(new, d)
+    new_imgs = (set(referenced_images(new, d)) | {p for p in zooms if p.is_file()}) - set(files)
     return {
         "old_chars": len(old), "new_chars": len(new),
-        "old_images": len(old_imgs), "new_images": len(new_imgs) + (sheet is not None),
+        "old_images": len(old_imgs), "new_images": len(new_imgs) + len(sheets),
         "old_tokens": len(old) + sum(image_tokens(p) for p in old_imgs),
-        "new_tokens": len(new) + sum(now_tokens(p) for p in new_imgs) + (sheet or 0),
-        "sheet": sheet,
+        "new_tokens": len(new) + sum(now_tokens(p) for p in new_imgs) + sum(sheets),
+        "sheet": sum(sheets) if sheets else None,
     }
 
 

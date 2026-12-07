@@ -47,13 +47,13 @@ T.ok('准备：课题（想法、草图）、随笔、读书笔记', same(await 
 // 1. 「随笔」的菜单：放进文件夹…、上移、下移、改名…、删除这本…；它上面是文件夹、下面是读书笔记，两项都能点
 await openMenu(P1);
 let m = await menu();
-T.ok('「⋯」菜单：移入文件夹…后面是上移、下移，都能点', m.open && same(m.items, ['folder', 'up', 'down', 'rename', 'copy', 'delete']), m);
+T.ok('「⋯」菜单：移入文件夹…后面是上移、下移，都能点', m.open && same(m.items, ['folder', 'up', 'down', 'rename', 'copy', 'pad', 'delete']), m);
 T.ok('两项的字是「上移」「下移」', same(await js(`[...document.querySelectorAll('#nbMenu [data-act=up], #nbMenu [data-act=down]')].map((b) => b.textContent)`), ['上移', '下移']));
 await T.shot('3-menu-up-down.png');
 // 最后一本的「下移」灰掉
 await tap(rowSel(P1) + ' .nb-more', 300);
 await openMenu(P3);
-T.ok('最后一本（读书笔记）：「下移」灰掉', same((await menu()).items, ['folder', 'up', 'down(灰)', 'rename', 'copy', 'delete']), await menu());
+T.ok('最后一本（读书笔记）：「下移」灰掉', same((await menu()).items, ['folder', 'up', 'down(灰)', 'rename', 'copy', 'pad', 'delete']), await menu());
 await tap(rowSel(P3) + ' .nb-more', 300);
 
 // 2. 「随笔」点「下移」：和读书笔记换位置；菜单不收、在随笔的新位置旁边重新打开，现在它是最后一本，「下移」灰掉；点灰掉的不动
@@ -62,7 +62,7 @@ await tap('#nbMenu [data-act=down]', 900);
 m = await menu();
 T.ok('点「下移」：随笔排到读书笔记下面', same(await list(), ['草稿本', '[课题]', '· 想法', '· 草图', '读书笔记', '随笔']), await list());
 T.ok('菜单没收，挨着随笔新位置上的「⋯」重新打开；到了最后，「下移」灰掉', m.open && m.nb === P1 && m.anchor === P1 && m.gap >= 0 && m.gap <= 8
-  && same(m.items, ['folder', 'up', 'down(灰)', 'rename', 'copy', 'delete']), m);
+  && same(m.items, ['folder', 'up', 'down(灰)', 'rename', 'copy', 'pad', 'delete']), m);
 T.ok('没有打开那本，抽屉还开着', (await js(`window.__ink.S.nb.id`)) === 'scratch' && (await T.visible('#drawer')));
 T.ok('电脑上记下了：最外层是 课题、读书笔记、随笔', same(saved().top, [F1, P3, P1]), saved());
 await T.tap('#nbMenu [data-act=down]', 700);
@@ -76,15 +76,15 @@ await tap('#nbMenu [data-act=up]', 900);
 m = await menu();
 T.ok('再点「上移」：随笔越过整个「课题」排到它上面，没有进文件夹', same(await list(), ['草稿本', '随笔', '[课题]', '· 想法', '· 草图', '读书笔记'])
   && same(saved().folders[0].items, [P2, P4]) && same(saved().top, [P1, F1, P3]), [await list(), saved()]);
-T.ok('到了最上面（草稿本照旧在它上面）：「上移」灰掉', m.open && m.nb === P1 && same(m.items, ['folder', 'up(灰)', 'down', 'rename', 'copy', 'delete']), m);
+T.ok('到了最上面（草稿本照旧在它上面）：「上移」灰掉', m.open && m.nb === P1 && same(m.items, ['folder', 'up(灰)', 'down', 'rename', 'copy', 'pad', 'delete']), m);
 
 // 4. 文件夹里的本子：只在文件夹里换；第一本的「上移」灰掉（不会移出文件夹）；「下移」和草图换；到了最后「下移」灰掉
 await openMenu(P2);
-T.ok('文件夹里第一本（想法）：「上移」灰掉，不会移出文件夹', same((await menu()).items, ['folder', 'up(灰)', 'down', 'rename', 'copy', 'delete']), await menu());
+T.ok('文件夹里第一本（想法）：「上移」灰掉，不会移出文件夹', same((await menu()).items, ['folder', 'up(灰)', 'down', 'rename', 'copy', 'pad', 'delete']), await menu());
 await tap('#nbMenu [data-act=down]', 900);
 m = await menu();
 T.ok('点「下移」：文件夹里换成草图、想法；菜单在想法旁边重新打开，「下移」灰掉（不会移出文件夹）', same(await list(), ['草稿本', '随笔', '[课题]', '· 草图', '· 想法', '读书笔记'])
-  && m.open && m.nb === P2 && same(m.items, ['folder', 'up', 'down(灰)', 'rename', 'copy', 'delete']), [await list(), m]);
+  && m.open && m.nb === P2 && same(m.items, ['folder', 'up', 'down(灰)', 'rename', 'copy', 'pad', 'delete']), [await list(), m]);
 T.ok('电脑上记下了文件夹里的先后', same(saved().folders[0].items, [P4, P2]) && saved().folders[0].ordered === true, saved());
 
 // 5. 点菜单外面收起；刷新后顺序还在

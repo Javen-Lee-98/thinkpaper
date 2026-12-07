@@ -30,7 +30,7 @@ out = {}
 for c in json.load(open(sys.argv[1], encoding='utf-8')):
     raw, cg = pages._cluster(c['strokes']), pages.compute_groups(c['strokes'])
     out[c['name']] = [{'id': x['id'], 'ids': sorted(s['id'] for s in g['strokes']), 'late': g.get('late', 0), 'lateAt': g.get('lateAt'), 'tw': g['tw'],
-                       't0': g['t0'], 't1': g['t1'], 'bbox': g['bbox'], 'revisit': x['revisit'], 'n': x['n'], 'erased': x['erased']} for g, x in zip(raw, cg)]
+                       't0': g['t0'], 't1': g['t1'], 'bbox': g['bbox'], 'revisit': x['revisit'], 'n': x['n'], 'erased': x['erased'], 'red': x['red']} for g, x in zip(raw, cg)]
 print(json.dumps(out))`;
 function serverGroups(cases) {
   const f = join(T.ROOT, 'groups-in.json');
@@ -40,10 +40,10 @@ function serverGroups(cases) {
 function pageGroups(cases) {
   return js(`(() => { const out = {}; for (const c of ${JSON.stringify(cases)}) {
     out[c.name] = window.__ink.computeGroups(c.strokes).map((g) => ({ id: g.id, ids: g.strokes.map((s) => s.id).sort(), late: g.late || 0, lateAt: g.lateAt ?? null, tw: g.tw,
-      t0: g.t0, t1: g.t1, bbox: g.bbox, revisit: g.revisit, n: g.n, erased: g.erased })); }
+      t0: g.t0, t1: g.t1, bbox: g.bbox, revisit: g.revisit, n: g.n, erased: g.erased, red: g.c === 'r' })); }
     return out; })()`);
 }
-const FIELDS = ['id', 'ids', 'late', 'lateAt', 'tw', 't0', 't1', 'bbox', 'revisit', 'n', 'erased'];
+const FIELDS = ['id', 'ids', 'late', 'lateAt', 'tw', 't0', 't1', 'bbox', 'revisit', 'n', 'erased', 'red'];
 // 两边哪里不一样：[[第几组, 字段, 服务端, 页面]]；组数不同时整个列出
 function diff(a, b) {
   if (!a || !b || a.length !== b.length) return [['组数', a && a.length, b && b.length]];
@@ -57,7 +57,9 @@ const fx = JSON.parse(readFileSync(FIXTURE, 'utf8'));
 const cases = fx.cases.map((c) => ({ name: c.name, strokes: c.strokes }));
 const py = serverGroups(cases), pg = await pageGroups(cases);
 T.ok('（前提）夹具里有要求的几种情形', ['pause_in_word', 'late_dot_and_bar', 'two_lines', 'two_colors', 'far_apart', 'bracket_and_text', 'line_and_text',
-  'drawing_and_text', 'chinese_line', 'english_line'].every((n) => cases.some((c) => c.name === n)) && cases.length >= 12, cases.map((c) => c.name));
+  'drawing_and_text', 'chinese_line', 'english_line', 'interrupted_by_underline', 'external_leader', 'fraction_bar', 'radical_roof',
+  'horizontal_characters', 'parenthesized_text', 'single_curved_bracket', 'wavy_underline', 'underline_then_next_row',
+  'two_external_marks', 'character_stem', 'underline_equal_rows'].every((n) => cases.some((c) => c.name === n)), cases.map((c) => c.name));
 for (const c of fx.cases) {
   const d = diff(py[c.name], pg[c.name]);
   T.ok(`两边一致：${c.name}（${c.about}）`, d.length === 0, d);

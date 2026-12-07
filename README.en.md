@@ -2,94 +2,137 @@
 
 [中文](README.md) | **English**
 
-Handwritten paper on a tablet, wired to a running [Claude Code](https://claude.com/claude-code) session.
+A tablet scratchpad for handwriting, wired to the AI coding session already running on your computer: write on the page, ask on the page, and get the answer on the page.
 
-**A tablet and stylus, used like pen and paper, instead of keyboard and mouse for an agent harness.** The model, the tools and the project files all come from Claude Code; ThinkPaper replaces the input and output layer: you write on the page, and Claude answers on the page.
+**A tablet and stylus, used like pen and paper, instead of keyboard and mouse for an agent harness.** The model, the tools and the project files all come from the session you already use; ThinkPaper replaces the input and output layer. [Claude Code](https://claude.com/claude-code) has the most complete integration. Gemini in the Antigravity desktop app, Codex and Gemini CLI can be connected too; those are experimental, and [What it runs on](#what-it-runs-on) lists what has been tried with each.
 
-Write in black for your own working, and switch to red when you want Claude's help. Tap **AI** to send the page to the Claude Code session in your project folder. Claude reads the ink directly and answers on the page with correction marks on your strokes, short notes beside your writing, typeset formulas, and small sketches. A longer answer does not take up the paper: a numbered badge appears next to your red question, and tapping it opens the answer on a card floating over the page. On your computer, the conversation only gets a one-line note.
+Write in black for your own work, and switch to red when you want the AI's help. Tap **AI** to send the page to the session you chose for that notebook. The AI reads the ink directly and answers on the page in blue: correction marks on your strokes, short notes beside your writing, typeset formulas, and small sketches. Longer answers stay off the page: a numbered badge appears next to your question in red, and tapping it opens the answer on a card floating over the page. On your computer, the session only gets a one-line note.
 
 <p align="center"><img src="assets/demo.gif" width="440" alt="One-minute demo: handwriting a question on the tablet and getting the answer in blue on the page"></p>
 
-*A one-minute demo with Chinese captions. Waiting is sped up, and the factor is shown on screen ([video file](assets/demo.mp4)). In the video the page goes to Gemini in the Antigravity desktop app. That adapter is in this repository too; it is experimental and has only been used on the author's two computers (setup is in the [manual](inkthink/README.md), Chinese only, in the section on other assistants). With Claude Code, writing, asking and reading answers on the page work the same way. The "自动" (auto) button in the toolbar is an unfinished experiment and is not in this repository.*
+*A one-minute demo with Chinese captions ([video file](assets/demo.mp4)). In the video the page goes to Gemini in the Antigravity desktop app; with Claude Code or another assistant, writing, asking and reading answers on the page work the same way.*
 
-![A handwritten page with Claude's notes in the margin](assets/demo-en.png)
+![A handwritten page: notes in black, questions in red, and Claude's blue notes written beside them](assets/demo.png)
 
-*A page from real use. Black is my notes on the project. The red loop, drawn without a word, marks what I am handing to Claude. The blue notes in the margin are Claude's answers, each tied to the line it refers to. The red line at the top and the red marks on the blue notes are my replies, and the first blue note answers that line.*
+*The top half of a page from real use, written in Chinese. Black is my notes on the project; red is what I wrote to Claude, both questions and replies; blue is what Claude wrote back on the page. The circled ① beside a red question opens a longer answer.*
 
-> **Status: work in progress.** Private development started in late October 2026 (first private commit: 2026-11-01); this public repository starts from a fresh history. So far only the author has used it, for about three weeks of real work. It is in the middle of a refactor, so the page and this README will keep changing. It has only been run on Windows 11 with an iPad. Read [Limitations](#limitations) before you spend time on it.
+> **Status: work in progress.** The project started in late October 2026, and both the interface and this README will keep changing. Only one combination is in daily use: a Windows 11 computer, an iPad with a third-party stylus, and Claude Code. See [What it runs on](#what-it-runs-on) for what has been tried with other combinations, and read [Limitations](#limitations) before you spend time on it.
 
 ## Why a pen
 
-Working with Claude usually starts with typing. ThinkPaper is about asking without a text box, for work that suits a pen better than a keyboard.
+Working with an AI usually starts with typing. ThinkPaper drops the text box, for the kinds of work that suit a pen better than a keyboard:
 
-- **Derivations and formulas.** Write the steps as you would on paper. Claude marks the step that is wrong and explains why.
+- **Derivations and formulas.** Write the steps as you would on paper. The AI marks the step that is wrong and explains why.
 - **Diagrams and half-formed ideas.** Draw them, and circle the part you are unsure of in red.
 - **Notes while reading a document.** Import a PDF, Word file or PowerPoint deck, write on its pages, and ask questions in red.
 
-What Claude receives is different from a photo of your notes:
+The AI receives more than a screenshot of your notes:
 
 - **The page image**, with the region you are asking about enlarged;
 - **The writing process**: which strokes came first, where you paused, and what you erased and rewrote;
-- **The colour roles**: black is your work, red is addressed to Claude, and blue is what Claude wrote earlier;
-- **The project context**: the active Claude Code session, so it can check your page against the files in your project.
+- **What each colour means**: black is your work, red is addressed to the AI, and blue is what the AI wrote earlier;
+- **The project context**: the page arrives as a message in your session, so the AI has the conversation so far and can check your page against the files in your project.
 
-ThinkPaper is meant to help you think with a pen: on a blank page, or on top of something that already exists (a PDF, a Word file and a PowerPoint deck are all the same here; once imported, each is a notebook you can write on), you take notes, work things through and ask questions, whatever the file type. When Claude needs to change a document you imported, it first asks on the tablet whether to overwrite the original or save a copy, keeps a backup before changing it, and you can revert the change from the tablet.
+ThinkPaper is meant to help you think with a pen. Blank pages and imported documents work the same way: a PDF, a Word file or a PowerPoint deck becomes a notebook you can write on, and you take notes, work things through and ask questions as you would on a blank page. When an imported document needs to be edited, the AI first asks on the tablet whether to overwrite the original or save a copy, and it keeps a backup so that you can revert the change from the tablet. So far this has only been used in practice with Claude Code.
 
 ## How it works
 
 ```mermaid
 flowchart LR
     T["Tablet browser<br>pen, red pen, eraser, AI"] -- "strokes over Wi-Fi" --> S["Local server<br>inkthink/server.py"]
-    S -- "page image + writing process" --> P["inkpad plugin<br>inside Claude Code"]
-    P --> C["Your Claude Code session<br>with your project files"]
-    C -- "marks, notes, formulas" --> P
-    P --> S
+    S -- "page image + writing process" --> B["Connector<br>a plugin, or the MCP server"]
+    B --> C["Your AI session<br>with your project files"]
+    C -- "marks, notes, formulas" --> B
+    B --> S
     S -- "blue ink on the page" --> T
 ```
 
 - `inkthink/` is a small local web server and the web page the tablet opens. It stores notebooks on your machine and relays data between the tablet and your sessions.
-- `inkpad-plugin/inkpad` is a Claude Code plugin. It delivers each hand-in to the session as a message, gives Claude the tools to write back onto the page, and adds the `/ink` command.
+- Three connectors link the server to a session; pick the one for your assistant:
+  - `inkpad-plugin/inkpad` is a Claude Code plugin. It delivers each submitted page to the session as a message, gives Claude the tools to write back onto the page, and adds the `/ink` command.
+  - `inkpad-plugin/inkpad-agents` is a plugin for the Antigravity desktop app that does the same job.
+  - `inkthink/mcp_server.py` is a small MCP server for command-line agents such as Codex and Gemini CLI. It exposes the same set of tools as the Claude Code plugin, plus two more: one to connect a session and one to fetch pages.
 
-The folder names, the plugin marketplace name, and a few identifiers still use the project's working name, InkThink (the plugin itself is called inkpad).
+ThinkPaper makes no model API calls of its own and needs no API key from you. Every page goes through the session you connected, using your existing login and quota for that assistant.
 
-ThinkPaper makes no model API calls of its own. Everything goes through your existing Claude Code session and login.
+The folder names, the plugin marketplace name, and a few identifiers still use the project's working name, InkThink (the plugin itself is called `inkpad`).
 
-## Requirements
+## What it runs on
 
-- Windows 11 (the only system it has been run on; fallbacks for other systems exist but are untested)
-- Python 3.10 or later
-- Claude Code with plugin support (the VS Code extension or the CLI)
-- A tablet with a pen and a browser, on the same Wi-Fi network as the computer. Developed with an iPad, Apple Pencil, and Safari. A desktop browser with a mouse also works.
+A ThinkPaper setup has three parts: the device you write on, the computer that runs the server, and the assistant you connect.
 
-Optional:
+### The device you write on
 
-- `rapidocr` and `onnxruntime` for a second local handwriting recogniser that gives Claude extra hints
-- Microsoft Office or LibreOffice, needed only for importing Word and PowerPoint files
-- Zotero, to import PDFs from your library
+| Device | Where it stands |
+|---|---|
+| iPad + stylus + Safari | In daily use by the author. The interface was tuned for it. The author's pen is a third-party stylus, not an Apple Pencil, and it does not report pressure. |
+| Apple Pencil | Not tried. |
+| A desktop browser with a mouse | Works, and is fine for a first look. The automated tests also run in Edge or Chrome on a computer, but they simulate an iPad in portrait with a pen, not a mouse. |
+| iPhone, Android tablets, other browsers | Not tried. The page has no layout for a phone-sized screen. |
+
+On an iPad, a resting palm does not draw, and two-finger zoom and one-finger panning are handled by the page instead of triggering Safari's own page zoom. You can also add the page to the Home Screen and open it full screen like an app (see [Pair the tablet](#pair-the-tablet)). If the pen reports pressure, pressure sets the stroke width; the author's pen does not, so this has only run in the automated tests. Two things are still missing. One is the Apple Pencil extras: double-tap to switch tools, hover preview and tilt. The other is opening the page offline: the page is served from your computer, so it only opens while the computer is reachable (if the network drops while a page is open, new strokes stay on the tablet and are saved once it reconnects at the same address).
+
+### The computer that runs the server
+
+| System | Where it stands |
+|---|---|
+| Windows 11 | In daily use by the author. The one-step installer, the firewall script and local handwriting recognition exist for Windows only. |
+| Linux | Tried once (2026-12-06, Ubuntu 24.04 under WSL, Python 3.11): after the [manual steps](#macos-and-linux) the server starts, its pages can be fetched, and the MCP server answers and lists its tools. Of 1331 unit tests, 52 do not pass: 48 test the Windows installer and development tools that are not part of the public repository, and 4 test the product itself and have not been looked into. No tablet and no real session were connected. |
+| macOS | Not tried. The author has no Mac. |
+
+How ThinkPaper behaves on a Mac can only be inferred from the code for now. Starting the server, pairing, importing PDFs and the MCP server all use Python code with nothing system-specific in it; of these, starting the server and the MCP server were tried on Linux, while pairing and PDF import have not been tried there either. Three things will certainly not work: the one-step `install.bat`; Windows handwriting recognition (it is only a hint for the AI, which reads the image directly without it); and converting Word and PowerPoint files through Microsoft Office (use LibreOffice instead, and make sure `soffice` is on your PATH). In addition, two parts were written for Windows and have not been checked on a Mac or on Linux: the part of the Claude Code plugin that compares folder paths, and the step where the Antigravity plugin starts the server for you.
+
+### The assistant you connect
+
+| Assistant | Connector | After you tap AI | How far it has been tried |
+|---|---|---|---|
+| Claude Code (CLI or VS Code extension) | The `inkpad` plugin | The page is delivered to the session automatically | In daily use by the author. Claude Code under WSL can be connected too. |
+| Antigravity desktop app (Gemini) | The `inkpad-agents` plugin | The session starts a new turn on its own | Used in the actual desktop app on the author's two Windows computers (2026-11-21). The demo video was recorded with it. |
+| Codex (CLI, or the desktop app in local mode) | The MCP server | An idle session is nudged to fetch the page; if the nudge does not get through, type `ink` in the session | The simplest case ran end to end once with the real Codex CLI (0.161.0, 2026-11-17), in a non-interactive run. The automatic nudge has been tried once, in the desktop app's local mode (2026-11-20). |
+| Gemini CLI, the Antigravity CLI `agy` | The MCP server | Type `ink` in the session, or tell it beforehand to wait for a page | The simplest case ran end to end once with each (Gemini CLI 0.68.0 on 2026-11-17, `agy` 1.5.12 on 2026-11-19), in non-interactive runs only. |
+| Other MCP clients | | | Not tried. |
+
+The assistants that go through the MCP server are not solid yet; for now they are for trying things out and finding problems, not for daily work. There is one thing to remember with them: type `ink` each time you open or reopen a session. The MCP server cannot tell which session it belongs to, and cannot nudge it, until the AI has called a ThinkPaper tool once; pages submitted before that stay at "Queued" and are all delivered as soon as the AI calls a tool.
+
+Compared with the Claude Code plugin, the assistants that go through the MCP server lack a few things: there is no panel on the computer and no "new file" notice (pictures and documents the AI creates do not show up at the top of the tablet on their own); you start the server yourself, and you type `ink` each time you open a session. The things that need your answer on the tablet (the card that confirms a reading, the overwrite-or-copy question, changing files) have not been tried with them. With the Antigravity plugin, what has been used for real is the main path: writing, asking and reading answers. Whichever assistant you use, its client has to run on the same computer as the server (the one exception is Claude Code under WSL, which can connect to the server on the Windows side). Details are in the 接别的 AI ("connecting other assistants") section of the [manual](inkthink/README.md), which is in Chinese.
 
 ## Install
 
-**One-step install (Windows only):** clone this repository, then double-click `install.bat` in its root folder. It finds Python (3.10 or later), creates a virtual environment and installs the dependencies, installs and configures the plugin, checks the firewall (asking once for approval if a rule is needed), then starts the server and opens the pairing QR page. Each step reports its result, and steps already done are skipped when you run it again; to see what it would do without changing anything, run `.\install.bat --dry-run` from a terminal in the repository folder. When it is done, restart Claude Code and continue from step 5 below. Details are in the Install (安装) section of the [manual](inkthink/README.md), which is in Chinese.
+Have these ready:
+
+- A computer with Python 3.10 or later. The author uses Windows 11; for other systems see [What it runs on](#what-it-runs-on).
+- One of the assistants in the table above, signed in and working.
+- A tablet with a pen and a browser, on the same Wi-Fi network as the computer.
+
+Optional:
+
+- The Windows handwriting pack for your language: gives the AI a local recognition result as a hint when you submit a page.
+- Microsoft Office or LibreOffice: needed only for importing Word and PowerPoint files.
+- Zotero: for importing PDFs straight from your library.
+
+There are two things to install: the server on your computer (needed whichever assistant you use) and the connector that links it to a session (which one depends on your assistant). For Claude Code, a one-step installer does both.
+
+### Claude Code
+
+**One-step install (Windows only):** clone this repository, then double-click `install.bat` in its root folder. It finds Python, creates a virtual environment and installs the dependencies, installs and configures the plugin, checks the firewall (asking once for approval if a rule is needed), then starts the server and opens the pairing QR page. Each step reports its result, and steps already done are skipped when you run it again; to see what it would do without changing anything, run `.\install.bat --dry-run` from a terminal in the repository folder. When it is done, restart Claude Code, open a session in your project, run `/ink`, and go on to [Pair the tablet](#pair-the-tablet). Details are in the Install (安装) section of the [manual](inkthink/README.md), which is in Chinese.
 
 **Manual install:**
 
-1. Clone this repository.
-
-2. Start the server once from a terminal. This creates a virtual environment, installs the Python packages, and opens the pairing page:
+1. Clone this repository and start the server once from a terminal. This creates a virtual environment, installs the Python packages, and opens the pairing page:
 
    ```
    cd inkthink
    start.bat
    ```
 
-3. Add the plugin to Claude Code:
+2. Add the plugin to Claude Code:
 
    ```
    claude plugin marketplace add <path-to-this-repo>\inkpad-plugin
    claude plugin install inkpad@inkthink-local
    ```
 
-4. Optional: to let `/ink` start the server in the background for you, open the plugin's settings and set **server_command** to:
+3. Optional: to let `/ink` start the server in the background for you, run `/plugin configure inkpad@inkthink-local` in Claude Code and set **server_command** to:
 
    ```
    <path-to-this-repo>\inkthink\.venv\Scripts\python.exe <path-to-this-repo>\inkthink\launch.py
@@ -97,45 +140,130 @@ Optional:
 
    Put a path that contains spaces in double quotes. If you leave this empty, start the server yourself with `start.bat`.
 
-5. Open a Claude Code session in the project you want to work on and run `/ink`. A panel will show a QR code (in the CLI the panel shows only the address; open `http://127.0.0.1:8765/qr` in a browser on your computer to see the QR code). Scan it with your tablet and open the page in the browser.
+4. Restart Claude Code, open a session in the project you want to work on, and run `/ink`.
 
-   - If Windows asks about the firewall, allow access. If the tablet cannot connect, run `inkthink\open-firewall.ps1` in an administrator PowerShell. This opens port 8765 to your local subnet only.
-   - On an iPad, use Share → Add to Home Screen. Opening the page from the home screen makes it full screen, with no address bar.
+Claude Code under WSL can be connected as well; see 在 WSL 里用 ("using it under WSL") in the [plugin's README](inkpad-plugin/inkpad/README.md), in Chinese.
+
+### Other assistants: start the server first
+
+Clone this repository and double-click `inkthink\start.bat`. On its first run it creates a virtual environment and installs the dependencies; then it runs the server in a window and opens the pairing QR page in your computer's browser. Closing that window stops the server. The `install.bat` in the root folder is made for Claude Code; do not use it if you do not have Claude Code.
+
+Once the server is running, go to the section for your assistant: the Antigravity desktop app gets a plugin, while Codex, Gemini CLI and `agy` connect through the MCP server, `inkthink\mcp_server.py`. In their settings, replace `<path-to-this-repo>` with the full path of the repository folder. If you already use the Claude Code plugin, do not add this MCP server to Claude Code as well, or the two sets of tool names will clash.
+
+### Antigravity desktop app
+
+In the repository's `inkthink` folder, run:
+
+```
+python tools\agy_plugin.py install
+agy plugin enable inkpad
+```
+
+Then restart Antigravity and type `/ink` in a session in your project; that session is now connected, and if the server is not running, `/ink` starts it (provided `start.bat` above has been run once, so the environment exists). From then on, tapping **AI** on the tablet starts a new turn in the session on its own, and the answer is written back onto the page. `/ink here` switches the notebook open on the tablet to the current session, `/ink off` removes this session from the tablet's list, and `/ink stop` stops the server.
+
+The installer changes global settings under `.gemini/config/` in your home folder and puts the plugin there; existing settings are backed up first. The plugin points back to this repository, so do not move the repository afterwards. It needs `python` (3.10 or later) on your PATH. To uninstall, run `python tools\agy_plugin.py uninstall` and restart Antigravity.
+
+### Codex
+
+Add this to `%USERPROFILE%\.codex\config.toml`:
+
+```toml
+[mcp_servers.inkpad]
+command = '<path-to-this-repo>\inkthink\.venv\Scripts\python.exe'
+args = ['<path-to-this-repo>\inkthink\mcp_server.py', '--ai', 'Codex']
+tool_timeout_sec = 300
+```
+
+Reopen Codex, start a session in your project folder, and type `ink` first; you need to do this each time you open or reopen a session. A session labelled `Codex` appears in the tablet's list. Select it, write, and tap **AI**.
+
+- When the session is idle, Codex is meant to receive a short reminder that starts with 【草稿纸】 and fetch the page on its own. This requires Codex 0.149.0 or later, and in the Codex desktop app it requires a session opened in local mode; a session in "ChatGPT Work" mode cannot be nudged. The nudge has only been tried once, in the desktop app's local mode, so when the tablet says the assistant has not picked up the page yet, type `ink` in the session. (The tablet's hint suggests saying "check the scratchpad"; typing `ink` is the documented way.)
+- By default Codex asks for approval every time it calls one of these tools. To skip those prompts, add the line `default_tools_approval_mode = "approve"` to the block above. That approves the whole set, including importing documents and the step before a file is changed, so think it over before you turn it on.
+
+### Gemini CLI and the Antigravity CLI
+
+Gemini CLI: add this to `%USERPROFILE%\.gemini\settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "inkpad": {
+      "command": "<path-to-this-repo>\\inkthink\\.venv\\Scripts\\python.exe",
+      "args": ["<path-to-this-repo>\\inkthink\\mcp_server.py", "--ai", "Gemini"],
+      "timeout": 300000,
+      "trust": false
+    }
+  }
+}
+```
+
+The Antigravity CLI, `agy`: run this once.
+
+```
+agy mcp add inkpad -- "<path-to-this-repo>\inkthink\.venv\Scripts\python.exe" "<path-to-this-repo>\inkthink\mcp_server.py" --ai Gemini
+```
+
+Neither of these is nudged automatically. Type `ink` after opening a session; after you tap **AI** on the tablet, type `ink` in the session again, or tell it beforehand to wait for your next page. With `"trust": false` as in the settings above, Gemini CLI asks before each call to these tools. If you installed the plugin for the Antigravity desktop app, do not add this `agy` entry too, or the two will compete for the same page.
+
+### Pair the tablet
+
+1. Put the tablet and the computer on the same Wi-Fi network.
+2. Find the pairing QR code: open `http://127.0.0.1:8765/qr` in a browser on the computer (it only opens on that computer). With Claude Code in VS Code, the panel that `/ink` opens shows it directly.
+3. Scan the code with the tablet's camera and open the page in the browser. A full screen of white paper with **Scratchpad** at the top left means you are connected.
+   - If Windows asks about the firewall, allow access. If the tablet cannot connect, run `powershell -ExecutionPolicy Bypass -File "<path-to-this-repo>\inkthink\open-firewall.ps1"` in an administrator PowerShell. This opens port 8765 to your local subnet only.
+   - On an iPad, use Share → Add to Home Screen in Safari. Opening the page from the home-screen icon makes it full screen, with no address bar.
+4. Write a few strokes and tap **AI**. With one connected session open, the page goes straight to it; with more than one, the tablet first asks where this notebook should go, and after you choose once it keeps sending pages there.
+
+### macOS and Linux
+
+These systems have no one-step installer; set things up by hand as below. The steps were tried once on Linux and have not been tried on a Mac (see [What it runs on](#what-it-runs-on)).
+
+```
+cd inkthink
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python launch.py
+```
+
+The server runs in the background. Open `http://127.0.0.1:8765/qr` in a browser on that computer for the pairing QR page, and stop the server with the button on that page. The system firewall has to let devices on your local network reach port 8765.
+
+Connecting an assistant has not been tried outside Windows; what follows is inferred from the code. The setup is the same as in the sections above, except that the paths become `<path-to-this-repo>/inkthink/.venv/bin/python` and `<path-to-this-repo>/inkthink/mcp_server.py`, the settings files are `~/.codex/config.toml` and `~/.gemini/settings.json`, and the Claude Code plugin's **server_command** is `<path-to-this-repo>/inkthink/.venv/bin/python <path-to-this-repo>/inkthink/launch.py`. Antigravity's `/ink` will most likely fail to start the server on these systems (it looks for the environment at its Windows path), so start the server by hand first, as above; its plugin also calls a command named `python`, and these systems often have only `python3`.
 
 ## Using it
+
+What follows describes ThinkPaper connected to Claude Code. With another assistant, writing, asking and reading answers on the page work the same way; what has not been tried is listed in [What it runs on](#what-it-runs-on).
 
 | On the page | What it does |
 |---|---|
 | Pen | Writes in black |
-| Red pen | Writes in red: a question or request for AI |
-| Eraser | Erases your strokes, as well as AI annotations |
+| Red pen | Writes in red: a question or request for the AI |
+| Eraser | Erases your strokes, and the AI's blue ink too |
 | One finger | Moves the paper. Resting your palm on the screen will not draw, and a hand that touches the screen within a second of the pen will not move the paper |
 | Two fingers | Zooms in and out |
 | Writing past the paper | In a blank notebook the paper grows by itself: downwards as you near the bottom, and towards wherever you write once you have moved the paper aside |
 | Grip at the left end of the toolbar | Hold and drag the bottom-right bar to wherever is handy; the position is remembered |
-| **AI** | Sends this page, along with any other pages you have written on since AI last looked. After that, the button's label shows its progress (Sent, Queued, Not delivered, Reading, Working…) and turns back into **AI** when it is done |
-| ☰ and the notebook name, top left | Opens the sidebar: switch notebooks, create notebooks and folders (notebooks can be sorted into folders), import documents, manage pages, and choose which conversation this notebook is sent to (or keep it local, not sent to AI) |
-| ‹ ›, the single-page / continuous icons and the add-page icon, right of the notebook name | Turn pages; switch between turning one page at a time and pages joined together (a one-page notebook has no such pair); add a blank page of the same orientation after this one |
+| **AI** | Sends this page, along with any other pages you have written on since the AI last looked. After that, the button's label shows its progress (Sent, Queued, Not delivered, Reading, Working…) and turns back into **AI** when it is done |
+| ☰ and the notebook name, top left | Opens the sidebar: switch notebooks, create notebooks and folders (notebooks can be sorted into folders), import documents, manage pages, and choose which session this notebook is sent to (or keep it local, not sent to the AI) |
+| ‹ ›, the single-page / continuous icons and the add-page icon, right of the notebook name | Turn pages; switch between single-page view and continuous scrolling (a one-page notebook does not show these first two); add a blank page of the same orientation after this one |
 | Two switches at the top of the sidebar | **Continuous / Single page** (pages joined and scrolled, or turned one at a time) and **Fit width / Fit page** |
 | **Exit full screen**, bottom right | Shows a top bar and a left toolbar; **Full screen** at the bottom of the left toolbar goes back to the paper alone |
-| A blue numbered badge on the page | Opens one of Claude's longer answers on a card floating over the page; you can write on the card in red to comment or ask a follow-up |
+| A blue numbered badge on the page | Opens one of the AI's longer answers on a card floating over the page; you can write on the card in red to comment or ask a follow-up |
 
-The page opens in full screen: only the paper, the row at the top left (notebook name, page number and the icons above) and a small bar at the bottom right. After you exit full screen, the page buttons, **AI** and the pens are on the top bar and the left toolbar. Each notebook remembers whether it is continuous or single-page; the device remembers whether it is in full screen.
+The page opens in full screen: only the paper, the bar at the top left (notebook name, page number and shortcut icons) and a small toolbar at the bottom right. After you exit full screen, the page-turn buttons, **AI** and the pens move to the top bar and the left toolbar. Each notebook remembers whether it is continuous or single-page; each device remembers whether it is in full screen.
 
-Claude answers in two layers:
+The AI answers in two layers:
 
 1. **What you asked in red** is handled item by item.
-2. **Beyond the red ink**, Claude reads the whole page and points out only real errors and omissions. Often, there are none. It may add at most one nudge, placed where it belongs, and it will not finish your work for you.
+2. **Beyond the red ink**, it reads the whole page and points out only real errors and omissions. If there are none, it writes nothing. At most it adds a one-line hint where it helps, and it will not finish your work for you.
 
-Short responses appear in blue on the page (short notes, correction marks, formulas, sketches); a longer answer stays off the paper, behind a numbered badge next to your red question, and you see the full text when you tap it. Erase what you do not want, draw a star next to what you adopt, and write your reply in red, on the page or on the card. All of this is sent along the next time you tap **AI**.
+Short responses appear in blue on the page (short notes, correction marks, formulas, sketches); a longer answer stays off the page, behind a numbered badge next to your question in red, and opens in full when you tap the badge. Erase what you do not want, draw a star next to what you want to keep, and write your reply in red, on the page or on the card. All of this goes along the next time you tap **AI**.
 
-When Claude needs an answer from you before it can go on, a question card drops down from the top of the tablet: tap one of the options, or write your answer with the pen in the small patch of paper on the card. If you would rather not answer, tap **Ignore**.
+When the AI needs an answer from you before it can go on, a question card drops down from the top of the tablet: tap one of the options, or write your answer with the pen in the small patch of paper on the card. If you would rather not answer, tap **Ignore**.
 
-Each notebook remembers which session it is sent to. To use ThinkPaper on a project, open a session in that project's folder, run `/ink`, and select that session once in the sidebar.
+Each notebook remembers which session it is sent to. To use ThinkPaper on a project, open a session in that project's folder, connect it (run `/ink` in Claude Code and Antigravity, type `ink` in Codex and Gemini CLI), and select that session once in the sidebar.
 
 ### Language
 
-The tablet page and the pairing page follow the browser's language: Chinese if the browser is set to Chinese, and English otherwise. To switch languages, tap **中文 / English** at the bottom of the sidebar, or add `?lang=en` or `?lang=zh` to the URL. That device will remember your choice. Claude writes on the page in whichever language you use.
+The tablet page and the pairing page follow the browser's language: Chinese if the browser is set to Chinese, and English otherwise. To switch languages, tap **中文 / English** at the bottom of the sidebar, or add `?lang=en` or `?lang=zh` to the URL. That device will remember your choice. The AI writes on the page in whichever language you use.
 
 ## Security
 
@@ -143,29 +271,29 @@ Read this before turning the server on.
 
 - The server listens on your local network over plain HTTP. Anyone on the same Wi-Fi network who can capture traffic can see your handwriting.
 - Access is gated by an access code in the pairing link. The tablet exchanges this code for a device token on first use.
-- **Treat the access code like a password, and keep it out of screenshots and screen recordings.** Anyone with the code can read your notebooks, browse the folders of connected sessions, and send messages to your Claude Code session, and that session can edit files and run commands.
-- Use this only on networks you trust. Stop the server with `/ink stop` when you are done. To restrict access to the host computer only, set `"host": "127.0.0.1"` in `inkthink/config.json` (copy from `config.example.json`).
+- **Treat the access code like a password, and keep it out of screenshots and screen recordings.** Anyone with the code can read your notebooks, browse the folders of connected sessions, and send messages to the AI session you connected, and that session can edit files and run commands.
+- Use this only on networks you trust, and stop the server when you are done: use the stop button on the QR page, or run `/ink stop` in a Claude Code or Antigravity session. To restrict access to the host computer only, set `"host": "127.0.0.1"` in `inkthink/config.json` (copy from `config.example.json`).
 - Paired devices are listed at `http://127.0.0.1:8765/qr` on your computer. From there, you can disconnect a device or change the access code.
 
-Your notebooks stay on your machine: the ink under `inkthink/data/`, imported documents under `inkthink/books/`. Page images are sent to Anthropic only as part of your own Claude Code conversation.
+Your notebooks stay on your machine: the ink under `inkthink/data/`, imported documents under `inkthink/books/`. Page images are sent only as part of your own conversation, to the provider of the assistant you connected: Anthropic for Claude Code, OpenAI for Codex, Google for Antigravity and Gemini CLI.
 
-ThinkPaper has no analytics or telemetry. The page loads nothing from the internet, and the server talks only to your tablet and to programs on the same machine (Claude Code, and Zotero if you use it). The optional recogniser package downloads its model once, the first time it is used.
+ThinkPaper has no analytics or telemetry. The page loads nothing from the internet, and the server talks only to your tablet and to programs on the same machine (the client of the assistant you connected, and Zotero if you use it).
 
 ## Limitations
 
-- **Partly Chinese.** The tablet page and the pairing page are available in English. Several parts remain Chinese only: the plugin's own messages in Claude Code (the `/ink` output and its panel), the text the plugin puts into your conversation with each hand-in, and the rules given to Claude.
-- **Reading handwriting is not reliable, and has not been measured on ordinary writing.** The only measurement so far uses 43 verified samples of real handwriting (228 Chinese characters) that lean hard: 27 of them were chosen because Claude had been unsure and had asked about them. On that set the character error rate was 0.44 when Claude read alone, and 0.30 when aided by two local recognisers (measured 2026-11-02). That overstates the error on ordinary writing, which has not been measured. Formulas and subscripts are the weakest points. Claude follows clear handwriting even when the recognisers disagree and asks when an unclear reading affects the meaning, and a card on the tablet lets you correct misreadings, though mistakes still happen.
-- **It is not fast.** Each tap on **AI** runs a full turn in your Claude Code session. In early measurements, the median wait time for the first blue stroke was about two minutes.
-- **Thin real-device testing.** Most features are tested automatically using a headless browser. Far less testing has been done by hand on a physical tablet.
-- **Windows only in practice**, and the plugin relies on an early Claude Code plugin interface that may change.
+- **Partly Chinese.** The tablet page and the pairing page are available in English. Several parts remain Chinese only: the plugin's own messages in the session (the `/ink` output and its panel), the text added to your session with each submission, the rules given to the AI, and the manual.
+- **Handwriting recognition is not reliable, and has not been measured on ordinary writing.** The only measurement so far uses 43 verified samples of real handwriting (228 Chinese characters) that are skewed towards hard cases: 27 of them were chosen because Claude had been unsure and had asked about them. On that set, the character error rate was 0.44 when Claude read the image alone, and 0.30 when aided by two local recognisers (measured 2026-11-02). One of those two recognisers was later dropped from submissions because it was too slow, so a page now carries only the Windows handwriting recognition result; that configuration has not been re-measured, and no other assistant's accuracy has been measured at all. The error rate on ordinary writing is probably lower, but it has not been measured. Formulas and subscripts are the weakest points. The AI is told to trust the image when the handwriting is clear and to ask only when an unclear word affects the meaning, and a card on the tablet lets you correct misreadings, though mistakes still happen.
+- **It is not fast.** Each tap on **AI** runs a full turn in your session. In November 2026, 85 of the author's submissions got a write-back (all connected assistants counted together): the median time from a page entering the queue to the server receiving the first write-back was about 36 seconds, and the slowest tenth took more than 2 minutes 20 seconds. Submissions that never got a write-back are not among the 85. When the session is busy, the page waits behind the turn in progress.
+- **Limited real-device testing.** Most features are tested automatically in a headless browser. Far less manual testing has been done on a physical tablet, and the automated tests run in Edge and Chrome, not in Safari.
+- **Only one combination is in daily use.** See [What it runs on](#what-it-runs-on) for what has been tried beyond Windows, the iPad and Claude Code; anything not listed there has not been tried.
+- **It depends on client interfaces that are still changing.** The Claude Code plugin relies on an early plugin interface, and the Antigravity plugin and the Codex nudge likewise rely on how those clients work today. A client update may require changes here.
 
 ## What is next
 
-- Letting Claude add brief remarks while you are still writing, unprompted and without interrupting you. This would pair a fast scan of the page alone with a slower, deeper check against the full project.
-- Having the slower check keep a small memory, so the fast scan understands your personal notation and what has already been settled.
-- Re-measuring handwriting recognition on ordinary writing (the current numbers come from a hard sample).
-- Translating the remaining Chinese-only parts into English, specifically the plugin's UI messages and the text it sends to the conversation.
-- Making other assistants solid. Two experimental paths exist today: a plugin for the Antigravity desktop app, and a small MCP server for command-line agents such as Codex CLI (see the manual, Chinese only); both have only been tried on the author's own computers.
+- Shortening the wait between tapping **AI** and the first blue stroke. An initial measurement puts most of the delay in the model reading the images and thinking, not in transport.
+- Running a controlled experiment on real pages to see which of the extras sent along with a page actually improve the answers, and dropping the ones that do not.
+- Folding the three connectors into one, and making the assistants other than Claude Code reliable.
+- Adding HTTPS on the local network, and opening the page offline.
 
 ## Tests
 
@@ -178,11 +306,11 @@ node tests/run_browser.mjs <an-empty-temp-folder>
 claude plugin test ..\inkpad-plugin\inkpad
 ```
 
-The browser tests live in `tests/browser/`. Each script starts its own server on a separate port with a temporary data folder and drives a headless Microsoft Edge (Chrome if Edge is not found; the `INK_BROWSER` environment variable picks another browser). A script exits with code 1 if any of its checks comes out wrong, and `run_browser.mjs`, which runs them all, exits with 1 if any script failed. Checks marked as known failures are listed separately and do not count as failures. To run only the scripts whose names contain a word, add `--only <word>`.
+The browser tests live in `tests/browser/`. Each script starts its own server on a separate port with a temporary data folder and drives headless Microsoft Edge (Chrome if Edge is not found; set the `INK_BROWSER` environment variable to use another browser). A script exits with code 1 if any of its checks fails, and `run_browser.mjs`, which runs them all, exits with code 1 if any script fails. Checks marked as known failures are listed separately and do not count as failures. To run only the scripts whose names contain a given word, add `--only <word>`.
 
 ## Feedback
 
-Questions and bug reports are welcome as GitHub issues.
+Questions and bug reports are welcome as GitHub issues. Results from a Mac, an Apple Pencil, an Android tablet or an assistant not listed above are especially useful, whether it worked or not.
 
 ## More documentation
 

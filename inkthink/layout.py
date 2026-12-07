@@ -27,12 +27,25 @@ def new_blank(orient=None):
     return e
 
 
+def _retry_busy(do):
+    """页序文件一个线程在换、另一个线程正开着它读时，Windows 不让换、也可能不让开（报 PermissionError）：等一等再试。
+    和 server.py 的 write_whole / read_whole 一个道理。2026-11-23 查出来的：一边加页、一边别的请求在存页（存页要读页序），
+    加页偶尔会失败；并发的压力测试（test_bookrev 的 LockTest）因此偶发不过。"""
+    for k in range(40):
+        try:
+            return do()
+        except PermissionError:
+            if k == 39:
+                raise
+            time.sleep(0.005)
+
+
 class Layout:
     """kind：book（原文件的页）、board（推送的页）、scratch / pad（空白本子）；n：来源的页数。"""
 
     def __init__(self, path, kind, n):
         self.path, self.kind = path, kind
-        data = json.loads(path.read_text("utf-8")) if path.exists() else None
+        data = json.loads(_retry_busy(lambda: path.read_text("utf-8"))) if path.exists() else None
         if data:
             self.pages, self.hidden = data.get("pages") or [], data.get("hidden") or []
         else:
@@ -70,7 +83,7 @@ class Layout:
     def save(self):
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps({"pages": self.pages, "hidden": self.hidden}, ensure_ascii=False), "utf-8")
-        os.replace(tmp, self.path)
+        _retry_busy(lambda: os.replace(tmp, self.path))
 
     def entry(self, i):
         if not 0 <= i < len(self.pages):

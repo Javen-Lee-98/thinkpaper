@@ -15,6 +15,7 @@ import re
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # 单独跑这个文件时也找得到 test_server
@@ -23,6 +24,7 @@ import pages  # noqa: E402
 import prompt  # noqa: E402
 import server  # noqa: E402
 import test_server as T  # noqa: E402  只引模块（不把它的测试类引进来，免得跑两遍）
+from test_inksheet import glyph as letter  # noqa: E402  一个「十」字形的字（两笔）
 
 T0 = 1_700_000_000_000
 LONG_ZH = "周六上午先去超市买菜，下午再去公园散步；要是下雨就改成在家包饺子，馅儿用白菜猪肉，面要提前和好醒半小时，晚上七点开饭，饭后一起看电影。"
@@ -139,7 +141,9 @@ class AnchorAndNumberTest(GuardBase):
                                {"type": "number", "anchor": "end", "text": "1"}, {"type": "read", "anchor": "g2", "text": "几点开饭"}])
         self.assertEqual(rep["count"], 2)
         self.assertEqual([(it["type"], it.get("anchor")) for it in self.pending_items()], [("write", None), ("read", "g2")])
-        self.assertEqual(rep["notes"], [prompt.REPLY_END_ANCHOR.format(k=1), prompt.REPLY_NUMBER_DROPPED.format(k=2)])
+        self.assertEqual(rep["notes"][:2], [prompt.REPLY_END_ANCHOR.format(k=1), prompt.REPLY_NUMBER_DROPPED.format(k=2)])
+        # 之后只可能是点名缺读法的那一句（黑字也交读法，2026-11-27；本机识别把短横认成记号与否，这台电脑上不一定）
+        self.assertTrue(all(n.startswith("还缺 ") for n in rep["notes"][2:]), rep["notes"])
 
 
 class RejectedMarksTest(GuardBase):
@@ -210,13 +214,14 @@ class ReadsTest(GuardBase):
         groups = [dict(g, inSel=True, ids=ids.get(g["id"], [])) for g in pages.compute_groups(strokes)]
         self.assertEqual([g["id"] for g in groups], ["g1", "g2", "g3", "g4"])
         groups[0].update(reco=["=", "二", "亠"])                 # 划线：认成了等号
-        groups[1].update(reco=["手", "乎"], ocr="手")            # 一笔写的字：照旧要
-        groups[2].update(reco=["一"], ocr="→")                   # 箭头：认成「一」和箭头符号
+        groups[1].update(reco=["手", "乎"])                       # 一笔写的字：照旧要
+        groups[2].update(reco=["一"], ocr="旧字")                # 旧读法不影响 Windows 认成「一」的箭头
         # g4 没认过字（没有 reco）：分不出，照旧要
         self.assertEqual([server.mark_like(g) for g in groups], [True, False, True, False])
         self.assertFalse(server.mark_like(dict(groups[0], n=5)))  # 笔画多的不算划线
         st, sent = self.j("POST", "/api/send", dict(T.send_payload(target="B"), groups=groups))
         self.j("GET", "/bridge/poll?sid=B")
+        self.assertNotIn("ocr", self.app.load_submission(sent["id"])["groups"][2])
         rep = self.reply(sent["id"], [{"type": "note", "anchor": "g1", "text": "这两行"}])   # 指到了划线那组：也不要它的读法
         self.assertEqual(rep["notes"], [prompt.REPLY_MISSING_READS.format(ids="g2、g4")])
         rep = self.reply(sent["id"], [{"type": "read", "anchor": "g2", "text": "手"}, {"type": "read", "anchor": "g4", "text": "好"},
@@ -246,7 +251,7 @@ class ReadsTest(GuardBase):
                           T.stroke("x", T0 + 180000, 100, 500, red=True)])
         reco = {"g1": ["=", "二"], "g2": ["手", "乎"]}  # g1 划线，g2 有字，g3 没认过字
 
-        def fake_reco(nb, i, groups, only=None, page=None):
+        def fake_reco(nb, i, groups, only=None, page=None, **kwargs):
             for g in groups:
                 if g["id"] in reco:
                     g["reco"] = reco[g["id"]]
@@ -260,6 +265,89 @@ class ReadsTest(GuardBase):
         rep = self.reply(scan["id"], [{"type": "read", "anchor": "g2", "text": "手"}, {"type": "read", "anchor": "g3", "text": "好"},
                                       {"type": "read", "anchor": "g1", "text": "（划线）"}], page=1)  # 自己想交也照收
         self.assertEqual((rep["count"], rep["notes"]), (3, []))
+
+
+class UnreadTest(GuardBase):
+    """黑字也交读法（2026-11-27 用户定，见 docs/PRODUCT.md 第 2 节同日那一条）：消息里列出还没有读法的黑字组（先列新写的，
+    最多 READ_MORE 组），AI 这次一起交；漏交的在工具结果里点名、不拦。已有读法（段落表里有它）的、记号、红笔组不列。"""
+
+    CROP = {"x0": 0, "y0": 0, "x1": 1000, "y1": 1414, "w": 4, "h": 4, "scale": 1}
+
+    def setUp(self):
+        GuardBase.setUp(self)
+        no_reco = patch.object(server.recognize, "AVAILABLE", False)  # 认不认字不影响这里；不让本机识别把字认成符号
+        no_reco.start()
+        self.addCleanup(no_reco.stop)
+        self.setUpGuard()
+
+    def page(self, strokes, reads=()):
+        page = {"v": 1, "strokes": strokes, "ai": [], "reads": list(reads)}
+        self.assertEqual(self.call("PUT", "/api/page?nb=scratch&i=0", page)[0], 200)
+
+    def send_whole(self, strokes, reads=(), target="B", **extra):
+        self.page(strokes, reads)
+        ids = {gid: [s["id"] for s in ss] for gid, ss in pages.group_strokes(strokes)}
+        groups = [dict(g, inSel=True, ids=ids.get(g["id"], [])) for g in pages.compute_groups(strokes)]
+        body = dict(T.send_payload(target=target), groups=groups, sel=dict(self.CROP), crop=dict(self.CROP), **extra)
+        st, sent = self.j("POST", "/api/send", body)
+        self.assertEqual(st, 200, sent)
+        return sent["id"], self.j("GET", f"/bridge/poll?sid={target}")[1]["submission"]["text"]
+
+    def strokes(self):
+        """g1、g2：黑字（一个「十」字形，不是一道线）；g3：红笔问题；g4：一道黑线（记号）。"""
+        return (letter("a", T0, 100, 100, 40) + letter("b", T0 + 90000, 100, 300, 40) + letter("r", T0 + 180000, 100, 500, 40, True)
+                + [T.stroke("u", T0 + 270000, 100, 700, n=12)])
+
+    def test_listed_newest_first_and_named_until_given(self):
+        strokes = self.strokes()
+        self.assertEqual([g["id"] for g in pages.compute_groups(strokes)], ["g1", "g2", "g3", "g4"])
+        sub, msg = self.send_whole(strokes)
+        self.assertIn("还没有读法的组：g2、g1。这次把它们的读法也各交一条 read（照写的原样转写）。", msg)
+        rep = self.reply(sub, [{"type": "note", "anchor": "g3", "text": "对"}, {"type": "read", "anchor": "g3", "text": "问"}])
+        self.assertEqual(rep["notes"], [prompt.REPLY_MISSING_READS.format(ids="g1、g2")])
+        rep = self.reply(sub, [{"type": "read", "anchor": "g1", "text": "甲"}, {"type": "read", "anchor": "g2", "text": "乙"}])
+        self.assertEqual(rep["notes"], [])
+        # 读法存到这一页以后再交：有读法的不再列；g2 补了一笔，读法作废，又列出来
+        reads = [dict(ids=["aa", "ab"], req=sub, t=T0 + 400000, text="甲", anchor="g1"),
+                 dict(ids=["ba", "bb"], req=sub, t=T0 + 400000, text="乙", anchor="g2")]
+        _, msg = self.send_whole(strokes, reads)
+        self.assertNotIn("还没有读法的组", msg)
+        self.assertIn("— [g1｜黑｜AI 读·未核] 甲", msg)
+        more = strokes[:4] + [dict(T.stroke("b2", T0 + 90500, 104, 330), pts=[[104, 330, .5, 0], [110, 336, .5, 30]])] + strokes[4:]
+        _, msg = self.send_whole(more, reads)
+        self.assertIn("还没有读法的组：g2。", msg)
+
+    def test_limit_lasso_and_snapshot(self):
+        strokes = sum((letter(f"k{i}", T0 + 90000 * i, 100 + 200 * (i % 4), 100 + 200 * (i // 4), 40) for i in range(6)), [])
+        with patch.object(server, "READ_MORE", 4):
+            sub, msg = self.send_whole(strokes)
+        self.assertIn("还没有读法的组：g6、g5、g4、g3。这次把它们的读法也各交一条 read（照写的原样转写）。另有 2 组更早写的，下次再补。", msg)
+        rep = self.reply(sub, [{"type": "read", "anchor": g, "text": "字"} for g in ("g3", "g4", "g5")])
+        self.assertEqual(rep["notes"], [prompt.REPLY_MISSING_READS.format(ids="g6")])  # 只点名列出来的，没列的 g1、g2 不点名
+        ids = {gid: [s["id"] for s in ss] for gid, ss in pages.group_strokes(strokes)}
+        groups = [dict(g, inSel=g["id"] == "g2", ids=ids.get(g["id"], [])) for g in pages.compute_groups(strokes)]
+        st, sent = self.j("POST", "/api/send", dict(T.send_payload(target="B"), groups=groups, sel=dict(self.CROP), crop=dict(self.CROP),
+                                                     only=True))
+        self.assertEqual(st, 200, sent)
+        msg = self.j("GET", "/bridge/poll?sid=B")[1]["submission"]["text"]
+        self.assertIn("还没有读法的组：g2。", msg)  # 套索圈选：只算圈中的
+
+    def test_scan_shares_the_limit(self):
+        self.app.bridge.tablet_seen = 0
+        self.j("POST", "/api/notebook/addpage?nb=scratch", b"")
+        one = letter("a", T0, 100, 100, 40) + letter("b", T0 + 90000, 100, 300, 40)
+        two = letter("c", T0, 100, 100, 40) + letter("d", T0 + 90000, 100, 300, 40)
+        self.page(one)
+        self.assertEqual(self.call("PUT", "/api/page?nb=scratch&i=1", {"v": 1, "strokes": two, "ai": [], "reads": []})[0], 200)
+        with patch.object(server, "READ_MORE", 3):
+            sub, text, _ = self.app.scan("scratch", [1, 2], target="B", origin="tablet")
+        meta = self.app.load_submission(sub)
+        self.assertEqual((meta["pages"]["1"].get("unread"), meta["pages"]["2"].get("unread")), (["g2", "g1"], ["g2"]))
+        self.assertIn("还没有读法的组：g2。这次把它们的读法也各交一条 read（照写的原样转写）。另有 1 组更早写的，下次再补。", text)
+        rep = self.reply(sub, [{"type": "read", "anchor": "g1", "text": "字"}], page=2)
+        self.assertEqual(rep["notes"], [prompt.REPLY_MISSING_READS.format(ids="g2")])
+        sub, text, _ = self.app.scan("scratch", [1, 2], target="B")  # AI 自己取的整本检测：不列
+        self.assertNotIn("还没有读法的组", text)
 
 
 class OwedResultsTest(GuardBase):

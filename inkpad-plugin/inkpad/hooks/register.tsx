@@ -11,8 +11,11 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { InkpadStatus } from '../types'
+import TOOL_TEXT from './tool_text'
+import { routeGateway, toWindows, translateReply } from './wsl'
 
 const PANE = 'inkpad'
+const DEFAULT_URL = 'http://127.0.0.1:8765'
 const status = atom({ plugin: 'inkpad', key: 'status' } as const, { online: false } as InkpadStatus)
 
 const TOOL_REPLY = 'mcp__inkpad__ink_reply'
@@ -40,7 +43,13 @@ type Reply = { ok: true; data: Record<string, unknown> } | { ok: false; error: s
 
 // 本会话的连接状态（模块重载时清空，session.start 会重新填）
 const ctx = {
-  base: 'http://127.0.0.1:8765',
+  base: DEFAULT_URL,
+  tokenFile: '',
+  wslReady: null as Promise<void> | null,
+  token: '',
+  distro: '',
+  autoGateway: false,
+  windowsDataDir: '',
   serverCommand: '',
   // 草稿纸的固定说明：服务给的（InkThink 的 prompt.py 里的 protocol()，hello 和状态里带着），放进系统提示，
   // 每个对话一次；投递里只放这一页的内容
@@ -81,28 +90,93 @@ function splitArgv(cmd: string): string[] {
 }
 
 function isUnder(path: string, dir: string): boolean {
+  // WSL 的真实路径区分大小写，大小写不同的同名文件夹不能放行。
+  if (ctx.distro) return path === dir || path.startsWith(dir.replace(/\/+$/, '') + '/')
   const norm = (s: string) => s.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
   const p = norm(path)
   const d = norm(dir)
   return p === d || p.startsWith(d + '\\')
 }
 
+async function refreshGateway($: Engine) {
+  const table = await $.fs.read('/proc/net/route').catch(() => '')
+  let gateway = routeGateway(table)
+  if (!gateway) {
+    const run = await $.process.run(['ip', '-4', 'route', 'show', 'default'], { timeoutMs: 3000 }).catch(() => null)
+    const ip = /^default via ([\d.]+)(?:\s|$)/m.exec(run?.stdout || '')?.[1]
+    if (ip && ip.split('.').length === 4 && ip.split('.').every(n => /^\d{1,3}$/.test(n) && Number(n) <= 255)) gateway = ip
+  }
+  ctx.base = gateway ? 'http://' + gateway + ':8765' : DEFAULT_URL
+}
+
+async function configureWsl($: Engine) {
+  let release = await $.fs.read('/proc/sys/kernel/osrelease').catch(() => '')
+  if (release && !/microsoft/i.test(release)) return
+  const distro = await $.env.get('WSL_DISTRO_NAME').catch(() => undefined)
+  // 有些宿主按文件大小读 /proc，看到的是空串。有发行版名时再向内核确认。
+  if (!release && distro) {
+    const run = await $.process.run(['uname', '-r'], { timeoutMs: 3000 }).catch(() => null)
+    release = run?.stdout ?? ''
+  }
+  if (!/microsoft/i.test(release)) return
+  if (!distro || /[\\/\r\n]/.test(distro)) throw new Error('读不到 WSL 发行版名称')
+  ctx.distro = distro
+  ctx.autoGateway = ctx.base === DEFAULT_URL
+  if (ctx.autoGateway) await refreshGateway($)
+}
+
+function prepareWsl($: Engine) {
+  // /ink stop 可以早于 session.start；同时进来的工具也要等地址和发行版确定。
+  return ctx.wslReady ??= configureWsl($).catch(err => {
+    ctx.wslReady = null
+    throw err
+  })
+}
+
+async function readToken($: Engine) {
+  ctx.token = (await $.fs.read(ctx.tokenFile).catch(() => '')).trim()
+  if (!/^[0-9a-f]{32}$/i.test(ctx.token)) {
+    ctx.token = ''
+    throw new Error('读不到有效的本机令牌')
+  }
+}
+
 async function call($: Engine, method: 'GET' | 'POST', path: string, body?: unknown): Promise<Reply> {
+  const headers: Record<string, string> = body === undefined ? {} : { 'Content-Type': 'application/json' }
+  const send = () => {
+    if (ctx.distro) headers['X-Bridge-Token'] = ctx.token
+    return $.http.fetch(ctx.base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
+  }
   try {
-    const r = await $.http.fetch(ctx.base + path, {
-      method,
-      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
+    if (ctx.tokenFile) await prepareWsl($)
+    if (ctx.distro && !ctx.token) await readToken($)
+    let r = await send().catch(async err => {
+      if (!ctx.autoGateway) throw err
+      const previous = ctx.base
+      await refreshGateway($)
+      // POST 的回话丢了时，服务可能已经办过这件事，不能再推一页或再写一次。
+      if (method !== 'GET' || ctx.base === previous) throw err
+      return send()
     })
+    if (ctx.distro && r.status === 403) {
+      await readToken($)
+      r = await send()
+    }
     let data: Record<string, unknown> = {}
     try {
       data = r.text ? (JSON.parse(r.text) as Record<string, unknown>) : {}
     } catch {
       data = {}
     }
+    if (ctx.distro) {
+      if (typeof data.submissionsDir === 'string') ctx.windowsDataDir = data.submissionsDir.replace(/[\\/]submissions[\\/]*$/i, '')
+      data = translateReply(data, ctx.windowsDataDir, ctx.distro) as Record<string, unknown>
+    }
     if (r.ok) return { ok: true, data }
     return { ok: false, error: String(data.error ?? `HTTP ${r.status}`) }
   } catch (err) {
+    // 宿主的异常可能带着请求头；WSL 连接错误只报告配置位置。
+    if (ctx.distro) return { ok: false, error: '连不上 Windows 上的草稿纸服务，请检查服务地址和本机令牌文件。' }
     return { ok: false, error: `连不上草稿纸服务（${ctx.base}）：${String(err)}` }
   }
 }
@@ -143,7 +217,7 @@ async function ping($: Engine): Promise<boolean> {
 // auto：服务意外停了、插件自动重启时为 true，带上 --auto：用户自己停的（/ink stop 或二维码页上的「停止服务」）就不重启
 async function ensureServer($: Engine, auto = false): Promise<boolean> {
   if (await ping($)) return true
-  if (!ctx.serverCommand || ctx.spawning) return false
+  if (ctx.distro || !ctx.serverCommand || ctx.spawning) return false
   ctx.spawning = true
   try {
     const run = await $.process.run(splitArgv(ctx.serverCommand).concat(auto ? ['--auto'] : []), { timeoutMs: 20000 })
@@ -159,7 +233,7 @@ async function ensureServer($: Engine, auto = false): Promise<boolean> {
 // 登记（或重新登记）这个对话。顺带报平板「这本发往」的列表上认对话用的几样（拿不到的不报，服务也不另编）：
 // 对话什么时候开的（$.session.usage() 的 startedAt）、对话记录里最后一句用户打的话、这个对话里执行过 /ink 没有
 async function hello($: Engine) {
-  const r = await call($, 'POST', '/bridge/hello', { sid: ctx.sid, label: ctx.label, cwd: ctx.cwd, ...(await sessionFacts($)) })
+  const r = await call($, 'POST', '/bridge/hello', { sid: ctx.sid, label: ctx.label, cwd: toWindows(ctx.cwd, ctx.distro), ...(await sessionFacts($)) })
   if (r.ok) await applyStatus($, r.data)
 }
 
@@ -261,8 +335,12 @@ function joinPath(dir: string, name: string): string {
   return dir.replace(/[\\/]+$/, '') + sep + name
 }
 
-function absPath(p: string): string {
+function localPath(p: string): string {
   return /^([a-zA-Z]:[\\/]|[\\/]{2}|\/)/.test(p) ? p : joinPath(ctx.cwd, p)
+}
+
+function absPath(p: string): string {
+  return toWindows(localPath(p), ctx.distro)
 }
 
 // 列出项目文件夹里的图片和文档（深度和目录数有上限，跳过隐藏目录、依赖目录和草稿纸自己的数据）
@@ -305,7 +383,9 @@ async function offerNewFiles($: Engine) {
     let fresh = files.filter(f => !(ctx.submissionsDir && isUnder(f.path, ctx.submissionsDir)) && !ctx.skipDirs.some(d => isUnder(f.path, d)))
     // 这一轮生成了 PPT/Word/PDF 时，同一轮的图片多半是文档里用的素材：只报文档
     if (fresh.some(f => DOC_EXT.test(f.path))) fresh = fresh.filter(f => !IMAGE_EXT.test(f.path))
-    if (fresh.length) await call($, 'POST', '/bridge/offer', { sid: ctx.sid, files: fresh.slice(0, 20) })
+    if (fresh.length) await call($, 'POST', '/bridge/offer', {
+      sid: ctx.sid, files: fresh.slice(0, 20).map(f => ({ ...f, path: toWindows(f.path, ctx.distro) })),
+    })
   } finally {
     ctx.scanning = false
   }
@@ -333,13 +413,13 @@ async function deliver($: Engine, sub: { id: string; text: string }) {
 
 // 确认卡片等不到回答时告诉 Claude 的话：等了多久、接下来怎么办（2026-11-16 规则瘦身：这几句从固定说明挪到这里，只在用到时出现）
 const CONFIRM_LATE =
-  '等了约 45 秒，用户暂时没有回答（确认卡片还留在平板上，回答后会作为一条新消息【草稿纸·确认】发来）。先按你的理解继续，并在回复里标明哪处是推测的。'
+  '等了约 45 秒，用户暂时没有回答（确认卡片还留在平板上，回答后会作为一条新消息【草稿纸·确认】发来）。有要紧读法分歧的地方等回答再答。其余地方先按你的理解继续，并在回复里标明哪处是推测的。'
 
 async function waitConfirm($: Engine, id: string): Promise<string> {
   // 共等约 45 秒（25 + 20）：这一轮不久卡着；最后一次还没答，之后的回答作为新消息送进对话
   for (let k = 0; k < 2; k++) {
     const r = await call($, 'POST', '/bridge/confirm-wait', { id, wait: k ? 20 : 25, last: k === 1 })
-    if (!r.ok) return `没等到回答：${r.error}。先按你的理解继续，并在回复里标明哪处是推测的。`
+    if (!r.ok) return `没等到回答：${r.error}。有要紧读法分歧的地方等回答再答。其余地方先按你的理解继续，并在回复里标明哪处是推测的。`
     if (typeof r.data.text === 'string') return r.data.text
   }
   return CONFIRM_LATE
@@ -387,237 +467,35 @@ async function waitEdit($: Engine, id: string): Promise<string> {
   return pending || EDIT_PENDING
 }
 
+type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
+type Tool = Parameters<Engine['tool']['register']>[0]
+
+// 与 tool_text.py 一致：缺了这家的分支就略过，@order 只调整列出的键的次序。
+function forClaude(node: Json): Json | undefined {
+  if (Array.isArray(node)) return node.map(forClaude).filter(value => value !== undefined)
+  if (node === null || typeof node !== 'object') return node
+  if ('@host' in node) {
+    const choices = node['@host'] as Record<string, Json>
+    for (const [hosts, value] of Object.entries(choices)) {
+      if (hosts.split(',').includes('claude')) return forClaude(value)
+    }
+    return undefined
+  }
+  const order = '@order' in node ? forClaude(node['@order']) as string[] | undefined : undefined
+  const result: Record<string, Json> = {}
+  for (const key of new Set([...(order ?? []), ...Object.keys(node)])) {
+    if (key === '@order') continue
+    const value = forClaude(node[key])
+    if (value !== undefined) result[key] = value
+  }
+  return result
+}
+
 async function registerTools($: Engine) {
-  await $.tool.register({
-    name: 'ink_reply',
-    isDeferred: false,
-    description:
-      '把回答写回用户平板上的草稿纸，以蓝色手写体出现。放在哪由草稿纸定，你只要把 anchor 指对。' +
-      'write：长的回答（可多段，用 \\n 换行；单独一行写成 $$…$$ 的排成公式），用来代替在对话里回答：anchor 填所答的那条红笔（或它讲的那处笔迹），q 填问题原文；空白本子里这段话不太长（约 10 行以内）、旁边又有空，草稿纸把它摊在纸上所答内容的旁边（细线连过去；被用户后来写的字压到就收回圈号）；否则平板在那里标一个圈号，用户点圈号才看到全文，不占纸面。想放在哪用 place（right/below/left/above，或消息图里的像素框），草稿纸先试那里、放不下照常找；只想收着用 fold: true；文档页和推送页上一律是圈号；' +
-      'note/question：短批注（约 40 字以内；写长了草稿纸会把它收成圈号卡片，工具结果里会说），用细线连到所指的笔迹：空白本子里草稿纸在旁边找空白放下，后来被用户写的字压到就收成一个小蓝点（点一下浮出），文档页和推送页上排在右边一栏；' +
-      'underline/circle/arrow：画在笔迹上的标记；read：你对一组手写的读法（照写的原样转写，不翻译、不解释），anchor 填组号，每次回都把红笔那几组和这次回应到的那几组的读法各交一条（用户打开「AI 读到了什么」时，读法以灰色小字显示在那几笔下面；漏了的组，工具结果里会点名）。' +
-      'anchor/from/to 用消息图片里的笔迹编号（g1、g2……）；指向印刷文字或无编号处时用 box（消息里那一页的图里的像素坐标 [x0,y0,x1,y1]；不给 submission 时为页面坐标）。回某次投递就带上它的 submission；不给 submission 就写到平板当前打开的那一页（这时笔迹编号用不了，用 box），平板没打开时写到这个对话最近一次投递的那一页。' +
-      '回答红笔问题：短的（约 40 字以内）用 note，anchor 填那个红笔问题的编号；长的用 write，anchor 也填那个红笔问题的编号。圈号是平板自己标的，不用另画 number 去配，write 的 anchor 也不要写 end（number 仍可用来给步骤排顺序）。' +
-      '用户用红笔要你改写某条回答：红字写在卡片上的，照下一句接在卡片下面；写在纸上别处的，回一条新的 write（anchor 填那条红笔），旧的那条用户自己擦。' +
-      '用户在长回答的卡片上用红笔写了批注（消息里附那张卡片的图，写着「圈号 n 的卡片」）：回应用 write，card 填 n，q 填你读到的那句红字，这段接在那张卡片最下面，不出新的圈号；要改写整段，也把改好的写在下面。用户在纸上的短批注上（或紧挨着它）用红笔写了字时，那条短批注照旧留在纸上，书写过程里写明那组红笔写在哪条批注上：照别的红笔问题回，anchor 填那组红笔（以前由短批注收成的卡片上的红字，照上面卡片的办法回）。' +
-      '用户采纳了文档上的修改建议（消息里「修改建议的决定」）：先调 ink_edit（在平板上问用户覆盖还是另存，并先备份），按它返回的路径改，用 ink_import 导入改好的那个文件，最后用 result 逐条回报改成了没有。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        submission: { type: 'string', description: '【草稿纸】消息里给的 submission 编号；省略则写到平板当前打开的那一页（这时笔迹编号用不了，用 box 页面坐标），平板没打开时写到这个对话最近一次投递的那一页' },
-        page: { type: 'number', description: '【草稿纸·整本】消息里的页码（第几页，从 1 起）；单页投递不用填' },
-        items: {
-          type: 'array',
-          minItems: 1,
-          items: {
-            type: 'object',
-            properties: {
-              type: {
-                type: 'string',
-                enum: ['write', 'note', 'question', 'underline', 'circle', 'arrow', 'read', 'suggest', 'tick', 'cross', 'strike', 'insert', 'wavy', 'highlight', 'brace', 'number', 'label', 'node', 'link', 'group', 'sketch', 'figure', 'formula', 'result'],
-                description: 'write 长的回答（空白本子里不太长、旁边有空时摊在纸上，否则平板在 anchor 那处标一个圈号，用户点开看全文；place 说想放哪，fold 收着）；note 短批注（约 40 字以内，写长了收成圈号卡片；用细线连到 anchor 指的笔迹，位置草稿纸自己找）；question 以问句写的短批注；underline 下划线；circle 圈出；arrow 箭头（from、to，连起两处）；read 你对一组手写的读法（anchor 填组号，照原样转写；用户打开「AI 读到了什么」时显示在那几笔下面）；suggest 要用户同意才动的一处修改，只用在文档页、推送页上印刷的内容（框住 anchor/box 那块，text 写改成什么，用户点 ✓/×；指着手写的字或写在空白本子上的，只画成一条短批注）。批改符号（都画在 anchor/box 那块上，只标要紧的）：tick 对 ✓（用户问对不对、或关键的一步才打）；cross 错 ✗（text 写一句为什么）；strike 删除线，该删的（text 写改成什么或为什么删）；insert 插入符 ^，该补的（text 写补的字）；wavy 波浪线表示存疑（text 写一句疑问）；highlight 荧光笔，标关键的；brace 大括号把几行括起来，要合并或归纳时用（text 写一句）；number 圈着的编号，给步骤排顺序（text 写 1、2、3）；cross、strike、wavy 不带 text 的那一条会被退回、不画（工具结果里写明第几条缺什么，同一次的别的照写）。概念图（用户把框、圈着的词用箭头连起来）上的四种都是建议，画成虚线，用户点 ✓/×，采纳的变实线：label 给用户画的箭头补关系词（anchor 填那条箭头，text 两三个字），node 建议加一个概念（text 是概念，anchor 填放在哪个旁边，links 列出要连的组），link 建议加一条线（from、to 填组号，text 是关系词），group 建议把几个归成一类（anchors 列出那几组，text 是类名）；概念图里连错的线用 cross 标在那条线上，有疑问用 question，中心概念用 circle。sketch 一张手绘风格的示意图或方框图（方框图、流程、因果关系）：只给结构（nodes 节点、edges 连线、groups 分组），不写坐标，草稿纸排版；text 可写一句图注；草稿纸把它放在 anchor/box 所指内容旁边不压字的地方（空白本子里先看右边再看下面，文档页、推送页上在下面），anchor 写 end 或不写就接在页面内容后面。figure 一张你在电脑上生成的图（数据图、函数曲线这类要准确的，matplotlib 等画成 PNG 或 SVG）：path 填文件路径，text 写一句图注，放法和 sketch 一样。formula 一个排版好的公式（tex 写 LaTeX，不带 $），放法和 sketch 一样，平板上排成数学公式。result 回报一条采纳的修改改完了没有（在 ink_edit → 改文件 → ink_import 之后）：anchor 填 s 编号，ok 填 true / false，没改成时 text 写一句原因；没回报的，之后的消息里会列出来',
-              },
-              text: { type: 'string', description: 'write/note/question/read 的文字；suggest 写改成什么（如「改为：……」「删去这句」，最多 120 字）；批改符号旁边的一句话（不超过 40 字），insert 是补的字、number 是编号；arrow 可带不超过 8 字的标签' },
-              q: { type: 'string', description: 'write 回答红笔问题时：那个问题的原文（照用户写的转写），显示在点开的卡片顶上，用户擦掉红字后也看得到；带 card 时填你读到的卡片上的那句红字，显示在接上的那一段前面' },
-              card: { type: 'number', description: 'write 回应用户在长回答卡片（或以前由短批注收成的卡片）上写的红字时：那张卡片的圈号 n（消息里写着「圈号 n 的卡片」）。带了它，这段 text 接在那张卡片最下面，不出新的圈号' },
-              place: {
-                anyOf: [
-                  { type: 'string', enum: ['right', 'below', 'left', 'above'] },
-                  { type: 'array', items: { type: 'number' }, minItems: 4, maxItems: 4 },
-                ],
-                description: 'write：想把这段话摊在纸上的哪里——所答内容的 right（右边）、below（下面）、left（左边）、above（上面），或消息里那一页的图里的一个像素框 [x0,y0,x1,y1]；草稿纸先试那里，放不下（会压到用户的字或别的蓝字、出纸）再照常找，都放不下就收成圈号。不写由草稿纸定',
-              },
-              fold: { type: 'boolean', description: 'write：true 表示这条收着——只标圈号，用户点开看，不摊在纸上' },
-              anchor: { type: 'string', description: '笔迹编号如 g3；一组分了几行（消息里写着「分 N 行」）时 g3:1 指它的第 1 行。read 填读的那一组（或那一行）；write 填所答的那条红笔（或它讲的那处笔迹）：圈号标在它右边，不要写 end；sketch、figure、formula 可写 end 表示接在页面内容后面' },
-              from: { type: 'string', description: 'arrow/link 的起点编号' },
-              to: { type: 'string', description: 'arrow/link 的终点编号' },
-              anchors: { type: 'array', items: { type: 'string' }, description: 'group：归成一类的那几组的编号' },
-              links: { type: 'array', items: { type: 'string' }, description: 'node：新概念要连过去的组的编号' },
-              ok: { type: 'boolean', description: 'result：改成了 true，没改成 false' },
-              tex: { type: 'string', description: 'formula 的 LaTeX（不带 $），如 \\frac{a+b}{2}' },
-              nodes: {
-                type: 'array',
-                description: 'sketch 的节点：每个是一个字符串（就是节点的字），或 {id, text, shape}；字要短（不超过 12 个字），shape 填 round 画成椭圆，默认方框。最多 24 个',
-                items: {
-                  anyOf: [
-                    { type: 'string' },
-                    { type: 'object', properties: { id: { type: 'string' }, text: { type: 'string' }, shape: { type: 'string', enum: ['box', 'round'] } }, required: ['text'] },
-                  ],
-                },
-              },
-              edges: {
-                type: 'array',
-                description: 'sketch 的连线（带箭头）：from、to 填节点的 id 或字，text 写两三个字的关系词，dash 为 true 画虚线。最多 40 条',
-                items: {
-                  type: 'object',
-                  properties: { from: { type: 'string' }, to: { type: 'string' }, text: { type: 'string' }, dash: { type: 'boolean' } },
-                  required: ['from', 'to'],
-                },
-              },
-              groups: {
-                type: 'array',
-                description: 'sketch 的分组：nodes 列出组里的节点，text 是组名，画成虚线框',
-                items: {
-                  type: 'object',
-                  properties: { nodes: { type: 'array', items: { type: 'string' } }, text: { type: 'string' } },
-                  required: ['nodes'],
-                },
-              },
-              dir: { type: 'string', enum: ['LR', 'TB'], description: 'sketch：从左往右（LR）还是从上往下（TB）排；不写时四层以内从左往右' },
-              path: { type: 'string', description: 'figure：图的文件路径（PNG、JPG、SVG；相对路径按当前项目目录）' },
-              w: { type: 'number', description: 'sketch 旧写法：坐标范围的宽，默认 600' },
-              h: { type: 'number', description: 'sketch 旧写法：坐标范围的高，默认 300' },
-              shapes: {
-                type: 'array',
-                description: 'sketch 旧写法（尽量用 nodes/edges/groups）：形状，坐标都在 w × h 里：line（pts 折线，arrow 画箭头，dash 虚线，text 写在中段旁）、curve（pts，过这些点的平滑曲线）、rect（x、y、w、h，text 写在框中间）、ellipse（cx、cy、rx、ry，text）、text（x、y 是这行字的左端、竖直居中，size 字号默认 20）、axes（x、y、w、h 坐标轴，左下角为原点，xlabel、ylabel）',
-                items: {
-                  type: 'object',
-                  properties: {
-                    type: { type: 'string', enum: ['line', 'curve', 'rect', 'ellipse', 'text', 'axes'] },
-                    pts: { type: 'array', items: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2 } },
-                    x: { type: 'number' }, y: { type: 'number' }, w: { type: 'number' }, h: { type: 'number' },
-                    cx: { type: 'number' }, cy: { type: 'number' }, rx: { type: 'number' }, ry: { type: 'number' },
-                    text: { type: 'string' }, size: { type: 'number' }, xlabel: { type: 'string' }, ylabel: { type: 'string' },
-                    arrow: { type: 'string', enum: ['end', 'start', 'both'] },
-                    dash: { type: 'boolean' },
-                  },
-                  required: ['type'],
-                },
-              },
-              box: { type: 'array', items: { type: 'number' }, minItems: 4, maxItems: 4, description: '消息里那一页的图里的像素框 [x0,y0,x1,y1]' },
-            },
-            required: ['type'],
-          },
-        },
-      },
-      required: ['items'],
-    },
-  })
-  await $.tool.register({
-    name: 'ink_show',
-    isDeferred: false,
-    description:
-      '把一个文件推到用户平板的草稿纸上，成为一页，让用户在上面手写、圈画后发回来：推的页进你这个对话所在项目文件夹自己的那本（默认叫「推送 · 文件夹名」，没有就新开一本），用户在这一页上写的发回给你。支持图片（png/jpg）、PDF 和 Word、PPT（用 page 选页）、SVG，以及文本/代码文件（排成一页，page 表示第几个 70 行）。整份文档要让用户翻着写，用 ink_import。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        path: { type: 'string', description: '文件路径（相对路径按当前项目目录解析）' },
-        page: { type: 'number', description: 'PDF、Word、PPT 的页码（从 1 起），或文本文件的第几段 70 行' },
-        title: { type: 'string', description: '在平板上显示的标题' },
-      },
-      required: ['path'],
-    },
-  })
-  await $.tool.register({
-    name: 'ink_snapshot',
-    isDeferred: false,
-    description:
-      '取用户平板草稿纸当前这一页的快照（这一页的图、字帖、书写过程），用于用户在对话里提到「看我草稿纸上写的」之类的时候。返回图片路径，之后用 Read 查看。需要平板上开着草稿纸页面。',
-    inputSchema: { type: 'object', properties: {} },
-  })
-  await $.tool.register({
-    name: 'ink_import',
-    isDeferred: false,
-    description:
-      '把一整份文档导入用户平板的草稿纸，成为一个可以翻页、手写的本子：PDF、PPT/PPTX、Word（DOC/DOCX，用本机 Office 转换）、EPUB、图片、Markdown 和纯文本。同一个文件再导入，会原地更新原来那本：页按内容对齐，用户的手写跟着对应的页走，平板上能对比新旧版、看到改动处。' +
-      '改已导入的文档：动手前先调 ink_edit（它问用户覆盖还是另存，并先备份），按它返回的路径改完，再用这个工具导入改好的那个文件：覆盖的导入原文件；另存的导入 ink_edit 新建的那个文件，平板上那本自动换成它（不用 replace）。然后用 ink_reply 的 result 回报采纳的修改建议改成了没有。用户在对话里打字让你改已导入的文档也一样。' +
-      '不经 ink_edit 另存成新文件名的新版本（如 v47 → v48）用 replace 指定替换哪本。只想推某一页让用户圈画时用 ink_show。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        path: { type: 'string', description: '文件路径（相对路径按当前项目目录解析）' },
-        title: { type: 'string', description: '在平板上显示的名字，默认用文件名' },
-        replace: { type: 'string', description: '用这个文件替换草稿纸里已有的哪本（本子名字），笔迹保留、可对比新旧版' },
-        as_new: { type: 'boolean', description: '即使导入过，也另建一本' },
-      },
-      required: ['path'],
-    },
-  })
-  await $.tool.register({
-    name: 'ink_scan',
-    isDeferred: false,
-    description:
-      '检测用户草稿纸上一整本的内容：把一本里写过字的每一页（文档页/推送页连同用户的手写、你之前的批注）在电脑上画成图，返回各页图片路径和书写过程，之后用 Read 逐页看。用户说「我在好几页上写了」「看看整本」或想知道用户在哪些页留了意见时用。不需要平板开着。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        nb: { type: 'string', description: '本子：名字（如 PPT 文件名、推送的页所在的「推送 · 文件夹名」）或 id（scratch=草稿本，book:文件名.pdf）；省略则为平板当前打开的本子' },
-        pages: { type: 'array', items: { type: 'number' }, description: '只看这些页（从 1 起）；省略则为所有写过字的页' },
-        only_new: { type: 'boolean', description: '只要上次看过之后有新笔迹的页' },
-        region: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: '配合单独一页：只截页面坐标 y0–y1 这一段并放大' },
-      },
-    },
-  })
-  await $.tool.register({
-    name: 'ink_confirm',
-    isDeferred: false,
-    description:
-      '图里清晰可辨时直接以图为准。只有图里本身读不准、又关系到意思的字迹（字、符号、下标、数字），才在平板上弹确认卡片：附那一块的截图、你的读法和候选，用户点选或手写更正。会等用户回答（最多约 45 秒），返回用户的读法；没等到就先按你的理解继续，用户之后的回答作为新消息送来。一次可问几处。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        submission: { type: 'string', description: '【草稿纸】消息里的 submission 编号；省略则为平板当前那一页' },
-        page: { type: 'number', description: '整本检测消息里的页码（从 1 起）' },
-        questions: {
-          type: 'array',
-          minItems: 1,
-          maxItems: 6,
-          items: {
-            type: 'object',
-            properties: {
-              anchor: { type: 'string', description: '笔迹编号，如 g3' },
-              box: { type: 'array', items: { type: 'number' }, minItems: 4, maxItems: 4, description: '没有编号时：图里的像素框 [x0,y0,x1,y1]' },
-              guess: { type: 'string', description: '你的读法' },
-              options: { type: 'array', items: { type: 'string' }, description: '其他候选读法' },
-              question: { type: 'string', description: '想问的话，如「这里是 ρ 还是 p？」' },
-            },
-          },
-        },
-      },
-      required: ['questions'],
-    },
-  })
-  await $.tool.register({
-    name: 'ink_ask',
-    isDeferred: false,
-    description:
-      '在用户平板的草稿纸顶上发一张问话卡片。能写在纸上的都写在纸上（用 ink_reply），只有两种情况才用它：要用户回答才能继续的问题（question，可带 0–4 个短选项；用户点一个，或用笔在卡片上手写），和纸上放不下的结果（result）。别的对话内容不发到平板。' +
-      '问题卡片会等用户回答约一分半：点了选项，返回那个选项的原文；手写的，返回一张图的路径，用 Read 看图读出用户写的。一分半还没答，就停在这里等着，不要替用户选；卡片留在平板上，用户答了，答案会作为一条新消息（【草稿纸·回答】）送来。' +
-      '用户也可能点「忽略」不答：返回会告诉你，忽略了的问题不要再问。' +
-      '结果卡片发出去就返回，用户看完点「知道了」它就消失，不用等。平板没打开草稿纸时卡片不发，马上告诉你：改在对话里问、在对话里说。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        question: { type: 'string', description: '要用户回答的一句话（问题卡片）；和 result 只给一个' },
-        options: { type: 'array', items: { type: 'string' }, maxItems: 4, description: '0–4 个短选项（几个字），用户点一个；不给就只能手写回答' },
-        handwrite: { type: 'boolean', description: '能不能用笔在卡片上手写回答，默认能；只许点选项时填 false（这时要给 options）' },
-        result: { type: 'string', description: '纸上放不下的结果（结果卡片，可多段，用 \\n 换行）；和 question 只给一个' },
-      },
-    },
-  })
-  await $.tool.register({
-    name: 'ink_edit',
-    isDeferred: false,
-    description:
-      '改用户电脑上一份已导入草稿纸的文档之前先调它（用户交上来的文档页对应的原文件，或用户在对话里点名的）：每一轮动手改之前调一次；一次只办一个文件，这一轮要改同一个文件的几处合起来只调一次，要改两个文件就调两次，下一轮再改再调。' +
-      '不带 mode：在用户平板顶上问「覆盖原文件，还是另存一份？」，等用户点选约一分半。用户还没选，就停在这里等着，不要替用户选，也不要先动这个文件；用户选了，会作为一条新消息送来，到时带上 mode 再调一次。用户点了「忽略」，这次就不改这个文件。平板没打开草稿纸时马上告诉你：在对话里问用户，再带上 mode 调。' +
-      '带 mode 就不弹卡片，直接办：overwrite 先备份原文件，然后你改原文件本身；saveas 在原文件旁边另存一份（如 v47 → v48），返回新文件的路径，你改这个新文件，原文件不要动。有了备份，用户在平板上能撤回。' +
-      '按返回的路径改完：用 ink_import 导入改好的那个文件（平板上那本原地换成新版；另存的，那本换成新文件），采纳的修改建议再用 ink_reply 的 result 逐条回报改成了没有。' +
-      '用户在对话里打字让你改已导入的文档也一样先调它：用户已经说了覆盖还是另存，就带上 mode；没说的，在对话里问用户。' +
-      '备份在草稿纸数据文件夹（消息里图片所在 submissions 的上一层）的 keep 里：用户要找回旧版或第一次改之前的原件时去那里拿；拿回来要盖掉现在这份时，也算改文件，照样先调它，再拿备份的内容覆盖。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        path: { type: 'string', description: '要改的那个原文件的路径（相对路径按当前项目目录解析）' },
-        mode: {
-          type: 'string',
-          enum: ['overwrite', 'saveas'],
-          description: '用户已经说了时填：overwrite 覆盖原文件（先备份），saveas 另存一份（改新文件）。不填就在平板上问用户',
-        },
-      },
-      required: ['path'],
-    },
-  })
+  const tools = forClaude(TOOL_TEXT) as Record<string, Omit<Tool, 'name'>>
+  for (const [name, tool] of Object.entries(tools)) {
+    await $.tool.register({ name, ...tool })
+  }
   await $.command.register({
     name: 'ink',
     description: '手写草稿纸：显示平板二维码和连接状态；/ink here 让平板上开着的那本发到这个对话；/ink stop 停止服务',
@@ -628,6 +506,7 @@ async function registerTools($: Engine) {
 // 启动：取会话 ID、注册工具、连服务、开始轮询。会话开始时调用；插件在会话中途被重新加载时
 // 不会再有「会话开始」，所以用户输入、一轮开始/结束、调用工具或 /ink 时也都补一次。
 async function ensureStarted($: Engine, cwd?: string) {
+  if (ctx.tokenFile) await prepareWsl($)
   if (ctx.started) return
   ctx.started = true
   try {
@@ -649,7 +528,8 @@ async function ensureStarted($: Engine, cwd?: string) {
 }
 
 export const register: Register = (on, options) => {
-  ctx.base = String(options.server_url || 'http://127.0.0.1:8765').replace(/\/+$/, '')
+  ctx.base = String(options.server_url || DEFAULT_URL).replace(/\/+$/, '')
+  ctx.tokenFile = String(options.token_file || '').trim()
   ctx.serverCommand = String(options.server_command || '').trim()
   ctx.offerFiles = String(options.offer_new_files ?? 'true') !== 'false'
 
@@ -712,7 +592,7 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: 'Write' }, async ($, e, next) => {
     const done = await next(e)
     const path = (e as unknown as { file_path?: unknown }).file_path
-    if (ctx.offerFiles && typeof path === 'string' && OFFER_EXT.test(path)) ctx.written.add(absPath(path))
+    if (ctx.offerFiles && typeof path === 'string' && OFFER_EXT.test(path)) ctx.written.add(localPath(path))
     return done
   })
 
@@ -721,7 +601,10 @@ export const register: Register = (on, options) => {
     const composed = await next(e)
     const st = await read($, status)
     if (!st.online || !ctx.protocol) return composed
-    return { sections: [...composed.sections, { id: 'inkpad:protocol', text: ctx.protocol, scope: 'session' as const }] }
+    const text = ctx.distro ? ctx.protocol + '\n这个对话在 WSL 里，草稿纸服务在 Windows 上。' +
+      '\n消息里仍用 Windows 写法的路径，读之前把 X:\\… 换成 /mnt/x/…，把 \\\\wsl.localhost\\' + ctx.distro + '\\… 换成 /…。' +
+      '\n交给 ink_ 工具的路径照 WSL 里平常的写法给就行。' : ctx.protocol
+    return { sections: [...composed.sections, { id: 'inkpad:protocol', text, scope: 'session' as const }] }
   })
 
   // 读取草稿纸投递的图片不必每次问
@@ -829,7 +712,7 @@ export const register: Register = (on, options) => {
     const id = String(r.data.id)
     if (!r.data.tabletOnline) {
       await call($, 'POST', '/bridge/confirm-wait', { id, wait: 0, last: true })
-      return { result: '平板现在没打开草稿纸：确认卡片已经留在那一页，用户打开后回答会作为新消息发来。先按你的理解继续，并在回复里标明哪处是推测的。' }
+      return { result: '平板现在没打开草稿纸：确认卡片已经留在那一页，用户打开后回答会作为新消息发来。有要紧读法分歧的地方等回答再答。其余地方先按你的理解继续，并在回复里标明哪处是推测的。' }
     }
     $.ui.toast('在平板上确认字迹')
     return { result: await waitConfirm($, id) }
@@ -888,6 +771,7 @@ export const register: Register = (on, options) => {
     if (e.args.trim() === 'here' && ctx.sid) await call($, 'POST', '/bridge/claim', { sid: ctx.sid })
     if (!(await ensureServer($))) {
       await setStatus($, { online: false })
+      if (ctx.distro) return { text: '没有连上草稿纸。请先在 Windows 上启动服务，并检查插件里的本机令牌文件路径。' }
       return { text: '草稿纸服务没有运行，也没能自动启动。检查 inkpad 插件的 server_command 设置，或手动运行 inkthink 文件夹里的 start.bat。' }
     }
     ctx.serverWanted = true

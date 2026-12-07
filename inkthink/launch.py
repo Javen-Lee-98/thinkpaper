@@ -1,11 +1,12 @@
 """在后台启动 InkThink 中转服务（不占窗口，关掉 Claude Code 也继续运行），然后退出。
 
-inkpad 插件的 /ink 命令调用它；服务已经在运行就什么也不做。输出写到 data/server.log。
+inkpad 插件的 /ink 命令调用它；服务已经在运行就什么也不做。输出默认写到 data/server.log，带 --data 时写到指定目录里的 server.log。
 其余参数原样交给 server.py（例如 --port 8766）。
 
 Windows 上经 WMI 启动：服务进程挂在系统的 WMI 服务下面，不是哪个 Claude Code 对话的子孙进程，
 对话或 VS Code 窗口关掉、Claude Code 清理它启动过的进程时都不会连带结束它。
 """
+import argparse
 import json
 import os
 import subprocess
@@ -67,15 +68,19 @@ def main():
     extra = sys.argv[1:]
     auto = "--auto" in extra  # 插件发现服务停了、自动重启时带上：用户自己停过的不重启
     extra = [a for a in extra if a != "--auto"]
-    if auto and (ROOT / "data" / "stopped.flag").exists():
+    parser = argparse.ArgumentParser(add_help=False)  # 和 server.py 一样认缩写（--da），不然两边的数据目录对不上
+    parser.add_argument("--data")
+    args, _ = parser.parse_known_args(extra)
+    data = (ROOT / args.data).resolve() if args.data else ROOT / "data"
+    if auto and (data / "stopped.flag").exists():
         print("stopped by user")
         return 0
     p = port(extra)
     if alive(p):
         print("already running")
         return 0
-    (ROOT / "data").mkdir(exist_ok=True)
-    log = ROOT / "data" / "server.log"
+    data.mkdir(parents=True, exist_ok=True)
+    log = data / "server.log"
     how = "wmi"
     if sys.platform != "win32" or not start_via_wmi(extra, log):
         how = "detached"

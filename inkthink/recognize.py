@@ -32,6 +32,7 @@ NAMES = {"zh": (("简体", "Simplified"), ("中文", "Chinese")),
          "en": (("English (US)", "English (United States)", "英语(美国)", "英语 (美国)"), ("English", "英语"))}
 _lock = threading.Lock()
 _recognizers = None
+_join_recognizers = None
 
 # 判断「像英文」用的：字母串、成词的字母串（首字母可大写的小写词，或 2 到 5 个大写字母的缩写）、至少 3 个字母的词
 _LETTERS = re.compile(r"[A-Za-z]+")
@@ -88,22 +89,27 @@ def _find(recs, lang):
     return None
 
 
-def _containers():
+def _containers(joined=False):
     """{语种: 设好识别器的 InkRecognizerContainer}，本机没有的语种不在里面。"""
-    global _recognizers
-    if _recognizers is None:
-        recs = list(InkRecognizerContainer().get_recognizers())
-        out = {}
-        for lang in ("zh", "en"):
-            r = _find(recs, lang)
-            if r is not None:
-                rc = InkRecognizerContainer()
-                rc.set_default_recognizer(r)
-                out[lang] = rc
-        if not out:
-            raise RuntimeError("没有中文或英文手写识别器")
+    global _recognizers, _join_recognizers
+    cached = _join_recognizers if joined else _recognizers
+    if cached is not None:
+        return cached
+    recs = list(InkRecognizerContainer().get_recognizers())
+    out = {}
+    for lang in ("zh", "en"):
+        r = _find(recs, lang)
+        if r is not None:
+            rc = InkRecognizerContainer()
+            rc.set_default_recognizer(r)
+            out[lang] = rc
+    if not out:
+        raise RuntimeError("没有中文或英文手写识别器")
+    if joined:
+        _join_recognizers = out
+    else:
         _recognizers = out
-    return _recognizers
+    return out
 
 
 async def _recognize(rc, cont):
@@ -119,38 +125,59 @@ async def _recognize(rc, cont):
             await asyncio.sleep(0.05 * (k + 1))
 
 
-async def _run(groups):
-    rcs = _containers()
+async def _run(groups, split_lines, joined=False):
+    rcs = _containers(joined)
     out = {}
+    count = 0
     for gid, strokes in groups:
-        builder, cont = InkStrokeBuilder(), InkStrokeContainer()
-        for s in strokes:
-            pts = [InkPoint(Point(p[0], p[1]), max(0.05, min(1.0, p[2]))) for p in s["pts"]]
-            cont.add_stroke(builder.create_stroke_from_ink_points(pts, Matrix3x2(1, 0, 0, 1, 0, 0)))
-        got = {}
-        try:
-            for lang, rc in rcs.items():
-                got[lang] = [list(r.get_text_candidates())[:3] for r in await _recognize(rc, cont)]
-        except OSError:
-            continue  # 这一组试了几次还是认不了：只是这一组没有候选，别的组照常（以前一组出错整批都没有）
-        lang, text = choose(len(strokes), got.get("zh"), got.get("en"))
-        if not text or (len(strokes) == 1 and text[0] in SHAPES):
+        rows = list(split_lines(strokes)) if split_lines else [strokes]
+        if not rows:
             continue
-        out[gid] = {"text": text, "lang": lang}
+        count += 1
+        got = {lang: [] for lang in rcs}
+        try:
+            for row in rows:
+                builder, cont = InkStrokeBuilder(), InkStrokeContainer()
+                for s in row:
+                    pts = [InkPoint(Point(p[0], p[1]), max(0.05, min(1.0, p[2]))) for p in s["pts"]]
+                    cont.add_stroke(builder.create_stroke_from_ink_points(pts, Matrix3x2(1, 0, 0, 1, 0, 0)))
+                for lang, rc in rcs.items():
+                    got[lang].extend(list(r.get_text_candidates())[:3] for r in await _recognize(rc, cont))
+        except OSError:
+            pass  # 这一组有行识别失败，就不给残缺的候选。
+        else:
+            n = sum(map(len, rows))
+            lang, text = choose(n, got.get("zh"), got.get("en"))
+            if text and not (n == 1 and text[0] in SHAPES):
+                out[gid] = {"text": text, "lang": lang}
+        if count >= MAX_GROUPS:
+            break
     return out
 
 
-def recognize_lang(groups):
-    """groups: [(组编号, [笔迹])]。返回 {组编号: {"text": [最可能的读法, 备选…], "lang": 语种}}（语种见 choose）；识别不了就返回 {}。"""
-    if not AVAILABLE or not groups:
+async def _batches(groups, split_lines, joined):
+    if not joined:
+        return await _run(groups, split_lines)
+    if not groups:
+        return await _run(joined, None, joined=True)
+    # 单组和合认各用自己的识别器，可以同时做；一串只装一个笔迹容器，不再拆行。
+    # 合认失败也要交出单组的读法。串用组号元组作键，和单组编号不会相撞。
+    batches = await asyncio.gather(_run(groups, split_lines), _run(joined, None, joined=True), return_exceptions=True)
+    return {key: value for batch in batches if isinstance(batch, dict) for key, value in batch.items()}
+
+
+def recognize_lang(groups, split_lines=None, *, joined=()):
+    """按传入的优先顺序认最多 MAX_GROUPS 个有字的组。split_lines 提供去掉记号后的各行；
+    joined 里的每串笔迹整体认一次。结果按组编号或一串组号的元组取，值是 {"text": [读法, 备选…], "lang": 语种}。"""
+    if not AVAILABLE or not (groups or joined):
         return {}
     with _lock:  # 识别器不是线程安全的
         try:
-            return asyncio.run(_run(groups[:MAX_GROUPS]))
+            return asyncio.run(_batches(groups, split_lines, joined))
         except Exception:  # noqa: BLE001 - 识别只是锦上添花，出错就不给候选
             return {}
 
 
-def recognize(groups):
+def recognize(groups, split_lines=None):
     """groups: [(组编号, [笔迹])]。返回 {组编号: [最可能的读法, 备选…]}（已按判断出的语种认）；识别不了就返回 {}。"""
-    return {gid: r["text"] for gid, r in recognize_lang(groups).items()}
+    return {gid: r["text"] for gid, r in recognize_lang(groups, split_lines).items()}

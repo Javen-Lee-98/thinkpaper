@@ -73,15 +73,15 @@ async function sameAsFile() {
   return { ok, ui, file };
 }
 
-// 1. 打开抽屉：草稿本在最上面（2026-11-18 起它也有「⋯」，里面只有「复制这本…」）；自己的本子、推送本子和书有，「⋯」菜单里第一项是「放进文件夹…」
+// 1. 打开抽屉：草稿本在最上面（2026-11-18 起它也有「⋯」，里面有「复制这本…」和「存到平板…」）；自己的本子、推送本子和书有，「⋯」菜单里第一项是「放进文件夹…」
 await drawer(true);
 let L = await list();
 T.ok('还没有文件夹：草稿本在最上面，下面是自己的本子、推送本子（排在里面，不钉在上面）和书', JSON.stringify(short(L)) === JSON.stringify(['草稿本', '随笔', '想法', '读书笔记', PUSH, '例会_v47']), short(L));
 T.ok('每一本都有「⋯」（草稿本、推送本子也有）', L.filter((r) => r.nb).every((r) => r.more) && L.some((r) => r.nb.startsWith('board:') && r.more), L);
 await tap(rowSel(P1) + ' .nb-more', 300);
 const menu1 = await js(`[...document.querySelectorAll('#nbMenu button')].map((b) => b.dataset.act + ':' + b.textContent)`);
-T.ok('「⋯」点开的菜单：移入文件夹…、上移、下移（2026-11-18）、改名…、复制这本…（2026-11-18）、删除这本…',
-  JSON.stringify(menu1) === JSON.stringify(['folder:移入文件夹…', 'up:上移', 'down:下移', 'rename:改名…', 'copy:复制这本…', 'delete:删除这本…']), menu1);
+T.ok('「⋯」点开的菜单：移入文件夹…、上移、下移（2026-11-18）、改名…、复制这本…、存到平板…、删除这本…',
+  JSON.stringify(menu1) === JSON.stringify(['folder:移入文件夹…', 'up:上移', 'down:下移', 'rename:改名…', 'copy:复制这本…', 'pad:存到平板…', 'delete:删除这本…']), menu1);
 await tap(rowSel(P1) + ' .nb-more', 300); // 再点一下收起
 T.ok('抽屉底部「＋ 新建本子…」旁边是「＋ 新建文件夹…」（文字按钮）', (await T.text('#actNewFolder')) === '＋ 新建文件夹…'
   && (await js(`document.querySelector('#actNewFolder').parentElement === document.querySelector('#actNewNb').parentElement`)));

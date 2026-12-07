@@ -20,7 +20,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent  # inkthink/
 sys.path.insert(0, str(ROOT))
 
-PS_LIST = ("Get-CimInstance Win32_Process -Filter \"Name='python.exe' OR Name='pythonw.exe'\" | "
+PS_LIST = ("[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $ErrorActionPreference = 'Stop'; "
+           "Get-CimInstance Win32_Process -Filter \"Name='python.exe' OR Name='pythonw.exe'\" | "
            "Select-Object ProcessId, CommandLine, @{n='Started';e={$_.CreationDate.ToString('MM-dd HH:mm:ss')}} | ConvertTo-Json -Compress")
 
 
@@ -29,21 +30,59 @@ def norm(s):
     return str(s).replace('"', "").replace("/", "\\").lower()
 
 
+def server_args(cmdline, root):
+    """按 Windows 的引号规则取参数，保留路径中的空格、大小写和末尾的反斜杠。"""
+    if not cmdline:
+        return []
+    if sys.platform == "win32":
+        import ctypes
+        count = ctypes.c_int()
+        split = ctypes.windll.shell32.CommandLineToArgvW
+        split.restype = ctypes.POINTER(ctypes.c_wchar_p)
+        ptr = split(cmdline, ctypes.byref(count))
+        if not ptr:
+            raise ctypes.WinError()
+        try:
+            args = ptr[:count.value]
+        finally:
+            ctypes.windll.kernel32.LocalFree(ctypes.cast(ptr, ctypes.c_void_p))
+    else:
+        try:
+            args = [arg.removeprefix('"').removesuffix('"') for arg in shlex.split(cmdline, posix=False)]
+        except ValueError:
+            return []
+    server = norm(Path(root) / "server.py")
+    for i, arg in enumerate(args):
+        if norm(arg) == server:
+            return args[i + 1:]
+    return []
+
+
 def is_ours(cmdline, root=ROOT):
-    """这条命令行是不是这个文件夹的正式服务：跑的是 root\\server.py，--log 后面紧跟 root\\data\\server.log。"""
-    try:
-        args = [norm(a) for a in shlex.split(str(cmdline), posix=False)]  # 带空格的路径在引号里，算一个参数
-    except ValueError:
-        return False
-    server, log = norm(Path(root) / "server.py"), norm(Path(root) / "data" / "server.log")
-    return server in args and any(a == "--log" and b == log for a, b in zip(args, args[1:]))
+    """只认这个文件夹的 server.py 和它自己的日志。"""
+    args = server_args(cmdline, root)
+    log = norm(Path(root) / "data" / "server.log")
+    return any(a == "--log" and norm(b) == log for a, b in zip(args, args[1:]))
+
+
+def extra_args(cmdline, root=ROOT):
+    """launch.py 会自己加日志参数，其余的照原样交回去。"""
+    args = iter(server_args(cmdline, root))
+    extra = []
+    for arg in args:
+        if arg == "--log":
+            next(args, None)
+        else:
+            extra.append(arg)
+    return extra
 
 
 def list_python():
     """这台电脑上所有 python 进程：[{pid, cmd, started}]。只支持 Windows；别的系统返回空表。"""
     if sys.platform != "win32":
         return []
-    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", PS_LIST], capture_output=True, timeout=60)
+    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", PS_LIST],
+                       capture_output=True, timeout=60, check=True)
     text = r.stdout.decode("utf-8", "replace").strip()
     if not text:
         return []
@@ -66,26 +105,34 @@ def main(argv=None, list_procs=list_python, stop_proc=stop, start=None, alive=No
         out("这个脚本现在只支持 Windows。")
         return 2
     import launch  # noqa: PLC0415 - 和 /ink 用同一个启动办法、同一个端口
-    alive = alive or (lambda: launch.alive(launch.port([])))
-    start = start or (lambda: subprocess.run([sys.executable, str(ROOT / "launch.py")], cwd=ROOT).returncode)
-    mine = ours(list_procs())
+    try:
+        mine = ours(list_procs())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        out("没能列出服务进程，无法确认原来的参数。")
+        return 1
+    extra = extra_args(mine[0]["cmd"]) if mine else []
+    alive = alive or launch.alive
+    start = start or (lambda args: subprocess.run([sys.executable, str(ROOT / "launch.py"), *args], cwd=ROOT).returncode)
     out(f"这个文件夹的服务进程有 {len(mine)} 个（虚拟环境的 Python 会带一个启动它的壳，平时是 2 个）：")
     for p in mine:
         out(f"  进程 {p['pid']}，{p['started']} 起的")
+    if extra:
+        out("重启后照原来的参数起：" + subprocess.list2cmdline(extra))
     if "--yes" not in argv:
         out("只是列出来，什么都没动。确认要重启就加上 --yes（平板会断开几秒）。")
         return 0
+    port = launch.port(extra)
     for p in mine:
         stop_proc(p["pid"])
     for _ in range(40):  # 等端口真的放开
-        if not alive():
+        if not alive(port):
             break
         time.sleep(0.25)
     else:
         out("停了这几个进程，服务却还在应答：可能还有别的进程占着这个端口，没有再启动。")
         return 1
-    code = start()
-    if code != 0 or not alive():
+    code = start(extra)
+    if code != 0 or not alive(port):
         out(f"服务没能启动，看 {ROOT / 'data' / 'server.log'}")
         return 1
     out("服务重新起来了。平板上要用新的页面脚本，记得在平板上重新加载页面。")

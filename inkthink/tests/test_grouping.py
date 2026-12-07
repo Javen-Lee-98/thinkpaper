@@ -8,6 +8,7 @@ tests/fixtures/grouping.json，这里（FixtureTest）和浏览器测试 tests/b
 import json
 import math
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,7 +19,6 @@ import inksheet  # noqa: E402
 import pages  # noqa: E402
 import prompt  # noqa: E402
 import recognize  # noqa: E402
-import server  # noqa: E402
 
 T = 1_700_000_000_000
 H = 40  # 字高（页面单位）
@@ -279,6 +279,87 @@ def fixture_cases():
     qq = word("q", end_of([dt]) + 3000, 100, 300, 4, red=True)
     case("page_mix", "一页：英文一行（词中间停过 2.5 秒、词间停过 3 秒）、下一行（擦掉一笔）、回头补的一点、红笔问题",
          [e1 + e2 + e3 + [dt], nx, qq], late=[dt])
+    def chars(prefix, t, n, y=100, x=100):
+        return [s for j in range(n) for s in hanzi(f"{prefix}{j}_", t + 650 * j, x + 44 * j, y)]
+
+    pair = chars("a", T, 2)
+    mt = end_of(pair) + 200
+    bar = _stroke("underline", mt, [(96, 146), (244, 146)])
+    tail = chars("b", end_of([bar]) + 2200, 3, x=188)
+    case("interrupted_by_underline", "两字后马上画长横，停两秒接写三字：五字同组，长横有自己的编号", [pair + tail, [bar]])
+    wave = _stroke("wave", mt, [(96 + 8 * j, 146 + 4 * (j % 2)) for j in range(19)])
+    case("wavy_underline", "字底一条波浪线，起伏仍在字框外", [pair, [wave]])
+    lower = chars("c", end_of([bar]) + 200, 6, y=174)
+    case("underline_then_next_row", "画线后马上换行，三者原在同一个时间组，下行伸出线尾", [pair, [bar], lower])
+    upper = chars("u", T, 3)
+    full_bar = _stroke("under", end_of(upper) + 150, [(98, 146), (239, 146)])
+    lower = chars("v", end_of([full_bar]) + 200, 3, y=178)
+    case("underline_equal_rows", "画完长下划线后马上另起同宽的一行，两行都在线的范围里", [upper, [full_bar], lower])
+
+    three = chars("t", T, 3)
+    leader = _stroke("leader", end_of(three) + 150, [(238, 121), (260, -70)])
+    for s in three + [leader]:
+        s["c"] = "r"
+    case("external_leader", "三字旁边一笔很高的红引线，字框不含引线", [three, [leader]])
+    under = _stroke("under", end_of(three) + 60, [(96, 146), (252, 146)], red=True)
+    case("two_external_marks", "三字旁同时有伸过字框的下划线和引线，各自可当锚点", [three, [under], [leader]])
+    numerator = chars("n", T, 2)
+    fraction = _stroke("frac", end_of(numerator) + 150, [(95, 146), (190, 146)])
+    denominator = chars("d", end_of([fraction]) + 200, 2, y=159)
+    case("fraction_bar", "分数线上下都有字，整式保留", [numerator + [fraction] + denominator])
+    root = _stroke("root", T, [(85, 119), (91, 116), (97, 131), (103, 94)])
+    roof = _stroke("roof", T + 150, [(103, 94), (241, 94)])
+    case("radical_roof", "分两笔写的根号和顶横，下面有字", [[root, roof] + chars("v", T + 300, 3, x=105)])
+    horizontals = [_stroke(f"h{j}_{k}", T + 600 * j + 150 * k,
+                           [(100 + 44 * j, 130 - 9 * k), (134 + 44 * j, 130 - 9 * k)])
+                   for j in range(3) for k in range(j + 1)]
+    case("horizontal_characters", "连写一二三，字内的长横保留", [horizontals])
+    vertical = _stroke("stem", end_of(pair) + 100, [(120, 90), (120, 175)])
+    case("character_stem", "补在字里面的一长竖，与横笔相交", [pair + [vertical]])
+    left = _stroke("left", T, [(95, 44), (83, 69), (78, 120), (83, 171), (95, 196)])
+    inside = chars("p", T + 300, 2)
+    right = _stroke("right", end_of(inside) + 100, [(189, 44), (202, 69), (207, 120), (202, 171), (189, 196)])
+    case("parenthesized_text", "一对高括号包着字", [[left] + inside + [right]])
+    case("single_curved_bracket", "只写一侧高括号，不能当作直引线", [[left] + inside])
+
+    def red_row(prefix, t, x, y, n, height, pitch):
+        row = []
+        for j in range(n):
+            glyph = hanzi(f"{prefix}{j}_", t + 650 * j, 0, y, size=height, red=True)
+            for s in glyph:
+                for p in s["pts"]:
+                    p[0] = x + j * pitch + p[0] * pitch / height
+            row.extend(glyph)
+        return row
+
+    def red_wave(sid, t, x, y, width, height):
+        pts = [(x + width * j / 32, y + height / 2 * math.sin(j * math.pi / 8)) for j in range(33)]
+        return _stroke(sid, t, pts, red=True)
+
+    wave = red_wave("wave", T, 40, 140, 666, 45)
+    pair = red_row("a", end_of([wave]) + 800, 672, 116, 2, 74, 48)
+    tail = red_row("b", end_of(pair) + 3000, 768, 116, 3, 74, 40)
+    case("wave_at_text_tip", "Two characters at the wave tip, three more after a pause",
+         [[wave], pair + tail])
+
+    three = red_row("c", T, 400, 100, 3, 40, 45)
+    arc = _stroke("arc", end_of(three) + 150, [(407, 129), (404, 158), (394, 181), (374, 200), (347, 209)], red=True)
+    wave1 = red_wave("wave1", end_of([arc]) + 150, 118, 265, 345, 34)
+    wave2 = red_wave("wave2", end_of([wave1]) + 150, 193, 300, 250, 22)
+    case("waves_below_annotation", "Three characters with a curved leader and two waves below",
+         [three + [arc], [wave1], [wave2]])
+
+    upper = chars("n", T, 6)
+    bar = _stroke("frac", end_of(upper) + 150, [(98, 146), (354, 146)])
+    lower = chars("d", end_of([bar]) + 150, 6, y=178)
+    case("long_fraction_bar", "Five character heights wide with a row on each side", [upper + [bar] + lower])
+    roof = _stroke("roof", T, [(98, 92), (354, 92)])
+    case("long_overline", "A long overline above a single row", [[roof] + chars("v", T + 150, 6)])
+    # 一笔连写的长单词：又宽又扁（宽 300、高 30），但上上下下走的路是宽度的三倍多。它不是线，不能从这一行里拆出去。
+    lead = chars("k", T, 3)
+    x0 = max(p[0] for s in lead for p in s["pts"]) + 12
+    cursive = _stroke("cursive", end_of(lead) + 300, [(x0 + 10 * j, 105 + (30 if j % 2 else 0)) for j in range(31)])
+    case("one_stroke_cursive_word", "A wide, flat word written in one stroke stays with its line", [lead + [cursive]])
     for c in cases:  # 和平板存的一样：坐标留一位小数
         for s in c["strokes"]:
             s["pts"] = [[round(p[0], 1), round(p[1], 1), p[2], p[3]] for p in s["pts"]]
@@ -314,7 +395,11 @@ class FixtureTest(unittest.TestCase):
     def test_server_groups_as_expected(self):
         names = [c["name"] for c in self.fx["cases"]]
         for name in ("pause_in_word", "late_dot_and_bar", "two_lines", "two_colors", "far_apart", "bracket_and_text",
-                     "line_and_text", "drawing_and_text", "chinese_line", "english_line"):
+                     "line_and_text", "drawing_and_text", "chinese_line", "english_line", "interrupted_by_underline",
+                     "external_leader", "fraction_bar", "radical_roof", "horizontal_characters", "parenthesized_text",
+                     "single_curved_bracket", "wavy_underline", "underline_then_next_row", "two_external_marks",
+                     "character_stem", "underline_equal_rows", "wave_at_text_tip", "waves_below_annotation",
+                     "long_fraction_bar", "long_overline", "one_stroke_cursive_word"):
             self.assertIn(name, names)
         for c in self.fx["cases"]:
             with self.subTest(c["name"]):
@@ -323,6 +408,12 @@ class FixtureTest(unittest.TestCase):
                 self.assertEqual([g.get("late", 0) for g in gs], c["expect"]["late"])
                 self.assertEqual([g["tw"] for g in gs], c["expect"]["tw"])
                 self.assertEqual([g["t1"] for g in gs], [end_of(g["strokes"]) for g in gs])  # t1 连补的笔画在内
+                by_id = {s["id"]: s for s in c["strokes"]}
+                for g, expected in zip(gs, c["expect"]["groups"]):
+                    ss = [by_id[sid] for sid in expected]
+                    self.assertEqual(g["t0"], min(s["t0"] for s in ss))
+                    self.assertEqual({g["c"]}, {s.get("c", "") for s in ss})
+                    self.assertEqual(g["bbox"], inksheet._union([pages.stroke_box(s) for s in ss]))
 
 
 class SentGroupsTest(unittest.TestCase):
@@ -364,14 +455,16 @@ class SentGroupsTest(unittest.TestCase):
         tg = self.tablet_groups(a + b)
         seen = {}
 
-        def fake(groups):
+        def fake(groups, split_lines, *, joined=()):
             for gid, ss in groups:
-                seen[gid] = sorted(s["id"] for s in ss)
+                seen[gid] = sorted(s["id"] for line in split_lines(ss) for s in line)
             return {"g2": {"text": ["action", "auction"], "lang": "en"}}
         old = (recognize.AVAILABLE, recognize.recognize_lang)
         recognize.AVAILABLE, recognize.recognize_lang = True, fake
         try:
-            server.App.attach_reco(SimpleNamespace(), "scratch", 0, tg, page={"strokes": a + b})
+            from tests.test_server import make_app
+            with tempfile.TemporaryDirectory() as tmp:
+                make_app(tmp).attach_reco("scratch", 0, tg, page={"strokes": a + b})
         finally:
             recognize.AVAILABLE, recognize.recognize_lang = old
         self.assertEqual(seen, {"g1": sorted(s["id"] for s in a), "g2": sorted(s["id"] for s in b)})
@@ -449,7 +542,7 @@ class LanguageTest(unittest.TestCase):
     def test_message_says_how_it_was_read(self):
         self.assertEqual(prompt.fmt_reco({"reco": ["今天"], "reco_lang": "zh-only"}), "｜电脑识别（只按中文认）：「今天」")
         self.assertEqual(prompt.fmt_reco({"reco": ["coffee"], "reco_lang": "en", "ocr": "coffee"}),
-                         "｜电脑识别：Windows（按英文认）「coffee」；PP-OCR「coffee」")
+                         "｜电脑识别（按英文认）：「coffee」")
         self.assertEqual(prompt.fmt_reco({"reco": ["今天"]}), "｜电脑识别：「今天」")     # 旧的投递没有语种：照旧
         # 「只按中文认」是什么意思：2026-11-16 规则瘦身起只在书写过程里真出现时带一句（prompt.timeline_hints），固定说明里没有
         g = {"id": "g1", "t0": 0, "t1": 1000, "n": 2, "bbox": [0, 0, 10, 10], "reco": ["今天"], "reco_lang": "zh-only"}

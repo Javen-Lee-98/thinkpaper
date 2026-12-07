@@ -138,7 +138,7 @@ await tap('#newNbCancel', 400);
 await drawer(true);
 await tap(`#nbList .nb-item[data-nb=${JSON.stringify(P1)}] .nb-more`, 400);
 const menuEn = await js(`[...document.querySelectorAll('#nbMenu button')].map((b) => b.textContent)`);
-T.ok('英文：「⋯」里是 Move up、Move down', same(menuEn, ['Move to folder…', 'Move up', 'Move down', 'Rename…', 'Copy notebook…', 'Delete notebook…']), menuEn);
+T.ok('英文：「⋯」里是 Move up、Move down', same(menuEn, ['Move to folder…', 'Move up', 'Move down', 'Rename…', 'Copy notebook…', 'Save to tablet…', 'Delete notebook…']), menuEn);
 await T.shot('7-en-menu.png');
 const en = await js(`['已调整顺序', '已移回原处', '已在「课题」里新建「笔记」', '已新建「笔记」（那个文件夹已经不在了，放在了外面）', '草稿本无法移动', '文件夹里不能再放文件夹',
   '无法移动：草稿本无法移动'].map((s) => window.InkLang.t(s))`);

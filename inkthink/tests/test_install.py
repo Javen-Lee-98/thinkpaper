@@ -348,8 +348,7 @@ class VenvStepTest(Base):
         self.assertIn(b"include-system-site-packages = false\r\n", cfg)
         self.assertIn(b"version = 3.12.1\r\n", cfg)
         self.assertTrue(i.flipped)
-        self.assertEqual([x[2] for x in i.borrowed], [("rapidocr", "onnxruntime")])  # 改之前能用，记下来补装
-        self.assertIn("RapidOCR", r.zh)
+        self.assertNotIn("RapidOCR", r.zh)
 
     def test_broken_venv(self):
         self.make_venv()
@@ -392,22 +391,13 @@ class DepsStepTest(Base):
         self.assertIn(f'"{self.root / "requirements.txt"}"', r.fix_zh)  # 手动命令里带空格的路径有引号
         self.assertFalse((self.root / ".venv" / install.STAMP).exists())
 
-    def test_borrowed_extras_are_installed_into_the_venv(self):
+    def test_borrowed_ocr_is_not_installed(self):
         self.make_venv(borrow=True)
         i = self.inst()
         i.step_venv()
         self.assertEqual(i.step_deps().status, DONE)
-        self.assertEqual(len(self.world.find("pip", "rapidocr", "onnxruntime")), 1)
-        self.assertLessEqual({"rapidocr", "onnxruntime"}, self.world.importable)
-
-    def test_extras_failing_is_only_a_note(self):
-        self.make_venv(borrow=True)
-        self.world.fail.add("extras")
-        i = self.inst()
-        i.step_venv()
-        r = i.step_deps()
-        self.assertEqual(r.status, WARN)
-        self.assertIn("RapidOCR", r.zh)
+        self.assertEqual(len(self.world.find("pip")), 1)
+        self.assertFalse(self.world.find("pip", "rapidocr"))
 
 
 class ClaudeStepTest(Base):

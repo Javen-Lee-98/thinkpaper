@@ -50,10 +50,15 @@ def project_terms(cwd):
     return c
 
 
-def pick(doc, project, page_text="", n=15):
-    """挑这次附上的：这一页原文里出现的在前，其余按在本子和项目里出现的次数；出现一次的不要（多半是偶然）。"""
-    total = doc + project
+def confirmed_terms(readings):
+    """用户已经写明的词出现一次就可以用；保留原来的大小写。"""
+    return Counter(word for text in readings for word in re.findall(r"[一-鿿]{2,}|[A-Za-z]{3,}", text))
+
+
+def pick(doc, project, page_text="", n=15, confirmed=None):
+    """挑这次附上的：这一页原文里出现的在前，其余按在本子和项目里出现的次数；普通来源只出现一次的不要，用户确认过的词保留。"""
+    total = doc + project + (confirmed or Counter())
     here = set(extract(page_text))
-    keep = [t for t, k in total.items() if k >= 2 or t in here]
+    keep = [t for t, k in total.items() if k >= 2 or t in here or (confirmed and t in confirmed)]
     keep.sort(key=lambda t: (t not in here, -total[t], t))
     return keep[:n]

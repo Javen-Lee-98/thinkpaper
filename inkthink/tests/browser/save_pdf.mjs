@@ -138,9 +138,9 @@ T.ok('原文件没被这次存回动过，也没多留底', readFileSync(PDF).eq
 await closeDrawer();
 await T.openNotebook('scratch', 0);
 await openDrawer();
-await T.tap('#nbList .nb-item.cur .nb-more', 300); // 草稿本的「⋯」（2026-11-18 起有，里面只有「复制这本…」）
+await T.tap('#nbList .nb-item.cur .nb-more', 300); // 草稿本的「⋯」（2026-11-18 起有，里面有「复制这本…」和「存到平板…」）
 const scratchMenu = await T.evalJS(`[...document.querySelectorAll('#nbMenu button')].map((b) => b.dataset.act)`);
-T.ok('草稿本那一行的「⋯」里没有「存回 PDF」（只有「复制这本…」）', (await T.count('#nbList .nb-item.cur')) === 1 && JSON.stringify(scratchMenu) === '["copy"]'
+T.ok('草稿本那一行的「⋯」里没有「存回 PDF」（有「复制这本…」和「存到平板…」）', (await T.count('#nbList .nb-item.cur')) === 1 && JSON.stringify(scratchMenu) === '["copy","pad"]'
   && !(await T.visible('#actSavePdf')), [scratchMenu, await T.count('#actSavePdf')]);
 await T.tap('#nbList .nb-item.cur .nb-more', 300);
 await closeDrawer();
@@ -150,7 +150,7 @@ await openDrawer();
 await T.tap('#nbList .nb-item.cur .nb-more', 300);
 const imgMenu = await T.evalJS(`[...document.querySelectorAll('#nbMenu button')].map((b) => b.dataset.act)`);
 T.ok('从图片导入的本子那一行的「⋯」菜单里也没有「存回 PDF」', img.ok && (await T.evalJS(`window.__ink.S.nb.id`)) === img.id && (await T.count('#nbList .nb-item.cur')) === 1
-  && !(await T.visible('#actSavePdf')) && JSON.stringify(imgMenu) === '["folder","up","down","rename","copy","delete"]', [img, imgMenu]);
+  && !(await T.visible('#actSavePdf')) && JSON.stringify(imgMenu) === '["folder","up","down","rename","copy","pad","delete"]', [img, imgMenu]);
 const refuse = await T.api('/api/book/save-pdf', { method: 'POST', body: JSON.stringify({ nb: img.id }) });
 const why = (await refuse.json()).error || '';
 T.ok('直接请求存回会被拒，说明没有可以存回的原文件', refuse.status === 400 && /不是从电脑上的 PDF 导入的/.test(why), [refuse.status, why]);

@@ -1,4 +1,4 @@
-"""取页、长轮询和交页时两路认字的回归测试。"""
+"""取页、长轮询和交页时并行认字和画字帖的回归测试。"""
 import json
 import sys
 import tempfile
@@ -119,17 +119,18 @@ class SubmissionTest(unittest.TestCase):
             both.wait()
             groups[0].update(reco=["手写"], reco_lang="zh")
 
-        def sheet(groups, picked, path):
+        def sheet(picked, path):
             both.wait()
-            groups[0].update(ocr="手写", lines=2)
+            return [], True
 
         with mock.patch.object(self.app, "attach_reco", side_effect=reco), \
              mock.patch.object(self.app, "attach_sheet", side_effect=sheet):
             sub, _ = self.app.save_submission(ts.send_payload())
         meta = json.loads((self.app.data / "submissions" / sub / "meta.json").read_text("utf-8"))
         group = meta["groups"][0]
-        self.assertEqual((group["reco"], group["reco_lang"], group["ocr"], group["lines"]),
-                         (["手写"], "zh", "手写", 2))
+        self.assertEqual((group["reco"], group["reco_lang"]), (["手写"], "zh"))
+        self.assertTrue(meta["sheet_omitted"])
+        self.assertNotIn("ocr", group)
 
     def test_reco_error_reaches_submitter(self):
         error = RuntimeError("认字失败")

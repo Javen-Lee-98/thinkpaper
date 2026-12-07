@@ -172,9 +172,9 @@ T.ok('原文件的记录也跟着走（还指着电脑上那份原文件）', Bo
 // 6. 草稿本不能改名、不能删
 await tap(rowOf('草稿本') + ' .nb-name');
 await nbIs('scratch');
-await tap(rowOf('草稿本') + ' .nb-more', 300); // 2026-11-18 起草稿本也有「⋯」，里面只有「复制这本…」
-T.ok('草稿本那一行的「⋯」里没有改名和删除（只有「复制这本…」）', (await T.count('#nbList .nb-item.cur')) === 1
-  && JSON.stringify(await js(`[...document.querySelectorAll('#nbMenu button')].map((b) => b.dataset.act)`)) === '["copy"]'
+await tap(rowOf('草稿本') + ' .nb-more', 300); // 2026-11-18 起草稿本也有「⋯」，里面有「复制这本…」和「存到平板…」
+T.ok('草稿本那一行的「⋯」里没有改名和删除（有「复制这本…」和「存到平板…」）', (await T.count('#nbList .nb-item.cur')) === 1
+  && JSON.stringify(await js(`[...document.querySelectorAll('#nbMenu button')].map((b) => b.dataset.act)`)) === '["copy","pad"]'
   && !(await T.visible('#actRename')) && !(await T.visible('#actDelete')),
   await js(`[...document.querySelectorAll('#nbMenu button')].map((b) => b.dataset.act + ':' + b.textContent)`));
 await tap(rowOf('草稿本') + ' .nb-more', 300); // 收起

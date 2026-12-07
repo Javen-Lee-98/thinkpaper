@@ -91,8 +91,9 @@ T.ok('刷新后纸还是这么大，每一笔都在纸里面', g.xw === g1.xw &&
 await T.tap('#check');
 const sub = await T.waitSub('S1');
 const subDir = sub ? join(T.DATA, 'submissions', sub.id) : '';
-T.ok('长过的页照样能交上去：消息里列着这一页的图（crop.jpg），电脑上有这张；不再另存整页概览（overview.jpg）', Boolean(sub && sub.id) && sub.text.startsWith('【草稿纸】')
-  && sub.text.includes(join('submissions', sub.id, 'crop.jpg')) && existsSync(join(subDir, 'crop.jpg')) && !existsSync(join(subDir, 'overview.jpg')), sub && sub.text.slice(0, 60));
+const listed = sub && T.metaOf(sub).stitch ? 'overview.png' : 'crop.jpg';
+T.ok('长过的页照样能交上去：消息里列的页面图和原截图都已存下', Boolean(sub && sub.id) && sub.text.startsWith('【草稿纸】')
+  && sub.text.includes(join('submissions', sub.id, listed)) && existsSync(join(subDir, listed)) && existsSync(join(subDir, 'crop.jpg')), sub && sub.text.slice(0, 60));
 
 T.ok('页面没有报错', !T.errors.length, T.errors);
 await T.finish();

@@ -16,6 +16,9 @@
 
   // 整句对照：键是页面上出现的中文（去掉首尾空白）
   const EXACT = {
+    '更正读法': 'Correct reading', '保存更正': 'Save correction', '已更正': 'Corrected', '不改': 'Keep as is',
+    '读对了': 'Read correctly', '已确认': 'Confirmed',
+    '连不上电脑，暂时改不了读法': 'Can’t reach the computer, so readings can’t be corrected right now.',
     '发往': 'Send to', '发往：': 'Send to: ', '选对话': 'Choose…', '这一次': 'Once', '只这一次': 'Just once', '取消这一次': 'Cancel just once',
     '临时选的对话已断开，已取消本次指定': 'That one-time conversation disconnected, so the override was cleared.',
     '放到推送本子': 'Save to Pushed',
@@ -53,6 +56,9 @@
     '这一页还没写字': 'Nothing written on this page yet',
     '没有选中笔迹': 'No strokes selected',
     '连不上电脑': 'Can’t reach the computer',
+    '连不上电脑：新写的字先留在这台平板上，连上后自动补存': 'Can’t reach the computer. New ink stays on this tablet until it reconnects.',
+    '新写的字还没存上，正在重试；已先留在这台平板上': 'Still trying to save. A copy of your ink is on this tablet.',
+    '丢掉': 'Discard', '留着': 'Keep',
     '连不上电脑：新写的字还没存上，先别刷新这一页': "Can’t reach the computer — new ink isn’t saved yet. Don’t refresh.",
     '新写的字还没存上，正在重试；先别刷新这一页': 'New ink isn’t saved yet — retrying. Don’t refresh this page.',
     '没有可以撤销的': 'Nothing to undo',
@@ -82,6 +88,8 @@
     '正在应用…': 'Applying…',
     // 长回答摊在纸上、卡片底下一排（2026-11-17）：摊在纸上 / 收起（「收起」在别处已经是 Collapse）、再短点、展开讲
     '摊在纸上': 'Place on page',
+    'want 要是 brief、clear 或 full': 'Choose brief, clear, or full',
+    '纸上保留你批过的原文': 'Your annotated version stays on the paper',
     '再短点': 'Shorter',
     '展开讲': 'Detailed', // 也是「AI」旁边那个开关的第三档
     '被字压到的回答收成了圈号，点圈号能看': 'Answer collapsed into a numbered badge. Tap to view.',
@@ -184,6 +192,24 @@
     '文件夹里不能再放文件夹': 'A folder cannot go inside another folder',
     // 复制这本…、复制这一页…（2026-11-18）：「⋯」里那一项、抽屉里那个图标、带什么的卡片、复制完和撤销后的提示、不能复制时说的、服务拒绝时说的
     '复制这本…': 'Copy notebook…',
+    '存到平板…': 'Save to tablet…',
+    '存到平板': 'Save to tablet',
+    '存哪些页': 'Pages to save',
+    '整本': 'Whole notebook',
+    '带什么': 'What to include',
+    '存成一份 PDF。整本只含写过东西的页。': 'Save as a PDF. Whole notebooks include only pages with writing.',
+    '连不上电脑：只能由平板把眼前这一页存成 PDF，只有纸和你写的字，不含 AI 的蓝字。': 'Computer offline. Save just this page from the tablet, with the paper and your handwriting. AI notes are left out.',
+    '连不上电脑，现在存不了这一本': 'Computer offline. This notebook can’t be saved right now.',
+    '正在生成 PDF…': 'Creating PDF…',
+    'PDF 已交给平板': 'PDF sent to the tablet',
+    '再存一次': 'Save again',
+    '把这一页存到平板': 'Save this page to tablet',
+    '这一页还没有写东西': 'Nothing written on this page yet',
+    '这本还没有写过东西的页': 'No pages with writing in this notebook yet',
+    '新写的字还没存好': 'New ink hasn’t been saved yet',
+    '无法生成页面图片': 'Couldn’t make the page image',
+    '请选择本子和要存的页': 'Choose a notebook and pages to save',
+    '页码无效': 'Invalid page number',
     '复制这一页': 'Copy this page',
     '复制内容': 'What to include',
     '保留全部': 'Keep everything',
@@ -449,12 +475,20 @@
     '无法打开这个文件夹': 'Couldn’t open this folder', '无法连接电脑': 'Couldn’t reach the computer',
     '无法发送': 'Couldn’t send', '无法撤回': 'Couldn’t revert', '无法忽略': 'Couldn’t ignore',
     '无法复制': 'Couldn’t copy', '无法撤销': 'Couldn’t undo',
+    '无法存到平板': 'Couldn’t save to tablet',
   };
   // 「2、3」这样的页码 → 「pages 2, 3」（一页是「page 2」）
   const pagesEn = (s) => `${s.includes('、') ? 'pages' : 'page'} ${s.replace(/、/g, ', ')}`;
   // 带变化内容的句子：[匹配整句的正则, 换成什么]；{1}、{2} 是括号里抓到的内容（会再过一遍对照表）
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const RULES = [
+    [/^把《([\s\S]+)》存到平板$/, (m) => `Save “${m[1]}” to tablet`],
+    [/^这一页（第 (\d+) 页）$/, 'This page (page {1})'],
+    [/^第(\d+)页$/, 'p{1}'],
+    [/^没有第 (\d+) 页$/, 'Page {1} does not exist'],
+    [/^上次有 (\d+) 页的字没存上，已经补存了$/, (m) => `Saved ${m[1]} ${m[1] === '1' ? 'page' : 'pages'} of ink from last time.`],
+    [/^这台平板上留着 (\d+) 页在另一份草稿纸数据上写的字$/, (m) => `This tablet has ${m[1]} unsaved ${m[1] === '1' ? 'page' : 'pages'} from another ThinkPaper data folder.`],
+    [/^丢掉这 (\d+) 页没存上的字？丢掉后找不回来。$/, (m) => `Discard ${m[1]} unsaved ${m[1] === '1' ? 'page' : 'pages'}? This can’t be undone.`],
     [/^回到《(.+)》第 (\d+) 页$/, 'Back to “{1}”, page {2}'],
     [/^第 (\d+) 页$/, 'Page {1}'],
     // 长回答卡片顶上的上一条、下一条要跨页时（2026-11-16 夜）：写出去哪一页
@@ -465,6 +499,10 @@
     [/^被字压到的 (\d+) 条回答收成了圈号，点圈号能看$/, '{1} answers collapsed into numbered badges. Tap to view.'],
     [/^挡住字的 (\d+) 条回答已收成圈号，点圈号查看$/, '{1} overlapping answers collapsed into numbered badges. Tap to view.'],
     [/^这条太长（超过 (\d+) 行），摊开会占太多纸，留在卡片里看$/, 'This answer is too long to show on paper (over {1} lines); read it in the card'],
+    [/^旁边放不下，收成了圈号 (\d+)，点圈号能看$/, 'Not enough room here. Tap numbered badge {1} to read the answer.'],
+    [/^「(.+)」写好了$/, (m, t) => `The “${t(m[1])}” version is ready`],
+    [/^连不上电脑，暂时写不了「(.+)」；已有的档仍可切换$/, (m, t) => `Computer offline. “${t(m[1])}” is unavailable. You can still switch between saved versions.`],
+    [/^已请「(.+)」把圈号 (\d+) 讲清楚$/, 'Asked “{1}” to explain the answer at numbered badge {2}'],
     [/^已请「(.+)」把圈号 (\d+) 写短一点$/, 'Asked “{1}” to shorten the answer at numbered badge {2}'],
     [/^已请「(.+)」把圈号 (\d+) 展开讲$/, 'Asked “{1}” to expand the answer at numbered badge {2}'],
     [/^（(\d+) 页(?:，已删 (\d+) 页)?）$/, (m) => `(${m[1]} ${m[1] === '1' ? 'page' : 'pages'}${m[2] ? `, ${m[2]} deleted` : ''})`],

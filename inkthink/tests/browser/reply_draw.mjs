@@ -14,8 +14,14 @@ spawnSync(PY, ['-c', 'import sys, pymupdf as fitz; pm = fitz.Pixmap(fitz.csRGB, 
 
 // 这一页上 Claude 画的每一样：页面数据，加上它在屏幕上画出来的样子（外框、图、字、线）；还有公式那一层
 const blocks = () => T.evalJS(`(() => { const S = window.__ink.S, out = { view: S.view.s }, rc = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; };
-  for (const a of S.page.ai) { const g = document.querySelector('#aiRoot [data-id="' + a.id + '"]'); out[a.type] = Object.assign(JSON.parse(JSON.stringify(a)), { dom: g && { g: rc(g), img: rc(g.querySelector('image.fig')),
-    href: (g.querySelector('image.fig') || { getAttribute: () => '' }).getAttribute('href').split('&')[0], texts: Array.from(g.querySelectorAll('text')).map((t) => [t.textContent].concat(rc(t))), paths: g.querySelectorAll('path').length, dash: g.querySelectorAll('path.dash').length } }); }
+  for (const a of S.page.ai) { const sel = '[data-id="' + a.id + '"]', g = document.querySelector('#aiRoot ' + sel), img = document.querySelector('#aiUnderRoot ' + sel + ' image.fig');
+    let bounds = rc(g);
+    if (g && img) { // 图和图注分层后，整条是否在屏幕上仍要看两者的合框
+      const p = g.getBoundingClientRect(), q = img.getBoundingClientRect(), x = Math.min(p.left, q.left), y = Math.min(p.top, q.top);
+      bounds = [x, y, Math.max(p.right, q.right) - x, Math.max(p.bottom, q.bottom) - y];
+    }
+    out[a.type] = Object.assign(JSON.parse(JSON.stringify(a)), { dom: g && { g: bounds, img: rc(img),
+    href: (img?.getAttribute('href') || '').split('&')[0], texts: Array.from(g.querySelectorAll('text')).map((t) => [t.textContent].concat(rc(t))), paths: g.querySelectorAll('path').length, dash: g.querySelectorAll('path.dash').length } }); }
   const tx = document.querySelector('#tex .tx'), k = tx && tx.querySelector('.katex');
   out.tex = tx && { rect: rc(tx), katex: rc(k), frac: tx.querySelectorAll('.katex .mfrac').length, font: k ? getComputedStyle(k).fontFamily : '', text: tx.textContent };
   out.strokes = S.page.strokes.filter((s) => !s.erasedAt).map((s) => { const xs = s.pts.map((p) => p[0]), ys = s.pts.map((p) => p[1]); return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]; });
@@ -90,7 +96,7 @@ T.ok('示意图：画了三个方框和两条带箭头的线，分组是虚线�
 T.ok('示意图：图注在图的最下面、居中', lab('做晚饭').y > Math.max(lab('去超市').y, lab('准备').y) && Math.abs(lab('做晚饭').x + lab('做晚饭').w / 2 - (sk.hit[0] + sk.hit[2]) / 2) < 6, [lab('做晚饭'), sk.hit]);
 
 // 4. 图：真的从电脑上取来了（600 × 300），按 2:1 显示，图注写在图下面
-const loaded = await T.evalJS(`new Promise((res) => { const im = new Image(); im.onload = () => res([im.naturalWidth, im.naturalHeight]); im.onerror = () => res(null); im.src = document.querySelector('#aiRoot image.fig').getAttribute('href'); })`);
+const loaded = await T.evalJS(`new Promise((res) => { const im = new Image(); im.onload = () => res([im.naturalWidth, im.naturalHeight]); im.onerror = () => res(null); im.src = document.querySelector('#aiUnderRoot image.fig').getAttribute('href'); })`);
 T.ok('图：平板从电脑上取到了这张图', /^\/api\/figure\?f=[0-9a-f]{16}\.png/.test(fg.dom.href) && Boolean(loaded) && loaded[0] === 600 && loaded[1] === 300, [fg.dom.href, loaded]);
 T.ok('图：按原图的宽高比画在纸上', fg.dom.img[2] > 150 && Math.abs(fg.dom.img[2] / fg.dom.img[3] - 2) < 0.02 && Math.abs(fg.fig.w / fg.fig.h - 2) < 0.02, [fg.dom.img, fg.fig]);
 const cap = fg.dom.texts.find((x) => x[0] === '每月开销');
@@ -133,7 +139,7 @@ await T.tap('#tools [data-tool=pen]');
 // 8. 刷新后三样还在；两根手指张开放大后，还是各自对齐
 await T.saved();
 await T.reload();
-await T.waitFor(`document.querySelector('#tex .tx .katex') && document.querySelector('#aiRoot image.fig')`);
+await T.waitFor(`document.querySelector('#tex .tx .katex') && document.querySelector('#aiUnderRoot image.fig')`);
 B = await blocks();
 const a2 = await aligned(B);
 T.ok('刷新后三样还在，位置对得上', Boolean(B.sketch && B.figure && B.formula) && B.tex.frac === 1 && B.sketch.dom.texts.length === 6 && a2.formula && a2.figure && a2.sketch, a2);

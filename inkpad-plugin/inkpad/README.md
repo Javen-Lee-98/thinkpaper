@@ -16,3 +16,18 @@
 - 写回批注时服务查出来的话（短批注写长了收成圈号、缺理由的批改符号退回、还缺哪几组的读法）一条一行接在 `ink_reply` 的结果后面
 
 服务开着时，草稿纸的固定规则由服务给（`prompt.py` 的 `protocol()`），插件放进系统提示，每个对话一次；投递里只放这一页的内容。服务没开时插件什么也不做，也不往系统提示词里加内容。
+
+## 在 WSL 里用
+
+先在 Windows 上启动草稿纸服务。在 WSL 终端里把下面的路径换成仓库在 `/mnt` 下的实际路径，运行这两条命令。
+
+```sh
+claude plugin marketplace add "/mnt/e/<仓库文件夹>/inkpad-plugin"
+claude plugin install inkpad@inkthink-local
+```
+
+在 WSL 的 Claude Code 里输入 `/plugin configure inkpad@inkthink-local`，把「本机令牌文件（只在 WSL 里填）」设为 Windows 服务正在使用的数据文件夹里的 `bridge_token.txt`，例如 `/mnt/e/<仓库文件夹>/inkthink/data/bridge_token.txt`。服务地址保留默认值，启动命令留空。重开 WSL 对话后输入 `/ink`，平板的「发往谁」里就能选这个对话。
+
+插件通过 WSL 的默认网关连接 Windows，每次请求都带上文件里的令牌。Windows 服务核对令牌和来访地址所属的 WSL 网段。WSL 里的 `/ink` 只能连接已在运行的服务，启动服务要在 Windows 上操作。
+
+交给 `ink_` 工具的文件路径用 WSL 写法。消息里的投递图等数据文件会换成 WSL 路径。正文里提到的其他 Windows 路径由 Claude 在读取前换算。备份或另存 WSL 文件时，Windows 服务通过 `\\wsl.localhost\<发行版>\…` 访问原文件。

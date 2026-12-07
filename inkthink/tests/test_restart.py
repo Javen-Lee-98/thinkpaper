@@ -1,13 +1,16 @@
 """tools/restart.py：重启服务时只认这个文件夹的正式服务进程；不带 --yes 什么都不动。
 不真的列进程、停进程、起服务：这几样都换成假的。"""
 import sys
+import subprocess
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 INK = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(INK / "tools"))
 
 import restart  # noqa: E402
+import launch
 
 ROOT = Path(r"D:\work\paper\inkthink")
 PY = r"D:\work\paper\inkthink\.venv\Scripts\python.exe"
@@ -51,6 +54,7 @@ class TestRun(unittest.TestCase):
             {"pid": 14, "cmd": f'python -B "{INK / "mcp_server.py"}" --ai Codex', "started": "11-21 03:42:00"},
         ]
         self.stopped, self.started, self.said, self.up = [], 0, [], True
+        self.extra, self.ports = None, []
 
     def run_it(self, *argv, start_code=0):
         def stop(pid):
@@ -58,13 +62,36 @@ class TestRun(unittest.TestCase):
             if set(self.stopped) >= {11, 12}:
                 self.up = False
 
-        def start():
+        def start(extra):
             self.started += 1
+            self.extra = extra
             self.up = start_code == 0
             return start_code
 
-        return restart.main(list(argv), list_procs=lambda: self.procs, stop_proc=stop, start=start,
-                            alive=lambda: self.up, out=self.said.append)
+        def alive(port):
+            self.ports.append(port)
+            return self.up
+
+        # 没有 --port 时也不读本机配置，不探测实际端口。
+        port = launch.port
+        with patch.object(launch, "port", side_effect=lambda extra: port(extra) if extra else 8791):
+            return restart.main(list(argv), list_procs=lambda: self.procs, stop_proc=stop, start=start,
+                                alive=alive, out=self.said.append)
+
+    def test_preserves_first_process_arguments_and_port(self):
+        extra = ["--data", r"D:\My Notes\More", "--books", r"D:\My Books", "--port", "8799"]
+        cmd = ["python", str(INK / "server.py"), *extra[:2], "--log", str(INK / "data/server.log"), *extra[2:]]
+        self.procs[0]["cmd"] = subprocess.list2cmdline(cmd)
+        self.assertEqual(self.run_it("--yes"), 0)
+        self.assertEqual(self.extra, extra)
+        self.assertEqual(self.ports, [8799, 8799])
+        self.assertIn("重启后照原来的参数起：" + subprocess.list2cmdline(extra), self.said)
+
+    def test_no_process_starts_with_no_arguments(self):
+        self.procs, self.up = [], False
+        self.assertEqual(self.run_it("--yes"), 0)
+        self.assertEqual(self.extra, [])
+        self.assertEqual(self.stopped, [])
 
     def test_without_yes_nothing_happens(self):
         self.assertEqual(self.run_it(), 0)

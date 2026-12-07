@@ -1,8 +1,8 @@
-"""本机的第二个手写旁证：PP-OCR（RapidOCR 的 ONNX 版本，在本机运行、不上传）。
+"""手写评测用的 PP-OCR。2026-11-26 起交稿服务不再使用。
 
 和 Windows 手写识别（recognize.py，按笔画顺序）互补：这里看的是图。每组笔迹先按笔画位置分成行
 （inksheet.lines），每行画成一条、只用识别模型认，不用它的文字检测——检测在手写上常常什么都找不到
-（评测集上 PP-OCRv5 mobile 带检测只有 15/50 组有输出）。结果只给 Claude 当旁证。
+（评测集上 PP-OCRv5 mobile 带检测只有 15/50 组有输出）。
 
 可选安装：.venv\\Scripts\\python.exe -m pip install rapidocr onnxruntime（第一次用时 RapidOCR 会下载模型）；
 没装就安静地不提供。用哪一版、哪一档，按评测集上的字错误率和速度定（tools/evalset.py ocr，记在路线图的「记录」里）。
@@ -43,7 +43,7 @@ def read_strokes(strokes, eng=None, deadline=None):
     deadline（time.monotonic 的时刻）：到点了还有行没认，就不认了，返回 None——这一组不给读法（只认了前几行的读法会误导）。"""
     eng = eng or engine()
     out = []
-    for line in inksheet.lines(strokes):
+    for line in inksheet.reading_lines(strokes):
         if deadline is not None and time.monotonic() > deadline:
             return None
         im = inksheet.cell(line, char_h=LINE_H, max_h=10_000)

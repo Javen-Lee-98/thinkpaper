@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import mcp_server  # noqa: E402
+import tool_text  # noqa: E402
 import prompt  # noqa: E402
 import server  # noqa: E402
 import test_server as ts  # noqa: E402  （不把 HttpTest 这个名字引进来：引进来的话这个文件会把它的测试再跑一遍）
@@ -31,7 +32,6 @@ import test_server as ts  # noqa: E402  （不把 HttpTest 这个名字引进来
 APP = Path(__file__).resolve().parents[1]
 MCP = APP / "mcp_server.py"
 PROBE = APP / "tools" / "mcp_probe.py"
-TSX = APP.parent / "inkpad-plugin" / "inkpad" / "hooks" / "register.tsx"
 THREAD_ID = "019a46cf-09fc-7ab1-b2b2-760c465315a1"
 AGY_CONV_ID = "8f4b7e20-6a91-4d3e-9c12-1b2c3d4e5f60"
 AGY_CLIENT = {"name": "antigravity-client", "version": "v1.0.0"}
@@ -276,6 +276,9 @@ class McpServerTest(unittest.TestCase):
         connect_schema = tools[names.index("ink_connect")]["inputSchema"]
         self.assertEqual(connect_schema["properties"]["about"]["type"], "string")
         self.assertNotIn("about", connect_schema.get("required", []))
+        wait_schema = tools[names.index("ink_wait")]["inputSchema"]
+        seconds = re.findall(r"\d+", wait_schema["properties"]["timeout"]["description"])
+        self.assertEqual(list(map(int, seconds)), [mcp_server.WAIT_DEFAULT, mcp_server.WAIT_MAX, mcp_server.WAIT_AGY])
         for t in tools:
             self.assertEqual(t["inputSchema"]["type"], "object", t["name"])
             self.assertIsInstance(t["inputSchema"]["properties"], dict, t["name"])
@@ -286,30 +289,20 @@ class McpServerTest(unittest.TestCase):
 
     def test_tool_names_match_the_plugin(self):
         """两边以后不走样：插件的工具名和参数名都在这边有，ink_connect 和 ink_wait 是小程序另加的。"""
-        src = TSX.read_text("utf-8")
-        blocks = re.split(r"\$\.tool\.register\(", src)[1:]
-        plugin = {}
-        for b in blocks:
-            m = re.search(r"name: '(ink_\w+)'", b)
-            if m:
-                plugin[m.group(1)] = b
-        mine = {t["name"]: t for t in mcp_server.TOOLS}
+        plugin = {t["name"]: t["inputSchema"] for t in tool_text.tools_for("claude")}
+        mine = {t["name"]: t["inputSchema"] for t in mcp_server.TOOLS}
         self.assertEqual(set(plugin), set(mine) - {"ink_connect", "ink_wait"})
-        for name, block in plugin.items():
-            schema = mine[name]["inputSchema"]
-            for key in schema["properties"]:
-                self.assertRegex(block, rf"\b{key}: \{{", f"{name} 的参数 {key} 插件里没有")
-            top = re.search(r"inputSchema: \{ type: 'object', properties: \{(.*)", block, re.S)
-            if top and top.group(1).startswith(" }"):
-                self.assertEqual(schema["properties"], {}, name)
-            for req in re.findall(r"required: \[([^\]]*)\],\s*\},\s*\}\)", block):
-                self.assertEqual(schema.get("required"), re.findall(r"'(\w+)'", req), name)
-        items = mine["ink_reply"]["inputSchema"]["properties"]["items"]["items"]["properties"]
-        enum = re.search(r"enum: \[('write'[^\]]*)\]", plugin["ink_reply"]).group(1)
-        self.assertEqual(items["type"]["enum"], re.findall(r"'(\w+)'", enum))   # ink_reply 能写的种类一样
+        for name, schema in plugin.items():
+            self.assertEqual(set(schema["properties"]), set(mine[name]["properties"]), name)
+            self.assertEqual(schema.get("required"), mine[name].get("required"), name)
+        def reply_types(schemas):
+            return schemas["ink_reply"]["properties"]["items"]["items"]["properties"]["type"]["enum"]
+        self.assertEqual(reply_types(mine), reply_types(plugin))
+        self.assertEqual(mcp_server.REPLY_TYPES, reply_types(mine))
 
     def test_runs_on_python_310_grammar(self):
-        ast.parse(MCP.read_text("utf-8"), feature_version=(3, 10))
+        for path in (MCP, Path(tool_text.__file__)):
+            ast.parse(path.read_text("utf-8"), filename=str(path), feature_version=(3, 10))
 
     def test_connect_reports_tablet_target_and_uses_conversation_sid(self):
         c, temporary = self.connected("--wake", "off")

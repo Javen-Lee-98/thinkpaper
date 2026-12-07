@@ -113,7 +113,7 @@ T.ok('起点不动、终点就是笔尖', same(xy(s1.pts[0]), xy(c1.pts[0])) && 
 T.ok('11° 的斜线不吸成水平', s1.pts[s1.pts.length - 1][1] - s1.pts[0][1] > 50, [s1.pts[0], s1.pts[s1.pts.length - 1]]);
 T.ok('起止时间不变：开始时刻一样，时刻从 0 走到原来最后一个点的时刻，不倒退', s1.t0 === c1.t0 && timesOk(s1.pts, c1.pts[c1.pts.length - 1][3]),
   { t0: [s1.t0, c1.t0], end: [s1.pts[s1.pts.length - 1][3], c1.pts[c1.pts.length - 1][3]] });
-T.ok('还是普通的一笔：字段还是 id、t0、w、pts，每个点 [x, y, 轻重, 毫秒]、坐标一位小数，轻重是原来的平均', keysOf(s1) === 'id,pts,t0,w' && s1.w === 2.1
+T.ok('还是普通的一笔：字段含 id、t0、w、pts、vw，每个点 [x, y, 轻重, 毫秒]、坐标一位小数，轻重是原来的平均', keysOf(s1) === 'id,pts,t0,vw,w' && s1.w === 2.1
   && s1.pts.every((p) => p.length === 4 && p.every(Number.isFinite) && Math.abs(p[0] * 10 - Math.round(p[0] * 10)) < 1e-6 && Math.abs(p[1] * 10 - Math.round(p[1] * 10)) < 1e-6 && p[2] === meanPr(c1.pts)),
   { keys: keysOf(s1), w: s1.w, p: s1.pts[1], pr: meanPr(c1.pts) });
 T.ok('多了一笔，撤销记录里是这一笔', (await T.strokes()) === n0 + 1 && (await S(`JSON.stringify(S.undo[S.undo.length - 1])`)) === JSON.stringify({ t: 'add', id: s1.id }));
@@ -194,7 +194,7 @@ T.ok('停住时手抖、还有移动事件（都在 5 个像素以内）：照�
 await T.tool('red');
 const n7 = await T.strokes();
 const [c7, s7] = await heldStroke(seg([120, 1380], [420, 1440], 30, 4));
-T.ok('红笔停住：变直，还是红笔', c7.on && s7.c === 'r' && onLine(s7.pts) && keysOf(s7) === 'c,id,pts,t0,w', { on: c7.on, c: s7.c, keys: keysOf(s7) });
+T.ok('红笔停住：变直，还是红笔', c7.on && s7.c === 'r' && onLine(s7.pts) && keysOf(s7) === 'c,id,pts,t0,vw,w', { on: c7.on, c: s7.c, keys: keysOf(s7) });
 await T.tap('#toolsUndo');
 T.ok('撤销一次：这一笔没了，前面的都在', (await T.strokes()) === n7 && !(await S(`S.page.strokes.some((s) => s.id === '${s7.id}')`)) && (await S(`S.page.strokes.some((s) => s.id === '${s6.id}')`)),
   await T.strokes());
@@ -218,7 +218,7 @@ await sleep(1100);
 // ================= 9. 存到电脑上的还是普通的一笔
 T.ok('（前提）存上了', await T.saved(), await S('({ dirty: S.dirty })'));
 const disk = T.pageFile('scratch', 0), d1 = disk && disk.strokes.find((s) => s.id === s1.id);
-T.ok('变直的那一笔存到电脑上：字段只有 id、t0、w、pts，点和页面上的一样', Boolean(d1) && keysOf(d1) === 'id,pts,t0,w' && same(d1.pts, s1.pts) && d1.t0 === s1.t0, d1 && keysOf(d1));
+T.ok('变直的那一笔存到电脑上：字段含 id、t0、w、pts、vw，点和页面上的一样', Boolean(d1) && keysOf(d1) === 'id,pts,t0,vw,w' && same(d1.pts, s1.pts) && d1.t0 === s1.t0, d1 && keysOf(d1));
 
 // ================= 10. 关掉开关：完全是原来的写法；同样的一笔不停住时，开着关着存下的位置、轻重逐点一样；记在这台设备上
 await js(`document.querySelector('#drStraight').click()`);

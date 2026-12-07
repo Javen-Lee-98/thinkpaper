@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pymupdf as fitz  # noqa: E402
 
 import test_server as ts  # noqa: E402  （不把 HttpTest 这个名字引进来：引进来的话这个文件会把它的测试再跑一遍）
-from test_prompt_rules import REGISTER, tool_desc  # noqa: E402
+from test_prompt_rules import REGISTER, claude_tool_texts  # noqa: E402
 
 import prompt  # noqa: E402
 
@@ -327,12 +327,13 @@ class PushBooksTest(unittest.TestCase):
     # ---------------------------------------------------------------- 给 AI 看的字
 
     def test_words_for_the_ai_follow_the_change(self):
-        desc = tool_desc("ink_show")
+        tools = claude_tool_texts()
+        desc = tools["ink_show"]
         self.assertIn("推的页进你这个对话所在项目文件夹自己的那本（默认叫「推送 · 文件夹名」，没有就新开一本）", desc)
         self.assertNotIn("Claude 推送", desc)
-        src = REGISTER.read_text("utf-8")                                 # 插件里给 AI 看的别的字（ink_scan 的 nb、ink_show 的返回）
-        for gone in ("board=Claude 推送", "「Claude 推送」本子", "Claude 推送 第"):
-            self.assertNotIn(gone, src)
+        for name, text in [("register.tsx", REGISTER.read_text("utf-8")), *tools.items()]:
+            for gone in ("board=Claude 推送", "「Claude 推送」本子", "Claude 推送 第"):
+                self.assertNotIn(gone, text, f"{name} 仍有旧说法 {gone!r}")
         self.assertIn("另一个对话", prompt.PAGE_FACTS["board_other"])
         self.assertIn("「paper」文件夹里的", prompt.role_facts({"role": {"page": "board_other", "by": "paper"}}))
 

@@ -72,7 +72,7 @@ const texDrawn = (id) => js(`(() => { ${PG} const e = document.querySelector('#t
 const inside = (b, o, tol = 2) => Boolean(b && o) && b[0] >= o[0] - tol && b[1] >= o[1] - tol && b[2] <= o[2] + tol && b[3] <= o[3] + tol;
 const cardUp = () => js(`(() => { const c = document.querySelector('#answerCard'); if (c.hidden) return null; const S = window.__ink.S, acts = document.querySelector('#acActs');
   const b = (q) => { const e = document.querySelector(q); return { text: e.textContent, hidden: e.hidden || getComputedStyle(e).display === 'none', disabled: e.disabled }; };
-  return { id: S.card && S.card.id, acts: !acts.hidden, spread: b('#acSpread'), shorter: b('#acShorter'), longer: b('#acLonger') }; })()`);
+  return { id: S.card && S.card.id, acts: !acts.hidden, spread: b('#acSpread'), shorter: b('#acShorter'), clear: b('#acClear'), longer: b('#acLonger') }; })()`);
 const toasts = () => js(`window.__toasts.slice()`);
 const clearToasts = () => js(`(window.__toasts = [], 1)`);
 const watchToasts = () => js(`(() => { window.__toasts = []; new MutationObserver(() => { const t = document.querySelector('#toast'); if (!t.hidden) window.__toasts.push(t.textContent); })
@@ -237,8 +237,8 @@ await waitPen();
 const [tx, ty] = await T.screenOf(sp1.x + 30, sp1.y + sp1.rows[0].y + 14);
 await T.fingerTapAt(tx, ty);
 let cu = await cardUp();
-T.ok('手指点摊开的字：开这条的卡片，底下一排「收起」「再短点」「展开讲」', Boolean(cu) && cu.id === w1.id && cu.acts && cu.spread.text === '收起' && !cu.spread.hidden
-  && cu.shorter.text === '再短点' && cu.longer.text === '展开讲', cu);
+T.ok('手指点摊开的字：开这条的卡片，底下一排「收起」「简短」「展开讲」', Boolean(cu) && cu.id === w1.id && cu.acts && cu.spread.text === '收起' && !cu.spread.hidden
+  && cu.shorter.text === '简短' && cu.clear.text === '讲清楚' && cu.longer.text === '展开讲', cu);
 await T.shot('b5-card-open.png');
 await T.tap('#acSpread');
 cu = await cardUp();
@@ -327,7 +327,7 @@ await waitPen();
 const b8 = await badgeOf(w8.id);
 await T.fingerTapAt(b8.cx, b8.cy);
 cu = await cardUp();
-T.ok('书页上的卡片：没有「摊在纸上」，有「再短点」「展开讲」', Boolean(cu) && cu.spread.hidden && !cu.shorter.hidden && !cu.longer.hidden, cu);
+T.ok('书页上的卡片：没有「摊在纸上」，有「简短」「展开讲」', Boolean(cu) && cu.spread.hidden && !cu.shorter.hidden && !cu.longer.hidden, cu);
 
 await js('window.__ink.closeCard()');
 await T.openNotebook('scratch', 0);

@@ -24,6 +24,7 @@ GLYPHS = {
     ".panel .row .tp-check",  # 当前对话的 ✓
     "#sizePick .sz-row.on::after",  # 回答长短选中项的 ✓
     "#copyAsk .cp-opt.on::after",  # 复制选中项的 ✓
+    "#padAsk .cp-opt.on::after",  # 存到平板选中项的 ✓（同一个）
     ".of-ico",  # 新文件行首的文件图标
     "#drawerBtn",  # 顶栏的 ☰
     "#prev",  # 顶栏的 ‹

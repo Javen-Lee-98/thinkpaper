@@ -10,6 +10,12 @@
       "description": "草稿纸中转服务的地址（本机）",
       "default": "http://127.0.0.1:8765"
     },
+    "token_file": {
+      "type": "string",
+      "title": "本机令牌文件（只在 WSL 里填）",
+      "description": "在 WSL 里用时填：Windows 上草稿纸数据文件夹里 bridge_token.txt 的路径，按 WSL 的写法，例如 /mnt/e/<仓库文件夹>/inkthink/data/bridge_token.txt。不在 WSL 里不用填。",
+      "default": ""
+    },
     "server_command": {
       "type": "string",
       "title": "启动草稿纸服务的命令",

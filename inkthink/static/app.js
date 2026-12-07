@@ -3,9 +3,11 @@
 'use strict';
 (function () {
   const W = 1000, M = 380, TW = W + M, SCRATCH_H = 1414;
+  const PAPER_LIMIT = 30000;
   const INK = '#1b1b1b', RED = '#d23c2e', AI = '#2f5fae', ERASED = '#c3c3c3'; // 擦掉的笔迹用浅灰（红色留给「问 Claude」的红笔）
   const ADOPTED = '#1f3d7a'; // 采纳的蓝字：深蓝（纸上的样式、服务器画的图 pages.py 的 ADOPTED 都是这个颜色）
   const inkOf = (st) => (st.c === 'r' ? RED : INK); // 回答过的红笔问题不变淡（2026-11-02：回答收进弹窗，不再挡着，变淡没必要）
+  const { readVersion, numberReviewed } = ReadParagraphs;
   const PEN_W = 2.1;
   const TOP_SAFE = 44; // 全屏时屏幕顶端这一条碰了会让 Safari 退出全屏：标签、右下角那一条都不放在这里
   const NOTE_W = M - 44, NOTE_FS = 21, NOTE_LH = 29;
@@ -188,6 +190,8 @@
 
   const stage = $('#stage'), cvBg = $('#bg'), cvInk = $('#ink'), cvLive = $('#live');
   const svg = $('#ai'), aiRoot = $('#aiRoot'), texLayer = $('#tex');
+  const aiUnder = $('#aiUnder'), aiUnderRoot = $('#aiUnderRoot');
+  const aiRoots = [aiUnderRoot, aiRoot];
   let DPR = 1, VW = 1, VH = 1, stageRect = { left: 0, top: 0, width: 1, height: 1 };
   const measure = document.createElement('canvas').getContext('2d');
 
@@ -210,8 +214,10 @@
       c.style.width = VW + 'px';
       c.style.height = VH + 'px';
     }
-    svg.setAttribute('width', VW);
-    svg.setAttribute('height', VH);
+    for (const layer of [aiUnder, svg]) {
+      layer.setAttribute('width', VW);
+      layer.setAttribute('height', VH);
+    }
     if (S.fitMode) fit(S.fitMode); else redrawAll();
     placeVer(); // 右上角的提示条：全屏时和左上角那一排同一行，退出全屏时在顶栏下面
     placeQ(); // 顶上的卡片跟着重新量（转动 iPad、全屏与否）
@@ -273,6 +279,18 @@
     ctx.setTransform(DPR * v.s, 0, 0, DPR * v.s, DPR * v.tx, DPR * v.ty);
   }
 
+  function visiblePageWindow(x, y) {
+    const [left, top] = toWorld(stageRect.left, stageRect.top);
+    const [right, bottom] = toWorld(stageRect.left + VW, stageRect.top + VH);
+    // 空白纸允许在纸边外落笔；那一侧会随这一笔长出去。连续阅读时先切换到笔落下的那一页。
+    const blank = blankNb();
+    const clip = [blank && x < S.X0 ? left : Math.max(left, S.X0),
+      blank && y < S.Y0 ? top : Math.max(top, S.Y0),
+      blank && x > S.TW ? right : Math.min(right, S.TW),
+      blank && y > S.pageH ? bottom : Math.min(bottom, S.pageH)];
+    return { clip, s: S.view.s };
+  }
+
   function redrawAll() {
     for (const c of [cvBg, cvInk, cvLive]) c.style.transform = '';
     drawBg();
@@ -294,7 +312,7 @@
 
   function setAiTransform() {
     const v = S.view;
-    aiRoot.setAttribute('transform', `matrix(${v.s} 0 0 ${v.s} ${v.tx} ${v.ty})`);
+    for (const root of aiRoots) root.setAttribute('transform', `matrix(${v.s} 0 0 ${v.s} ${v.tx} ${v.ty})`);
     texLayer.style.transform = `matrix(${v.s}, 0, 0, ${v.s}, ${v.tx}, ${v.ty})`; // 公式那层跟着一起缩放
     placeEdgeTabs();
   }
@@ -347,9 +365,9 @@
 
   // ------------------------------------------------------------ 绘制
 
-  function paintPaper(ctx, opts) {
+  function paintPaper(ctx, opts, img = S.bgImg) {
     paintSheet(ctx, { X0: S.X0, Y0: S.Y0, W: S.W, M: S.M, TW: S.TW, pageH: S.pageH, baseH: S.baseH, baseH0: S.baseH0,
-      rot: (S.page && S.page.rot) || 0, blank: blankNb() }, S.bgImg, opts);
+      rot: (S.page && S.page.rot) || 0, blank: blankNb() }, img, opts);
   }
 
   // 一张纸：白底、页边、底图（转过的照转）、点阵；G 见 geomOf。
@@ -482,8 +500,10 @@
       ctx.restore();
       paintSheet(ctx, G, n.ent.img, { grid: true });
     }
+    const items = S.aiVisible ? canvasAiItems(pg) : [];
+    paintFigures(ctx, items);
     for (const st of inkStrokes(pg)) if (!st.erasedAt) drawStroke(ctx, st, inkOf(st));
-    if (S.aiVisible) paintAiForModel(ctx, pg, false);
+    paintAiForModel(ctx, items, false);
     ctx.restore();
   }
 
@@ -522,7 +542,12 @@
   async function ensureNeighbors() {
     if (!S.flow || !S.nb || !S.page) return;
     const nb = S.nb, idx = S.idx, gen = S.flowGen, reach = 1.5 * VH / S.view.s, want = [];
-    const height = (i) => { const e = S.flowCache.get(i); return e ? geomOf(e.page, i).pageH : (nb.sizes && nb.sizes[i] ? nb.sizes[i].h : SCRATCH_H); };
+    const height = (i) => {
+      const e = S.flowCache.get(i);
+      if (!e) return nb.sizes?.[i]?.h || SCRATCH_H;
+      const G = geomOf(e.page, i);
+      return G.blank ? G.pageH - G.Y0 : G.pageH;
+    };
     for (let i = idx + 1, acc = 0; i < nb.pages && i <= idx + FLOW_MAX && acc < reach; i++) { want.push(i); acc += height(i) + FLOW_GAP; }
     for (let i = idx - 1, acc = 0; i >= 0 && i >= idx - FLOW_MAX && acc < reach; i--) { want.push(i); acc += height(i) + FLOW_GAP; }
     for (const [i, e] of S.flowCache) if (Math.abs(i - idx) > FLOW_KEEP) { rememberAnswers(i, e.page); if (e.url) URL.revokeObjectURL(e.url); S.flowCache.delete(i); }
@@ -531,12 +556,14 @@
     await Promise.all(missing.map(async (i) => {
       let page, bg = null;
       try {
-        const job = pendingSaves.get(jobKey(nb.id, keyAt(nb, i), i, nbGen(nb))); // 刚离开、还没存上的那页：用排着队的那份
-        [page, bg] = await Promise.all([job ? normalizePage(JSON.parse(job.body)) : fetchPage(nb, i), fetchBg(nb, i).catch(() => null)]);
-        if (job && job.key) { pageKeys.set(page, job.key); if (typeof job.gen === 'number') pageGens.set(page, job.gen); } // fetchPage 取来的已经记下了
-      } catch (e) { return; }
+        const k = jobKey(nb.id, keyAt(nb, i), i, nbGen(nb)), job = pendingSaves.get(k);
+        [page, bg] = await Promise.all([job ? pageFromQueue(job) : fetchPage(nb, i), fetchBg(nb, i).catch(() => null)]);
+        // 等底图时补存可能遇上冲突，那时这页还没进缓存：取电脑上最后留下的版本。
+        if (job?.recovered && !pendingSaves.has(k)) page = await fetchPage(nb, i);
+      } catch (e) { if (bg) URL.revokeObjectURL(bg.url); return; }
       if (S.flowGen !== gen || S.nb !== nb || S.flowCache.has(i) || i === S.idx) { if (bg) URL.revokeObjectURL(bg.url); return; }
       S.flowCache.set(i, { page, img: bg && bg.img, url: bg && bg.url, undo: [] });
+      if (blankNb()) repairMarkCaptions(page, geomOf(page, i));
     }));
     if (S.flowGen === gen && S.nb === nb) { redrawAll(); landSoon(); } // 新画出来的相邻页上有 Claude 还没落下的回复：落下
   }
@@ -685,7 +712,7 @@
       if (p[0] > x1) x1 = p[0];
       if (p[1] > y1) y1 = p[1];
     }
-    const h = st.w;
+    const h = st.w ?? PEN_W;
     st._box = [x0 - h, y0 - h, x1 + h, y1 + h];
     return st._box;
   }
@@ -731,6 +758,104 @@
     let len = 0;
     for (let i = 1; i < p.length; i++) len += Math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]);
     return len <= 1.25 * Math.hypot(b[2] - b[0], b[3] - b[1]);
+  }
+
+  function isLongBar(b, ch) {
+    const width = b[2] - b[0];
+    return width >= 4 * ch && width >= 6 * (b[3] - b[1]);
+  }
+
+  function outsideMark(i, strokes, boxes, ch) {
+    const s = strokes[i], b = boxes[i], p = s.pts[0], q = s.pts[s.pts.length - 1];
+    const dx = q[0] - p[0], dy = q[1] - p[1], w = b[2] - b[0], h = b[3] - b[1];
+    const bar = w >= 1.7 * ch && w >= 6 * h && Math.abs(dx) >= .8 * w;
+    const leader = h >= 2.5 * ch && Math.abs(dy) >= .85 * h;
+    // 一笔连写的长单词也又宽又扁，但它上上下下走的路远比宽度长；横线、波浪线走的路和宽度差不多（和 pages.py 同一条）
+    let travel = 0;
+    for (let k = 1; k < s.pts.length; k++) travel += Math.hypot(s.pts[k][0] - s.pts[k - 1][0], s.pts[k][1] - s.pts[k - 1][1]);
+    const longBar = isLongBar(b, ch) && travel <= 1.5 * w;
+    if (!(longBar || bar || leader)) return false;
+    const others = boxes.filter((a, k) => k !== i && !(longBar && isLongBar(a, ch)));
+    if (longBar || bar) {
+      // Other bars provide neither a text-height sample nor a denominator.
+      if (longBar && others.length < 3) return false;
+      const over = others.filter((a) => a[2] >= b[0] && a[0] <= b[2]);
+      if (longBar) {
+        if (!over.some((a) => a[1] >= b[3])) return true;
+        if (over.some((a) => a[3] <= b[1])) return false;
+        // Ignore a radical hook centered outside the span. Count text straddling the line at its tip.
+        return over.some((a) => {
+          const cx = (a[0] + a[2]) / 2;
+          return a[1] < b[3] && b[0] <= cx && cx <= b[2];
+        });
+      }
+      // A shorter underline must sit close to, and span, the text above it.
+      const above = over.filter((a) => a[3] <= b[1]);
+      if (!above.some((a) => a[3] - a[1] >= .45 * ch)) return false;
+      const A = above.reduce(unionBox);
+      if (Math.min(b[2], A[2]) - Math.max(b[0], A[0]) < ch || b[1] - A[3] > .65 * ch) return false;
+      let travelX = 0;
+      for (let j = 1; j < s.pts.length; j++) travelX += Math.abs(s.pts[j][0] - s.pts[j - 1][0]);
+      if (travelX > 1.15 * w) return false;
+      if (above.length === over.length) return true;
+      // 上下都有笔先保护分式，看是不是先写完上行、画线、再另起一整行。
+      const before = boxes.slice(0, i), after = boxes.slice(i + 1);
+      if (!before.length || !after.length || !before.every((a) => a[3] <= b[1]) || !after.every((a) => a[1] > b[3])) return false;
+      const B = after.reduce(unionBox);
+      if (B[1] - b[3] > ch || B[2] > b[2] + ch || B[0] < b[0] - ch) return true;
+      // 两行都在线内时，长线要贴紧上行、下面留出行距，两行还要齐头且都铺满线。
+      return w >= LONG * ch && b[1] - A[3] <= .2 * ch && B[1] - b[3] >= .5 * ch
+        && Math.abs(A[0] - B[0]) <= .35 * ch && Math.min(A[2] - A[0], B[2] - B[0]) >= .8 * w;
+    }
+    // 引线贴着字框侧边，向外伸出至少一个字高；弯括号和折钩会偏离首尾连线。
+    const A = others.reduce(unionBox);
+    if (A[3] - A[1] > 1.6 * ch || Math.min(A[3], b[3]) < Math.max(A[1], b[1])
+        || Math.max(A[1] - b[1], b[3] - A[3]) < ch || (b[0] < A[2] - .15 * ch && b[2] > A[0] + .15 * ch)
+        || boxDist(b, A) > ch) return false;
+    const tolerance = .08 * ch * Math.hypot(dx, dy);
+    return straightStroke(s) && s.pts.every((v) => Math.abs(dx * (v[1] - p[1]) - dy * (v[0] - p[0])) <= tolerance);
+  }
+
+  function markIndices(ss, boxes) {
+    const heights = boxes.map((b) => b[3] - b[1]).sort((a, b) => a - b);
+    // 字高按 charH 的分位数，扣掉正在判断的那一笔，免得高引线把自己算成字。
+    const k = Math.floor((ss.length - 1) * .75), marks = new Set();
+    for (let i = 0; i < boxes.length; i++) {
+      const b = boxes[i], ch = 1.3 * Math.max(8, heights[k + Number(b[3] - b[1] <= heights[k])]);
+      if (outsideMark(i, ss, boxes, ch)) marks.add(i);
+    }
+    return marks;
+  }
+
+  function splitMarks(g) {
+    const ss = g.strokes;
+    if (ss.length < 4) return [g];
+    const boxes = ss.map(strokeBox), marks = markIndices(ss, boxes);
+    if (!marks.size) return [g];
+    // 先认出的记号别再撑大字框，例如比字行更宽的下划线会遮住侧边的引线。
+    let remaining = ss.map((_, i) => i).filter((i) => !marks.has(i));
+    while (remaining.length >= 4) {
+      const found = markIndices(remaining.map((i) => ss[i]), remaining.map((i) => boxes[i]));
+      if (!found.size) break;
+      for (const j of found) marks.add(remaining[j]);
+      remaining = remaining.filter((_, j) => !found.has(j));
+    }
+    // 去掉记号再按原规则接字；只有从线换到它下面的新行才主动断开。
+    const parts = [], order = new Map(ss.map((s, i) => [s, i]));
+    let run = [];
+    for (let i = 0; i < ss.length; i++) {
+      if (marks.has(i)) {
+        const [mark] = groupsByTime([ss[i]]);
+        mark.mark = true;
+        parts.push(mark);
+        if (i + 1 < ss.length && boxes[i + 1][1] > boxes[i][3]) {
+          parts.push(...groupsByTime(run));
+          run = [];
+        }
+      } else run.push(ss[i]);
+    }
+    parts.push(...groupsByTime(run));
+    return parts.sort((a, b) => order.get(a.strokes[0]) - order.get(b.strokes[0]));
   }
 
   // 按字高 ch 看，这组像一行字（pages._one_line_of_text）：没有竖得很长的一笔、没有很长的直线，整组不比一行高
@@ -789,6 +914,7 @@
 
   /* 把笔迹分组：一组大致是一个词、一句话、一个式子或一个图形。和服务端 pages._cluster 一样分三步：
    * 1. 按时间：同色、相隔不到 1.8 秒、相距不到 60 的笔归一组；
+   *    接着取出混在字行外侧的记号（splitMarks），免得它的外框隔断一句话；
    * 2. 同一行接着写：写到一半停了一会儿的词、一句话，并成一组（joinsLine）；
    * 3. 回头补的小笔画并回它压着的那一组（lateTarget），这组记下 late、lateAt。
    * 组按第一笔的时刻排，编号 g1、g2…… 照这个顺序；擦掉的笔迹也参加分组（编号不因擦除而变）。
@@ -796,14 +922,17 @@
    * 是不是回头补写按它算）、笔数、擦掉了几笔，这就是发给 AI 的「书写过程」。 */
   function computeGroups(strokes) {
     const out = [];
-    for (const g of groupsByTime(strokes)) {
-      const prev = out[out.length - 1];
-      if (prev && joinsLine(prev, g)) absorbGroup(prev, g, false);
-      else out.push(g);
+    let prev = null;
+    for (const original of groupsByTime(strokes)) {
+      for (const g of splitMarks(original)) {
+        if (g.mark) out.push(g);
+        else if (prev && joinsLine(prev, g)) absorbGroup(prev, g, false);
+        else { out.push(g); prev = g; }
+      }
     }
     const groups = [];
     for (const g of out) {
-      const t = lateTarget(g, groups);
+      const t = g.mark ? null : lateTarget(g, groups);
       if (t) absorbGroup(t, g, true);
       else groups.push(g);
     }
@@ -818,21 +947,27 @@
   }
 
   // 整页：页面上所有内容（书页/推送页连同印刷内容），页边写了东西就带上页边
-  function wholePageSel() {
-    let right = S.W, bottom = S.bgImg ? S.baseH : 0, left = 0, top = 0;
+  function wholePageSel(tight = false) {
+    const blank = blankNb();
+    let right = tight ? -Infinity : S.W, bottom = tight ? -Infinity : S.bgImg ? S.baseH : 0;
+    let left = tight ? Infinity : 0, top = left;
+    const include = (b, above) => {
+      if (tight) right = Math.max(right, b[2]);
+      else if (b[2] > S.W) right = blank ? Math.max(right, S.TW, b[2]) : S.TW;
+      bottom = Math.max(bottom, b[3]);
+      left = Math.min(left, b[0] - (tight ? 0 : 20));
+      if (blank || above) top = Math.min(top, b[1] - (tight ? 0 : 20));
+    };
     for (const st of inkStrokes()) {
-      if (st.erasedAt) continue;
-      const bb = strokeBox(st);
-      if (bb[2] > S.W) right = S.TW;
-      bottom = Math.max(bottom, bb[3]);
-      left = Math.min(left, bb[0] - 20);
-      top = Math.min(top, bb[1] - 20);
+      if (!st.erasedAt && st.pts.length) include(strokeBox(st), true);
     }
     const live = liveIds();
     for (const a of S.page.ai) {
-      if (a.dismissed || gone(a, live)) continue;
-      const b = isOpen(a) ? openBox(a, 4) : isBadge(a) ? badgeBox(a, 4) : isDot(a) ? dotBox(a, 4) : a.lay ? [a.lay.x, a.lay.y, a.lay.x + a.lay.w, a.lay.y + a.lay.h] : null; // 圈号、小蓝点、摊开的长回答也要在图里
+      if (a.dismissed || (blank && a.erasedAt) || gone(a, live)) continue;
+      let b = isOpen(a) ? openBox(a, 4) : isBadge(a) ? badgeBox(a, 4) : isDot(a) ? dotBox(a, 4) : a.lay ? [a.lay.x, a.lay.y, a.lay.x + a.lay.w, a.lay.y + a.lay.h] : null; // 圈号、小蓝点、摊开的长回答也要在图里
+      if (blank && !isOpen(a) && !isBadge(a) && !isDot(a) && a.hit) b = b ? unionBox(b, a.hit) : a.hit.slice();
       if (!b) continue;
+      if (a.keepNote) b = unionBox(b, noteTextBox(a.from));
       const ink = isOpen(a) && openNoteInk(a);
       if (ink) { // 红字可能写出那几行的边，裁图时也要带上。
         for (const m of ink.marks) {
@@ -844,11 +979,10 @@
           }
         }
       }
-      if (b[2] > S.W) right = S.TW;
-      bottom = Math.max(bottom, b[3]);
-      left = Math.min(left, b[0] - 20);
-      if (isOpen(a)) top = Math.min(top, b[1] - 20); // 摊在笔迹上面的一段长回答（2026-11-17）：也整个在图里
+      include(b, isOpen(a) || a.keepNote);
     }
+    if (tight) return Number.isFinite(right) ? { x0: left, y0: top, x1: right, y1: bottom } : { x0: S.X0, y0: S.Y0, x1: S.W, y1: S.pageH };
+    if (blank) return { x0: left, y0: top, x1: right, y1: Math.max(bottom, clamp(bottom + 30, 200, S.pageH)) };
     return { x0: Math.max(S.X0, left), y0: Math.max(S.Y0, top), x1: right, y1: clamp(bottom + 30, 200, S.pageH) };
   }
 
@@ -907,7 +1041,8 @@
       if (S.cur || S.erasing || S.cardInk || S.cardErase || lassoBusy()) return; // 笔正在写（纸上或卡片上）、正在画套索或拖：忽略手掌
       // 笔刚落下或抬起（一秒内）时碰到屏幕的，多半是手掌、手腕上的手环：不当成挪纸的手指，直到它抬起都不管它。
       if (!S.fingerDraw && penJustUsed()) return;
-      if (!S.fingerDraw) {
+      if (!S.fingerDraw || (S.readsOn && readHit(e.clientX, e.clientY))) {
+        if (penJustUsed()) return;
         touchDown(e);
         return;
       }
@@ -941,6 +1076,8 @@
     if (tool === 'pen' || tool === 'red') {
       S.cur = { id: uid(), t0: Date.now(), w: PEN_W, pts: [[r1(x), r1(y), Math.round(pressureOf(e) * 100) / 100, 0]],
         _pid: e.pointerId, _ts0: e.timeStamp, _kind: e.pointerType };
+      const vw = visiblePageWindow(x, y);
+      S.cur.vw = { clip: vw.clip.map(Math.round), s: vw.s };
       if (tool === 'red') S.cur.c = 'r';
       if (straightActive() && e.pointerType !== 'touch') holdStart(x, y); // 画线停住变直：只看用笔写在纸上的（手指写的不看）
       drawLive();
@@ -1052,10 +1189,10 @@
   function lassoFrame(L) { const b = lassoBoxOf(L), p = LASSO_PAD / S.view.s; return b && [b[0] - p, b[1] - p, b[2] + p, b[3] + p]; }
 
   // 拖到哪里为止（页面坐标 [x0, y0, x1, y1]）：书页、推送页挪不出纸边；空白本子挪到纸外面时纸跟着长（lassoDrop 里的 growSides、
-  // maybeExtend），所以只夹在纸最多能长到的地方（向左、向上 6000，加宽 3000，高 30000）；连续模式下不跨到上下页
+  // maybeExtend），所以只夹在纸能长到或已有笔迹到达的地方；连续模式下不跨到上下页
   function lassoBounds() {
     if (!blankNb()) return [S.X0, S.Y0, S.TW, S.pageH];
-    const b = [-6000, -6000, W + 3000 + S.M, 30000];
+    const b = [Math.min(-PAPER_LIMIT, S.X0), Math.min(-PAPER_LIMIT, S.Y0), Math.max(TW + PAPER_LIMIT, S.TW), Math.max(PAPER_LIMIT, S.storedH)];
     if (S.flow) { b[1] = S.Y0; b[3] = S.pageH; }
     return b;
   }
@@ -1088,6 +1225,7 @@
       }
       const h = isBadge(a) ? badgeBox(a) : isDot(a) ? dotBox(a, DOT_HALO) : Array.isArray(a.hit) && a.hit.length === 4 ? a.hit : null;
       if (h) b = unionBox(b, h);
+      if (a.keepNote) b = unionBox(b, noteTextBox(a.from));
       if (isOpen(a)) b = unionBox(b, openBox(a)); // 摊在纸上的一段长回答：整块跟着走，夹在纸内时也算它
     }
     return b;
@@ -1271,7 +1409,11 @@
   // 选中的这几笔的点都挪 (dx, dy)（找不到的跳过）
   function shiftInk(ids, dx, dy) {
     const set = new Set(ids);
-    for (const st of S.page.strokes) if (set.has(st.id)) { st.pts = Lasso.shiftPts(st.pts, dx, dy); delete st._box; }
+    for (const st of S.page.strokes) if (set.has(st.id)) {
+      st.pts = Lasso.shiftPts(st.pts, dx, dy);
+      if (st.vw) st.vw.clip = st.vw.clip.map((v, i) => r1(v + (i % 2 ? dy : dx)));
+      delete st._box;
+    }
   }
 
   // 撤销（k = -1）、恢复（k = 1）一次挪动（撤销里的 t: 'move'，lassoDrop 记的）：这几笔的点挪回去 / 再挪过去，只选中了一部分的那几条
@@ -1310,7 +1452,7 @@
   // 页边一栏里的短批注照 lassoPlan 排好的样子：线（这一组直接带的几条路径）换成新的，字、✓ × 钮、★ 挪关系词（短批注的字）挪的量
   function lassoDecor(d) {
     const t = `translate(${f1(d.dx)} ${f1(d.dy)})`, plan = d.bent ? lassoPlan(d, d.dx, d.dy) : null;
-    for (const g of aiRoot.querySelectorAll(':scope > [data-id]')) {
+    for (const g of stage.querySelectorAll('#aiRoot > [data-id], #aiUnderRoot > [data-id]')) {
       const id = g.dataset.id, m = d.how.get(id);
       if (m === 'go') g.setAttribute('transform', t);
       else if (m && plan && plan.has(id)) reshapeDrawn(g, S.page.ai.find((a) => a.id === id), plan.get(id));
@@ -1402,7 +1544,7 @@
   // 写到离页底不到 180 时，这一页往下加长（草稿本、书页、推送页都行；书页和图的下面是白纸）
   function maybeExtend(bottom) {
     if (!S.page || bottom < S.pageH - 180) return false;
-    const h = Math.min(30000, Math.ceil((bottom + 700) / 100) * 100);
+    const h = Math.min(PAPER_LIMIT, Math.ceil((bottom + 700) / 100) * 100);
     if (h <= S.pageH) return false;
     S.pageH = h;
     S.page.h = h;
@@ -1419,13 +1561,26 @@
 
   // 空白本子：这一笔写出了纸的左、右、上边（把纸挪开或缩小以后，纸外面那片灰底上也能落笔），那一边就往外长，长到把这一笔包进来还留一点余地。
   // 视图一点不动，否则下一笔就落偏了。贴着纸边写不算：平时纸边就是屏幕边，随手一笔就把页边挪走不合适
+  function coverBlankInk(G, page, b) {
+    if (!b || (b[0] >= G.X0 && b[1] >= G.Y0 && b[2] <= G.TW && b[3] <= G.pageH)) return false;
+    // 和落笔时一样按步长扩纸、留 60。上限约束存下来的纸张尺寸，画图和找空位仍须盖住真正的笔迹。
+    const side = (key, need, step) => {
+      const old = page[key] || 0, padded = Math.ceil(need + 60);
+      page[key] = Math.max(old, Math.min(PAPER_LIMIT, old + step * Math.ceil((padded - old) / step)));
+      return Math.max(page[key], padded);
+    };
+    if (b[0] < G.X0) G.X0 = -side('ox', -b[0], 400);
+    if (b[1] < G.Y0) G.Y0 = -side('oy', -b[1], 500);
+    if (b[2] > G.TW) { G.W = W + side('xw', b[2] - TW, 400); G.TW = G.W + G.M; }
+    if (b[3] > G.pageH) {
+      G.storedH = G.pageH = Math.ceil(b[3] + 80);
+      page.h = Math.max(page.h || 0, Math.min(PAPER_LIMIT, G.storedH));
+    }
+    return true;
+  }
+
   function growSides(b) {
-    const p = S.page;
-    let grew = false;
-    if (b[2] > S.TW + 2) while (b[2] > S.TW - 60 && (p.xw || 0) < 3000) { p.xw = Math.min(3000, (p.xw || 0) + 400); S.W = W + p.xw; S.TW = S.W + S.M; grew = true; }
-    if (b[0] < S.X0 - 2) while (b[0] < S.X0 + 60 && (p.ox || 0) < 6000) { p.ox = Math.min(6000, (p.ox || 0) + 400); S.X0 = -p.ox; grew = true; }
-    if (b[1] < S.Y0 - 2) while (b[1] < S.Y0 + 60 && (p.oy || 0) < 6000) { p.oy = Math.min(6000, (p.oy || 0) + 500); S.Y0 = -p.oy; grew = true; }
-    if (!grew) return;
+    if (!coverBlankInk(S, S.page, b)) return;
     S.fitMode = null;
     redrawAll();
     markDirty();
@@ -1436,7 +1591,7 @@
   function needsMargin(page = S.page, Wp = S.W) {
     if (!S.nb || S.nb.kind === 'scratch' || S.nb.kind === 'pad' || page.mg) return true;
     if (inkStrokes(page).some((st) => !st.erasedAt && strokeBox(st)[2] > Wp)) return true;
-    return page.ai.some((a) => (a.lay && a.lay.x >= Wp - 1) || (isBadge(a) && !a.erasedAt && a.at[0] + BADGE_R > Wp));
+    return page.ai.some((a) => (a.lay && a.lay.x >= Wp - 1) || (isBadge(a) && !a.erasedAt && a.at[0] + BADGE_R * paperScale(a) > Wp));
   }
 
   // Claude 往页边写批注时，没有页边就开出来（之后这一页一直留着）
@@ -1452,7 +1607,7 @@
   // 存下来的高度至少到 bottom（写在「填满屏幕」多出来的那段纸上的东西要存住）
   function keepHeight(bottom) {
     if (bottom <= (S.page.h || S.baseH)) return;
-    S.page.h = Math.max(S.page.h || 0, Math.min(30000, Math.ceil(bottom + 80)));
+    S.page.h = Math.max(S.page.h || 0, Math.min(PAPER_LIMIT, Math.ceil(bottom + 80)));
     S.storedH = Math.max(S.storedH, S.page.h);
     markDirty();
   }
@@ -1468,17 +1623,17 @@
   function extendPage(dir) {
     if (!S.page || blankNb()) return;
     if (dir === 'down') {
-      S.pageH = Math.max(S.pageH, Math.min(30000, S.pageH + 700));
+      S.pageH = Math.max(S.pageH, Math.min(PAPER_LIMIT, S.pageH + 700));
       S.page.h = S.pageH;
       S.storedH = S.pageH;
     } else if (dir === 'right') {
-      S.page.xw = Math.min(3000, (S.page.xw || 0) + 400);
+      S.page.xw = Math.min(PAPER_LIMIT, (S.page.xw || 0) + 400);
       S.W = W + S.page.xw;
       S.TW = S.W + S.M;
     } else {
       // 向上、向左：纸往外长，原来的内容坐标不动；把视图跟着挪，让新加的那块露出来
       const add = dir === 'up' ? 500 : 400, key = dir === 'up' ? 'oy' : 'ox';
-      if ((S.page[key] || 0) + add > 6000) { toast('这个方向不能再扩了'); return; }
+      if ((S.page[key] || 0) + add > PAPER_LIMIT) { toast('这个方向不能再扩了'); return; }
       S.page[key] = (S.page[key] || 0) + add;
       S.X0 = -(S.page.ox || 0);
       S.Y0 = -(S.page.oy || 0);
@@ -1688,8 +1843,9 @@
   function blueDist(a, x, y) { // 点到这条蓝字自己画出来的地方的距离（线类留 4 的余量）
     const lay = a.lay && [a.lay.x, a.lay.y, a.lay.x + a.lay.w, a.lay.y + a.lay.h];
     if (a.type === 'write' && isOpen(a)) return Math.min(...openRowBoxes(a).map((b) => ptBoxDist(b, x, y))); // 摊在纸上的一段：认它的字
-    if (a.type === 'write') return isBadge(a) ? Math.max(0, Math.hypot(x - a.at[0], y - a.at[1]) - BADGE_R) : Infinity; // 圈号
-    if (isDot(a)) return Math.max(0, Math.hypot(x - a.dot.at[0], y - a.dot.at[1]) - DOT_R); // 收成小蓝点的短批注：只认那个点
+    if (a.type === 'write') return Math.min(a.keepNote ? blueDist(a.from, x, y) : Infinity,
+      isBadge(a) ? Math.max(0, Math.hypot(x - a.at[0], y - a.at[1]) - BADGE_R * paperScale(a)) : Infinity);
+    if (isDot(a)) return Math.max(0, Math.hypot(x - a.dot.at[0], y - a.dot.at[1]) - DOT_R * paperScale(a)); // 收成小蓝点的短批注：只认那个点
     if (a.type === 'circle' && a.box) { // 只认圈线：圈里是我的字。沿着从圈心出发的方向量到圈线
       const b = a.box, cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2, rx = (b[2] - b[0]) / 2 + 14, ry = (b[3] - b[1]) / 2 + 11;
       const d = Math.hypot((x - cx) / rx, (y - cy) / ry), p = Math.hypot(x - cx, y - cy);
@@ -1734,14 +1890,21 @@
 
   function undo() {
     lassoOff(); // 套索选中的取消（撤销、重做可能把选中的那几笔挪走、拿掉）
-    const a = S.undo.pop();
+    let a = S.undo.pop();
+    if (!a && S.readsOn) {
+      // 刷新后普通撤销栈已清空，最近一次灰字更正仍可从这一页恢复。
+      // 只在灰字显示着时：不然按一下撤销会改掉一条看不见的读法，用户不知道发生了什么。
+      const r = (S.page?.reads || []).filter((entry) => entry?.fix).sort((x, y) => y.fix.at - x.fix.at)[0];
+      if (r) a = readFixUndo(r);
+    }
     if (!a) { toast('没有可以撤销的'); return; }
     undoRecord(a);
   }
 
   // 普通撤销用最后一步；清除批注的提示钮能指定那次清除，保留后来写的笔迹。
   function undoRecord(a) {
-    if (a.t === 'move') shiftSel(a, -1); // 套索挪动：这几笔和跟着走的蓝字挪回去
+    if (a.t === 'readFix') restoreReadFix(a, false);
+    else if (a.t === 'move') shiftSel(a, -1); // 套索挪动：这几笔和跟着走的蓝字挪回去
     else if (a.t === 'add') {
       a.st = S.page.strokes.find((s) => s.id === a.id) || a.st; // 重做时放回去的就是这一笔
       S.page.strokes = S.page.strokes.filter((s) => s.id !== a.id);
@@ -1756,12 +1919,17 @@
       // 摊的那几行已经不是现在的样子了的也不动——见 sameOpenSrc）
       for (const id of Object.keys(a.wfold || {})) {
         const it = S.page.ai.find((o) => o.id === id);
-        if (it && !isOpen(it) && !it.erasedAt && sameOpenSrc(it, a.wfold[id])) it.spread = JSON.parse(JSON.stringify(a.wfold[id]));
+        const folded = a.wfold[id];
+        if (it && !isOpen(it) && !it.moved && !it.erasedAt && answerTiers(it).current === folded.tier) {
+          it.spread = JSON.parse(JSON.stringify(folded.spread));
+        }
       }
+    } else if (a.t === 'tier') {
+      restoreTier(S.page.ai.find((o) => o.id === a.id), a.before);
     } else if (a.t === 'spread') { // 卡片上点的「摊在纸上」「收起」：回到原样（连同用户收起过的记号 shut）
       const it = S.page.ai.find((o) => o.id === a.id);
       if (it) {
-        if (!a.from) delete it.spread; else if (sameOpenSrc(it, a.from)) it.spread = JSON.parse(JSON.stringify(a.from));
+        if (!a.from) delete it.spread; else if (sameOpenSrc(it, a.from) || (!it.moved && a.cardTier === answerTiers(it).current)) it.spread = JSON.parse(JSON.stringify(a.from));
         if (a.shut0) it.shut = true; else delete it.shut;
       }
       if (S.card && S.card.id === a.id) { const c = cardItem(); if (c) { updateCardActs(); placeCard(c); } }
@@ -1798,7 +1966,7 @@
           a.at = {};
           for (const m of it.marks) if (m && a.ids.indexOf(m.id) >= 0) { a.at[m.id] = m.erasedAt; delete m.erasedAt; }
         }
-        if (S.card && S.card.id === it.id) drawCardInk();
+        if (S.card && S.card.id === it.id) { drawCardInk(); updateCardActs(); }
         else toast('撤销的是卡片上的红字', 1800); // 卡片收着：纸上看不出来，说一句
       }
     }
@@ -1815,7 +1983,8 @@
     const a = redoList().pop();
     if (!a) { toast('没有可以恢复的'); return; }
     const find = (id) => S.page.ai.find((o) => o.id === id);
-    if (a.t === 'move') shiftSel(a, 1); // 套索挪动：再挪过去
+    if (a.t === 'readFix') restoreReadFix(a, true);
+    else if (a.t === 'move') shiftSel(a, 1); // 套索挪动：再挪过去
     else if (a.t === 'add') {
       if (a.st && !S.page.strokes.some((s) => s.id === a.id)) {
         S.page.strokes.push(a.st);
@@ -1827,6 +1996,8 @@
         const w = blankNb() && a.st.c !== 'r' ? foldOpenUnder(a.st) : null;
         if (w) a.wfold = Object.assign({}, a.wfold || {}, w);
       }
+    } else if (a.t === 'tier') {
+      restoreTier(find(a.id), a.after);
     } else if (a.t === 'spread') {
       const it = find(a.id);
       if (it) {
@@ -1863,7 +2034,7 @@
             it.marks = ms;
           }
         } else for (const m of marksOf(it)) if (a.ids.indexOf(m.id) >= 0) m.erasedAt = (a.at && a.at[m.id]) || Date.now();
-        if (S.card && S.card.id === it.id) drawCardInk();
+        if (S.card && S.card.id === it.id) { drawCardInk(); updateCardActs(); }
         else toast('恢复的是卡片上的红字', 1800);
       }
     }
@@ -1930,9 +2101,9 @@
       && !(S.card && (g.big || bigTouch(e)))) {
       // 手指连点两下不再切换「整页 / 适配宽度」（2026-11-16 用户定去掉）：这是个看不见的手势，用户是碰巧撞上的，画面突然跳变；
       // 轻点还要用来收卡片、点圈号、点小蓝点，连点的机会多。切换在「⋯」菜单里
-      if (!tapAiItem(...ptOf(e))) {
+      if (!tapAiItem(...ptOf(e), !g.big && !bigTouch(e))) {
         closeCard(); // 手指点纸上别处：卡片收起（手指落下时不收：可能是搭上来的手掌，见 document 上的 pointerdown）
-      } else if (S.card) { redrawAll(); return; } // 点开了卡片（相邻页上的圈号：那一页已换成当前页）：不按屏幕中线再换页，换了卡片就收起了
+      } else if (S.card || S.qLocal?.kind === 'readFix') { redrawAll(); return; } // 点开了卡片（相邻页上的圈号：那一页已换成当前页）：不按屏幕中线再换页，换了卡片就收起了
     }
     if (!flowCheck()) redrawAll();
     landSoon(); // 连续阅读：挪到屏幕上的相邻页如果有 Claude 还没落下的回复，落下
@@ -1964,59 +2135,171 @@
 
   // 只画一张：交的这一块（消息里列的就是它，Claude 给的 box 也按它的像素算）。以前另画的整页概览已去掉。
   // extra：再标上的编号（发送时列出的旧批注 a1、a2……）
-  function renderForAI(sel, groups, extra) {
-    const labelled = groups.filter((g) => g.inSel).concat(extra || []);
+  function renderForAI(sel, groups, extra, mark, whole = false, baseForReads = false) {
+    const labelled = groups.filter((g) => whole || g.inSel).concat(extra || []);
     // 长边最多 1200 像素（认字看字帖，这张看版面和上下文），最多放大 3 倍
     const cw = sel.x1 - sel.x0, ch = sel.y1 - sel.y0;
     const sc0 = Math.min(3, 1200 / Math.max(cw, ch));
     const k = document.createElement('canvas');
-    k.width = Math.max(1, Math.round(cw * sc0));
-    k.height = Math.max(1, Math.round(ch * sc0));
-    const sc = k.width / cw;
+    // 空白本子的快照可能又窄又高。按同一比例画，再向上取整容纳最后一个像素；反过来拿取整后的宽度定比例会裁掉页底。
+    const blank = blankNb(), pixels = blank ? Math.ceil : Math.round;
+    k.width = clamp(pixels(cw * sc0), 1, 1200);
+    k.height = clamp(pixels(ch * sc0), 1, 1200);
+    const sc = blank ? sc0 : k.width / cw;
     const kc = k.getContext('2d');
     kc.fillStyle = '#fff';
     kc.fillRect(0, 0, k.width, k.height);
     kc.setTransform(sc, 0, 0, sc, -sel.x0 * sc, -sel.y0 * sc);
     paintPaper(kc, {});
+    const items = canvasAiItems(S.page);
+    paintFigures(kc, items);
     // 笔迹用原来的画法（平板上显示的笔触改过，这张图不跟着改）
     for (const st of inkStrokes()) if (st.erasedAt) drawStrokeForAI(kc, st, ERASED); // 书写过程每次都附：擦掉的笔迹画成浅灰
     for (const st of inkStrokes()) if (!st.erasedAt) drawStrokeForAI(kc, st, inkOf(st));
-    paintAiForModel(kc);
-    paintLabels(kc, labelled, sc);
+    paintAiForModel(kc, items);
+    const cropInfo = { ...sel, scale: sc, w: k.width, h: k.height };
+    // 服务在交稿时才决定哪些组改标段号，底图沿用平板原画的笔触、书页和批注。
+    const base = baseForReads && S.page.reads.some(r => r?.fix) ? k.toDataURL('image/png') : undefined;
+    const missing = paintLabels(kc, labelled, cropInfo, items);
+    if (mark) { // 更正卡片与确认截图一样，用虚线指出有疑问的字；只画在截图上。
+      kc.strokeStyle = AI;
+      kc.lineWidth = 2.5;
+      kc.setLineDash([8, 5]);
+      kc.strokeRect(mark[0] - 8, mark[1] - 8, mark[2] - mark[0] + 16, mark[3] - mark[1] + 16);
+    }
 
     // 认字用的「字帖」（每组笔迹统一字高排成一张）由电脑上的服务按存好的笔迹画
     return {
       crop: k.toDataURL('image/jpeg', 0.92),
-      cropInfo: { x0: r1(sel.x0), y0: r1(sel.y0), x1: r1(sel.x1), y1: r1(sel.y1), scale: sc, w: k.width, h: k.height },
+      base,
+      cropInfo: { ...cropInfo, x0: r1(sel.x0), y0: r1(sel.y0), x1: r1(sel.x1), y1: r1(sel.y1) },
+      missing,
     };
   }
 
-  function paintLabels(ctx, groups, scale) {
-    const fs = 13 / scale;
+  function labelObstacles(items) {
+    const boxes = [];
+    for (const a of items) {
+      if (a.erasedAt) continue;
+      if (isOpen(a)) boxes.push(openBox(a));
+      else if (isBadge(a)) boxes.push(badgeBox(a));
+      else if (isDot(a)) boxes.push(dotBox(a));
+      else {
+        if (a.hit) boxes.push(a.hit);
+        if (a.fig) boxes.push([a.fig.x, a.fig.y, a.fig.x+a.fig.w, a.fig.y+a.fig.h]);
+        const L = a.lay;
+        if (L) boxes.push([L.x, L.y, L.x+(L.w || 0), L.y+(L.h || (L.lines || []).length*(L.lh || 0)+(L.fs || 0)*.3)]);
+        for (const lb of a.labels || []) boxes.push([lb.x, lb.y, lb.x+(lb.w || 0), lb.y+(lb.fs || 0)]);
+        // 只有线条的批改符号也占位置，每条线单独留出外框。
+        for (const path of a.paths || []) {
+          const nums = String(path.d || '').match(/-?\d*\.?\d+(?:[eE][-+]?\d+)?/g) || [];
+          const xs = [], ys = [];
+          for (let i=1; i<nums.length; i+=2) { xs.push(+nums[i-1]); ys.push(+nums[i]); }
+          if (xs.length) boxes.push([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
+        }
+      }
+    }
+    return boxes;
+  }
+
+  function paintLabels(ctx, groups, crop, items) {
+    // 投递只保留取整的组框；两端都用这份坐标，避免半个像素改变取舍。
+    const labels = groups.map(g => ({id: g.id, bbox: g.bbox.map(Math.round)}));
+    const placed = LabelRoom.layout(labels, inkStrokes(), labelObstacles(items), crop);
     ctx.save();
-    ctx.font = `600 ${fs}px -apple-system, "PingFang SC", sans-serif`;
-    ctx.textBaseline = 'bottom';
-    for (const g of groups) {
-      const t = g.id, w = ctx.measureText(t).width + 4 / scale;
-      const x = clamp(g.bbox[0], S.X0, S.TW - w), y = clamp(g.bbox[1] - 1 / scale, S.Y0 + fs + 2 / scale, S.pageH);
-      ctx.fillStyle = 'rgba(255,255,255,.85)';
-      ctx.fillRect(x, y - fs - 1 / scale, w, fs + 2 / scale);
-      ctx.fillStyle = '#8a8a8a';
-      ctx.fillText(t, x + 2 / scale, y);
+    ctx.resetTransform();
+    ctx.font = '600 13px -apple-system, "PingFang SC", sans-serif';
+    ctx.textBaseline = 'alphabetic';
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = '#c8c8c8';
+    for (const {line} of placed) {
+      if (!line) continue;
+      ctx.beginPath();
+      ctx.moveTo(line[0], line[1]);
+      ctx.lineTo(line[2], line[3]);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 2;
+    ctx.lineJoin = 'round';
+    ctx.fillStyle = '#8a8a8a';
+    for (const {id, box: [x,y,r]} of placed) {
+      ctx.strokeText(id, x+2, y+12, r-x-2);
+      ctx.fillText(id, x+2, y+12, r-x-2);
+    }
+    ctx.restore();
+    const shown = new Set(placed.map(p => p.id));
+    return groups.filter(g => g.id.startsWith('g') && !shown.has(g.id)).map(g => g.id);
+  }
+
+  function canvasAiItems(page) {
+    const live = liveIds(page);
+    return page.ai.filter((it) => !it.dismissed && !gone(it, live)).flatMap((it) => it.keepNote && !it.erasedAt ? [it.from, it] : [it]);
+  }
+
+  // 图和图注属于同一条，但只有图垫在笔迹下，图注和线要等笔迹画完再画。
+  function paintFigures(ctx, items) {
+    ctx.save();
+    for (const it of items) {
+      if (!it.fig || !it.img || it.erasedAt || it.type === 'write' || isDot(it)) continue;
+      const im = figImage(it.img);
+      if (!im.complete || !im.naturalWidth) continue;
+      ctx.globalAlpha = it.verdict === 'no' ? 0.35 : 1;
+      ctx.drawImage(im, it.fig.x, it.fig.y, it.fig.w, it.fig.h);
     }
     ctx.restore();
   }
 
-  // 把 Claude 的东西画进画布：发给 Claude 的图、连续阅读时的相邻页（badges 为 false：圈号另画在批注层上）。
-  // 长回答只画圈号（蓝圈加数字），不画回答文字；和服务器画的图（pages.py _draw_page）一样
-  function paintAiForModel(ctx, page = S.page, badges = true) {
+  // 把图以外的批注画进画布：发给 Claude 的图、连续阅读时的相邻页（badges 为 false：圈号另画在批注层上）。
+  // 收着的长回答画圈号，摊开的画那一段字；和服务器画的图（pages.py _draw_page）一样。
+  // 模型读源码。按这次绘制用的字体找断点，整个过程只读数学式的落纸排版。
+  function formulaLines(source, width, measureWidth) {
+    const chars = Array.from(source), lines = [];
+    for (let start = 0; start < chars.length;) {
+      let end = start, cut = start, line = '';
+      while (end < chars.length && chars[end] !== '\n') {
+        const ch = chars[end];
+        if (end > start && /[\s=+,\-\\]/u.test(ch)) cut = end;
+        if (end > start && measureWidth(line + ch) > width) break;
+        line += ch;
+        end++;
+      }
+      if (end < chars.length && chars[end] !== '\n' && cut > start) end = cut;
+      lines.push(chars.slice(start, end).join(''));
+      start = end + (chars[end] === '\n' ? 1 : 0);
+    }
+    return lines;
+  }
+
+  function paintFormulaSource(ctx, tex, box) {
+    if (!(box.w > 0 && box.h > 0)) return;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(box.x, box.y, box.w, box.h);
+    ctx.clip();
+    const width = (s) => ctx.measureText(s).width;
+    for (let fs = 14; fs >= 9; fs--) {
+      ctx.font = `${fs}px ${FONT}`;
+      const lh = fs * 1.25, count = Math.max(0, Math.floor(box.h / lh));
+      const lines = formulaLines('公式：' + tex, box.w, width);
+      if (fs > 9 && (lines.length > count || lines.some((s) => width(s) > box.w))) continue;
+      if (count && lines.length > count) {
+        const last = Array.from(lines[count - 1]);
+        while (last.length && width(last.join('') + '…') > box.w) last.pop();
+        lines[count - 1] = last.join('') + '…';
+      }
+      lines.slice(0, count).forEach((s, i) => ctx.fillText(s, box.x, box.y + fs + i * lh));
+      break;
+    }
+    ctx.restore();
+  }
+
+  function paintAiForModel(ctx, items, badges = true) {
     ctx.save();
     ctx.fillStyle = AI;
     ctx.strokeStyle = AI;
     ctx.lineCap = 'round';
-    const live = liveIds(page);
-    for (const it of page.ai) {
-      if (it.dismissed || gone(it, live)) continue;
+    for (const it of items) {
       ctx.globalAlpha = it.verdict === 'no' ? 0.35 : 1; // 不采纳的建议：画淡
       ctx.fillStyle = ctx.strokeStyle = it.adopted ? ADOPTED : AI; // 采纳的画成深蓝：和几页一起交时服务器画的图一样（服务器那边也不画 ★）
       if (it.type === 'write') { // 长回答：摊开的画那一段字（和纸上一样）；收着的是圈号，没看过的实心（蓝底白字），看过的空心（白底蓝圈蓝字）
@@ -2027,13 +2310,9 @@
       }
       if (isDot(it)) { // 收成小蓝点的短批注：只画那个点（字照旧列在消息的「之前写过的批注」里）
         ctx.beginPath();
-        ctx.arc(it.dot.at[0], it.dot.at[1], DOT_R, 0, Math.PI * 2);
+        ctx.arc(it.dot.at[0], it.dot.at[1], DOT_R * paperScale(it), 0, Math.PI * 2);
         ctx.fill();
         continue;
-      }
-      if (it.fig && it.img) { // Claude 放上来的图：载入好了才画得上
-        const im = figImage(it.img);
-        if (im.complete && im.naturalWidth) ctx.drawImage(im, it.fig.x, it.fig.y, it.fig.w, it.fig.h);
       }
       for (const p of it.paths || []) {
         try {
@@ -2050,7 +2329,9 @@
           }
         } catch (e) { /* 旧浏览器 */ }
       }
-      if (it.lay) {
+      if (it.type === 'formula' && it.lay) {
+        paintFormulaSource(ctx, it.tex || it.text || '', it.lay);
+      } else if (it.lay) {
         ctx.font = `${it.lay.fs}px ${FONT}`;
         it.lay.lines.forEach((line, i) => ctx.fillText(line, it.lay.x, it.lay.y + it.lay.fs + i * it.lay.lh));
       }
@@ -2063,9 +2344,13 @@
   }
 
   function padSel(sel, pad) {
+    // 空白本子的批注也可能已经落在纸外；快照、整页和套索共用的裁框不能把刚算进去的内容夹掉。
+    const blank = blankNb();
     return {
-      x0: clamp(sel.x0 - pad, S.X0, S.TW), y0: clamp(sel.y0 - pad, S.Y0, S.pageH),
-      x1: clamp(sel.x1 + pad, S.X0, S.TW), y1: clamp(sel.y1 + pad, S.Y0, S.pageH),
+      x0: blank && sel.x0 < S.X0 ? sel.x0 - pad : clamp(sel.x0 - pad, S.X0, S.TW),
+      y0: blank && sel.y0 < S.Y0 ? sel.y0 - pad : clamp(sel.y0 - pad, S.Y0, S.pageH),
+      x1: blank && sel.x1 > S.TW ? sel.x1 + pad : clamp(sel.x1 + pad, S.X0, S.TW),
+      y1: blank && sel.y1 > S.pageH ? sel.y1 + pad : clamp(sel.y1 + pad, S.Y0, S.pageH),
     };
   }
 
@@ -2074,31 +2359,31 @@
   function payloadFor(groups, sel, imgs) {
     // 回答过的红笔问题，不再当新问题（faded 是以前发送时记下的「回答过」）
     const ans = answeredIds(), done = (g) => g.c === 'r' && redAnswered(g.strokes, ans);
-    const prev = S.page.ai.filter((a) => !a.full && a.text && !a.dismissed && a.type !== 'arrow' && !gone(a, liveIds()));
+    const prev = S.page.ai.filter((a) => !a.full && (a.text || (a.type === 'formula' && a.tex)) && !a.dismissed && a.type !== 'arrow' && !gone(a, liveIds()));
     return {
       nb: S.nb.id, page: S.idx, include_process: true, now: Date.now(),
       key: curKey() || undefined, // 这一页的键（2026-11-17）：服务按它找这一页现在是第几页，页序在别处改过也交对那一页
       sel: { x0: sel.x0, y0: sel.y0, x1: sel.x1, y1: sel.y1 },
-      crop: imgs.cropInfo,
-      page_size: { w: S.W, margin: M, h: S.pageH, x0: S.X0, y0: S.Y0 },
+      crop: imgs.cropInfo, label_missing: imgs.missing,
+      page_size: { w: S.W, tw: S.TW, margin: M, h: S.pageH, x0: S.X0, y0: S.Y0 },
       rot: S.page.rot || 0, // Claude 看到的图是这一页转到多少度时画的
       // 有回头补的笔画的组另带 late（补了几笔）、lateAt（最后一次补的时刻）、tw（不算补的、写完的时刻），和服务端 pages.compute_groups 一样：
       // 书写过程里写成「其中 N 笔是 mm:ss 回头补的」，停顿、写了多久按 tw 算（prompt.build_timeline）
       groups: groups.map((g) => Object.assign({
         id: g.id, t0: g.t0, t1: g.t1, n: g.n, erased: g.erased, erasedAt: g.erasedAt,
         bbox: g.bbox.map(Math.round), inSel: g.inSel, revisit: g.revisit, red: g.c === 'r', answered: done(g) || undefined,
-        ids: g.strokes.map((s) => s.id), on: groupOn(g),
+        ids: g.strokes.map((s) => s.id), version: readVersion(g.strokes), on: groupOn(g),
       }, g.late ? { late: g.late, lateAt: g.lateAt, tw: g.tw } : {})),
       // 之前写过的批注：短的是原话；长回答（圈号）带上圈号、问题和全文，消息里写成「圈号 n（问：q）：前 200 个字…」（prompt.fmt_prev）；
       // 卡片下面接着回过的各段（回应卡片上的红字）也带上；纸上的短批注收成的卡片标上 note（消息里写「原来是短批注」）
       // 摊在纸上的长回答标上 open（2026-11-17）：消息里写「摊在纸上」，图里是那一段字、不是圈号
-      prev_notes: prev.map((a) => (a.type === 'write' ? Object.assign({ n: a.n, q: a.q, text: a.text }, fromNote(a) ? { note: true } : {},
-        isOpen(a) ? { open: true } : {}, moreOf(a).length ? { more: moreOf(a).map((m) => Object.assign({ q: m.q, text: m.text }, m.redo ? { redo: m.redo } : {})) } : {}) : a.text)),
+      prev_notes: prev.map((a) => (a.type === 'write' ? Object.assign({ n: a.n, q: a.q, text: answerTiers(a).text }, fromNote(a) ? { note: true } : {},
+        isOpen(a) ? { open: true } : {}, cardReplies(a).length ? { more: cardReplies(a).map((m) => Object.assign({ q: m.q, text: m.text }, m.redo ? { redo: m.redo } : {})) } : {}) : a.type === 'formula' ? a.tex || a.text : a.text)),
       // 和 prev_notes 一一对应的条目 id（2026-11-17）：服务按存好的这一页找到那一条，看是不是别的对话写的，消息里标出来
       prev_ids: prev.map((a) => a.id),
       // 收成小蓝点的短批注有几条（图里是没有数字的小蓝点）：消息里说一句那些点是什么（字照旧在上面的 prev_notes 里）
       dots: S.page.ai.filter((a) => isDot(a) && !a.erasedAt && !a.dismissed && !gone(a, liveIds())).length || undefined,
-      images: { crop: imgs.crop },
+      images: { crop: imgs.crop, base: imgs.base },
     };
   }
 
@@ -2106,9 +2391,13 @@
   function prepare(sel, groups, ask, only) {
     sel = padSel(sel, 16);
     if (sel.x1 - sel.x0 < 24 || sel.y1 - sel.y0 < 24) sel = padSel(sel, 24);
-    for (const g of groups) g.inSel = only ? g.strokes.some((s) => !s.erasedAt && only.has(s.id)) : inSel(g.bbox, sel);
+    for (const g of groups) {
+      if (only) g.inSel = g.strokes.some((s) => !s.erasedAt && only.has(s.id));
+      else if (blankNb() && g.erased && g.n > g.erased) g.inSel = inSel(boxOf(g.strokes.filter((s) => !s.erasedAt)), sel);
+      else g.inSel = inSel(g.bbox, sel);
+    }
     const vs = ask ? verdictsOf(groups) : [];
-    const imgs = renderForAI(sel, groups, vs);
+    const imgs = renderForAI(sel, groups, vs, null, ask && !only, ask || only);
     return { sel, vs, imgs };
   }
 
@@ -2274,21 +2563,21 @@
     return voteLayout().get(a.id) || vbPair(...vbHome(a.vbox || a.box));
   }
   // 点在哪个 ✓ / × 钮上（页面坐标）：钮挨得近时取最近的那个
-  function voteButtonAt(x, y) {
+  function voteButtonAt(x, y, finger = false) {
     const live = liveIds(), lay = voteLayout();
     let best = null, bestD = Infinity;
     for (const a of S.page.ai) {
       if (!VOTE_TYPES.has(a.type) || a.sent || a.dismissed || !a.box || gone(a, live)) continue;
       for (const vb of lay.get(a.id) || []) {
         const d = Math.hypot(x - vb.x, y - vb.y);
-        if (d <= vb.r + 12 && d < bestD) { best = { a, v: vb.v }; bestD = d; }
+        if (d <= Math.max((vb.r + 12) * paperScale(a), finger ? 22 / S.view.s : 0) && d < bestD) { best = { a, v: vb.v }; bestD = d; }
       }
     }
     return best;
   }
   // 点了 ✓ × 钮：手指走 tapAiItem，笔走 commitStroke（这一点不留作笔迹）
-  function tapVote(x, y) {
-    const hb = voteButtonAt(x, y);
+  function tapVote(x, y, finger = false) {
+    const hb = voteButtonAt(x, y, finger);
     if (!hb) return false;
     setVerdict(hb.a, hb.v);
     return true;
@@ -2344,26 +2633,27 @@
   }
 
   // 发送这一页。套索只发选中的组，卡片红字和采纳决定随整页发送。
-  async function send(only) {
-    const retry = () => send(only);
+  async function send(only, viewport) {
+    const sentPage = S.page, retry = () => S.page === sentPage && send(only, viewport);
     if (!S.page || S.sending || localBlocked() || targetGone(retry)) return;
-    const nbId = S.nb.id, sentPage = S.page, choice = currentOnce();
+    const nbId = S.nb.id, choice = currentOnce();
+    if (!only && !viewport) viewport = { ...visiblePageWindow(), w: VW, h: VH };
     // 以前在小蓝点浮出的小卡片上写下、还没交的红字（旧数据）：先收成卡片，存好后随这次交上去（服务端按存好的页挑要交的卡片）。
     // 纸上的短批注被红笔批过不再收成卡片（2026-11-18，见 followupsToCards）
     if (!only) followupsToCards();
-    const wholeGroups = only ? null : computeGroups(inkStrokes());
-    const raw = only ? null : wholePageSel();
+    if (numberReviewed(S.page)) markDirty();
     await flushSave(); // 服务器按存好的这一页做本机手写识别
     if (S.page !== sentPage || currentOnce() !== choice) return;
     // 等待存盘时仍可擦除或撤销；按此刻还在纸上的笔迹重新认出圈中的组。
-    const groups = wholeGroups || computeGroups(inkStrokes());
-    const { sel, imgs, vs } = prepare(raw || wholePageSel(), groups, !only, only);
+    const groups = computeGroups(inkStrokes());
+    const { sel, imgs, vs } = prepare(wholePageSel(), groups, !only, only);
     if (only && !groups.some((g) => g.inSel)) { toast('没有选中笔迹'); return; }
     // size：「AI」旁边那个开关选的档（2026-11-17），服务在消息里带一句这次要多长
     const body = Object.assign(payloadFor(groups, sel, imgs), { target: sendTargetArg(), once: choice?.session.sid, size: S.size,
-      verdicts: vs.length ? vs.map((v) => ({ id: v.id, ref: v.a.id, kind: v.a.type, text: v.a.text, verdict: v.a.verdict,
+      verdicts: vs.length ? vs.map((v) => ({ id: v.id, bbox: v.bbox.map(Math.round), ref: v.a.id, kind: v.a.type, text: v.a.text, verdict: v.a.verdict,
         on: v.a.onDoc ? 'doc' : 'mine', near: v.near || undefined })) : undefined });
     if (only) body.only = true;
+    else body.viewport = viewport;
     S.sending = true;
     updateCheck();
     try {
@@ -2397,9 +2687,13 @@
     if (!S.page) return;
     await flushSave();
     const groups = computeGroups(inkStrokes());
-    let box = null;
-    for (const g of groups) if (g.n > g.erased) box = box ? unionBox(box, g.bbox) : g.bbox.slice();
-    const raw = box ? { x0: box[0], y0: box[1], x1: box[2], y1: box[3] } : { x0: S.X0, y0: S.Y0, x1: S.W, y1: S.pageH };
+    let raw;
+    if (blankNb()) raw = wholePageSel(true);
+    else {
+      let box = null;
+      for (const g of groups) if (g.n > g.erased) box = box ? unionBox(box, g.bbox) : g.bbox;
+      raw = box ? { x0: box[0], y0: box[1], x1: box[2], y1: box[3] } : { x0: S.X0, y0: S.Y0, x1: S.W, y1: S.pageH };
+    }
     const { sel, imgs } = prepare(raw, groups);
     const body = Object.assign(payloadFor(groups, sel, imgs), { rid });
     try {
@@ -2559,10 +2853,19 @@
     }
   }
 
+  // 等服务的事件（长轮询，一次最多等 20 秒），顺带知道连不连得上电脑。
+  // 2026-11-25 改的两处（用户报的：「存到平板」存过一次之后，再存就只剩「这一页」、没有带什么可选，存下来的没有 AI 的蓝字——
+  // 页面以为连不上电脑了）：
+  // ① 一次没通不算断，隔一下马上再问一次，还不通才算连不上。把文件交给系统（下载、预览）、页面被切到后台那一下，
+  //    浏览器会掐掉正等着的这个请求，电脑其实连得好好的。
+  // ② 没通之后的请求不等待（wait=0），一通就恢复。原来还是等满 20 秒才知道通了：误判一次，「连不上电脑」要挂二十多秒，
+  //    这当中再点「存到平板」走的就是连不上时的那条路。
   async function eventsLoop() {
+    let misses = 0;
     for (;;) {
       try {
-        const d = await (await api(`/api/events?since=${S.evSeq}&wait=20`)).json();
+        const d = await (await api(`/api/events?since=${S.evSeq}&wait=${misses ? 0 : 20}`)).json();
+        misses = 0;
         const isFirst = S.evSeq === 0;
         S.evSeq = d.seq;
         if (!S.online) { S.online = true; updateStatus(); refreshSessions(); loadCards(); loadOffers(false); } // 连上了：顶上「连不上电脑」那句收起
@@ -2577,6 +2880,8 @@
         }
       } catch (e) {
         if (e.message === '访问码不对') return;
+        misses++;
+        if (misses === 1 && S.online) { await new Promise((r) => setTimeout(r, 300)); continue; }
         if (S.online) { S.online = false; updateStatus(); }
         await new Promise((r) => setTimeout(r, 3000));
       }
@@ -2912,7 +3217,8 @@
       else if (S.nb && ev.nb === S.nb.id && neighborOnScreen(mine)) landNeighbor(mine); // 连续阅读：那一页正显示在屏幕上，直接落下
       else if (ev.what !== 'relocate') { // 不在屏幕上：等翻到时落下（对旧批注的判断已删，不提示）
         if (S.nb && ev.nb === S.nb.id) S.pendingPages.add(ev.nb + '#' + mine); // 连续阅读时滑到屏幕上也落下（landVisible）
-        toast(`AI 在别的页写了批注：${ev.label}`, 5000, '去看看', () => {
+          if (ev.what === 'readConfirmed') return;
+          toast(`AI 在别的页写了批注：${ev.label}`, 5000, '去看看', () => {
           if (S.nb && S.nb.id === ev.nb) noteJumpBack(); // 同一本里跳过去：输入页码的小框里能「回到」现在这一页
           openNotebook(ev.nb, ev.page);
         });
@@ -3298,20 +3604,58 @@
       return;
     }
     if (it.type === 'read') { // Claude 读到的字（阶段 D2）：存进这一页；「AI 读到了什么」开着时写在那组笔迹下面（见 readLabels）
-      S.page.reads = pruneReads((S.page.reads || []).concat([readEntry(it, T)]));
+      const entry = readEntry(it, T);
+      if (blankNb()) entry.blueScale = newPaperScale(it, T);
+      if (it.confirmation && entry.version) {
+        const sig = JSON.stringify(entry.version);
+        // 卡片挂着时可能已改写；迟到的确认不能盖住新字的读法。
+        const ids = new Set(entry.ids);
+        const current = computeGroups(inkStrokes()).find(g => g.strokes.some(s => !s.erasedAt && ids.has(s.id)));
+        if (!current || JSON.stringify(readVersion(current.strokes)) !== sig) return 'read';
+        const prior = S.page.reads.slice().reverse().find(r => r && !r.apart
+          && (r.text === entry.text || r.fix?.at > it.confirmation.at) && JSON.stringify(r.fix?.version || r.version) === sig);
+        if (!prior) {
+          // 单独问的猜读没有独立交过 read；撤销确认时不能把它列作以前回读的正文。
+          entry.reviewOnly = true;
+          S.page.reads = S.page.reads.concat(entry);
+        }
+        const r = prior || entry;
+        if (r.cardId === it.confirmation.id) return 'read';
+        r.cardId = it.confirmation.id;
+        if (r.fix?.at > it.confirmation.at) { markDirty(); return 'read'; }
+        if (it.pid) {
+          const collision = S.page.reads.find(other => other !== r && other?.pid === it.pid);
+          if (collision) collision.pid = 'P' + (1 + S.page.reads.reduce((max, other) => Math.max(max, Number(other?.pid?.slice(1)) || 0), 0));
+          r.pid = it.pid;
+        }
+        recordReview(r, entry.text, entry.version, it.confirmation);
+        markDirty();
+        return 'read';
+      }
+      if (keepsReadFix(S.page, entry)) return 'read';
+      S.page.reads = pruneReads((S.page.reads || []).concat([entry]));
       markDirty();
       return 'read';
     }
     if (it.full && S.page.ai.some((a) => a.id === it.id)) return; // 存好前重复取到全文，只落一次
     if (it.echo) { appendToCard(it, T); return; } // 原回答已经不在，抄件就丢掉；全文页上的原话还在
-    if (it.type === 'write' && it.card !== undefined && appendToCard(it, T)) return 'write'; // 回应卡片上的红字：接在那张卡片下面
+    if (it.type === 'write' && (it.card !== undefined || (it.cid && sizeOk(it.redo)))) {
+      const card = appendToCard(it, T);
+      if (sizeOk(it.redo)) return; // 重写有自己的提示，原回答被擦掉也不另造圈号。
+      if (card) return 'write';
+    }
     const item = buildItem(it, T);
     if (!item) return null;
     const say = item.say; // 空白本子里批改符号旁边那句话放不进紧挨着的老位置：符号先落下，那句话另成一条短批注找空白（见 buildMark）
     delete item.say;
     const items = [item];
     S.page.ai.push(item);
-    if (say) { const n = buildMarkNote(item, say, T); S.page.ai.push(n); items.push(n); }
+    if (say) {
+      const n = buildMarkNote(item, say, T);
+      if (!n.dot) { maybeExtend(n.lay.y + n.lay.h); keepHeight(n.lay.y + n.lay.h + 20); }
+      S.page.ai.push(n);
+      items.push(n);
+    }
     markDirty();
     for (const x of items) {
       if (x.type === 'write' || isDot(x)) S.fresh.set(x.id, performance.now()); // 圈号（直接收成的小蓝点）到了：跳两下（重画时接着跳，不从头来）
@@ -3389,7 +3733,7 @@
     return Boolean(a) && a.type === 'write' && Array.isArray(a.at) && a.at.length === 2 && a.at.every((v) => typeof v === 'number');
   }
   function badgeBox(a, pad = 0) {
-    const r = BADGE_R + pad;
+    const r = BADGE_R * paperScale(a) + pad;
     return [a.at[0] - r, a.at[1] - r, a.at[0] + r, a.at[1] + r];
   }
 
@@ -3419,6 +3763,7 @@
     for (const st of inkStrokes(page)) if (!st.erasedAt && st.pts.length) out.push(strokeBox(st));
     for (const a of page.ai) {
       if (a === except || a.erasedAt || a.dismissed) continue;
+      if (a.keepNote) out.push(noteTextBox(a.from));
       if (isOpen(a)) out.push(openBox(a)); // 摊在纸上的一段长回答（它的圈号藏着，照样占着那个位置）
       if (isBadge(a)) out.push(badgeBox(a));
       else if (isDot(a)) out.push(dotBox(a, DOT_HALO));
@@ -3430,7 +3775,7 @@
   // 长回答的圈号放哪（到达时定下，之后不跟着笔迹动）：所答那组笔迹最后一行的右端外侧、那一行竖直的中间，离字约 16；
   // 没指明答的是哪句（anchor 是 end、没给或对不上）：这一轮交上去的红笔问题里最后一句的旁边（《产品定义》第 3 节，2026-11-13 定）；
   // 这一轮没有红笔问题：这一页最后写的那组笔迹的右边；页面是空的：左上方。那里有字或别的圈号就往右、再往下挪到不压东西的地方
-  function answerSpot(it, T) {
+  function answerSpot(it, T, k) {
     let row = null;
     if (Array.isArray(it.box)) row = resolveRef(it, 'anchor', T); // 指着印刷文字：那块的右边
     else if (it.anchor && String(it.anchor).trim().toLowerCase() !== 'end') row = groupRow(it.anchor, T);
@@ -3439,7 +3784,7 @@
       const live = computeGroups(inkStrokes()).filter((g) => g.n > g.erased);
       if (live.length) row = boxOf(strokeRows(live[live.length - 1].strokes.filter((s) => !s.erasedAt)).pop());
     }
-    return badgeSpot(row ? row[2] + BADGE_GAP + BADGE_R : 60, row ? (row[1] + row[3]) / 2 : 60);
+    return badgeSpot(row ? row[2] + (BADGE_GAP + BADGE_R) * k : 60, row ? (row[1] + row[3]) / 2 : 60, S.page, S, BADGE_R * k);
   }
 
   // 交上来的一组笔迹（ref：组编号，g3 或 3）最后一行的框：那组没擦掉的几笔；都擦掉了，按交上来时的位置；这一轮没有这一组：null
@@ -3486,6 +3831,7 @@
   // （收回圈号时用）；AI 说了「这条收着」（fold）、书页和推送页、太长、旁边没空：只标圈号，和原来一样
   function buildAnswer(it, T, base) {
     const item = { id: base.id, req: base.req, type: 'write', t: base.t, text: String(it.text || ''), on: base.on || [] };
+    if (base.blueScale !== undefined) item.blueScale = base.blueScale;
     if (base.author) item.author = base.author; // 是谁写的（2026-11-17）
     if (it.full && it.origin) {
       const inset = 24, questionH = fullQuestion(it) ? FULL_QUESTION_H + FULL_QUESTION_GAP : 0, top = FULL_TOP + questionH;
@@ -3499,9 +3845,12 @@
       redrawAll();
       return item;
     }
+    item.initialTier = initialTier(it);
+    item.tier = item.initialTier;
+    item.tiers = { [item.tier]: item.text };
     if (it.q) item.q = it.q;
     item.n = nextBadgeNo(S.page);
-    item.at = answerSpot(it, T);
+    item.at = answerSpot(it, T, paperScale(item));
     item.seen = false;
     if (blankNb() && it.fold !== true) {
       const how = spreadTry(item, item.text, { lines: OPEN_LINES, reach: OPEN_REACH, place: it.place, T, it, by: 'auto' });
@@ -3509,36 +3858,38 @@
     }
     return item;
   }
-  const nextBadgeNo = (page) => 1 + page.ai.reduce((m, a) => (a.type === 'write' && typeof a.n === 'number' ? Math.max(m, a.n) : m), 0);
+  const nextBadgeNo = (page) => 1 + page.ai.reduce((m, a) => ((a.type === 'write' || a.initialTier === 'brief') && typeof a.n === 'number' ? Math.max(m, a.n) : m), 0);
 
   // 底图和单页交稿图上的圈号，用当前回答的蓝色画。
   function paintBadge(ctx, it, [x, y]) {
+    const k = paperScale(it);
     ctx.save();
     const col = ctx.fillStyle;
     ctx.beginPath();
-    ctx.arc(x, y, BADGE_R, 0, Math.PI * 2);
+    ctx.arc(x, y, BADGE_R * k, 0, Math.PI * 2);
     ctx.fillStyle = it.seen ? '#fff' : col;
     ctx.fill();
     ctx.lineWidth = 1.8;
     ctx.stroke();
     ctx.fillStyle = it.seen ? col : '#fff';
-    ctx.font = `${BADGE_FS}px ${FONT}`;
+    ctx.font = `${BADGE_FS * k}px ${FONT}`;
     ctx.textAlign = 'center';
-    ctx.fillText(String(it.n || ''), x, y + BADGE_FS * 0.36);
+    ctx.fillText(String(it.n || ''), x, y + BADGE_FS * k * 0.36);
     ctx.restore();
   }
 
   // 在批注层画圈号。末行的圈号和收着的圈号共用圆圈、数字和颜色。
   function drawBadge(it, parent, cls, tail) {
+    const k = paperScale(it);
     const g = el('g', { class: (cls ? cls + ' ' : '') + 'badge' + (it.seen ? ' seen' : '') + (it.adopted ? ' adopted' : '') + (it.dismissed ? ' dismissed' : ''),
       'data-id': it.id }, parent);
     const hop = el('g', { class: 'bdg' }, g), [x, y] = tail || it.at;
-    el('circle', { cx: f1(x), cy: f1(y), r: BADGE_R }, hop);
-    el('text', { x: f1(x), y: f1(y + BADGE_FS * 0.36), 'font-size': BADGE_FS, 'text-anchor': 'middle' }, hop).textContent = String(it.n || '');
+    el('circle', { cx: f1(x), cy: f1(y), r: BADGE_R * k }, hop);
+    el('text', { x: f1(x), y: f1(y + BADGE_FS * k * 0.36), 'font-size': BADGE_FS * k, 'text-anchor': 'middle' }, hop).textContent = String(it.n || '');
     if (tail) return g; // 摊开时，星和红点画在整段右上方。
     // 卡片上有还没发给 AI 的红字：右上角一个红点（用 ellipse，不和圈号的 circle 混在一起）
-    if (hasUnsentMarks(it)) el('ellipse', { class: 'bdot', cx: f1(x + BADGE_R * 0.78), cy: f1(y - BADGE_R * 0.78), rx: 4.6, ry: 4.6 }, hop);
-    if (it.adopted) el('text', { x: f1(x + BADGE_R + 2), y: f1(y - BADGE_R + 6), 'font-size': 16, class: 'adopt-star' }, g).textContent = '★';
+    if (hasUnsentMarks(it)) el('ellipse', { class: 'bdot', cx: f1(x + BADGE_R * k * 0.78), cy: f1(y - BADGE_R * k * 0.78), rx: 4.6, ry: 4.6 }, hop);
+    if (it.adopted) el('text', { x: f1(x + BADGE_R * k + 2), y: f1(y - BADGE_R * k + 6), 'font-size': 16, class: 'adopt-star' }, g).textContent = '★';
     const t0 = S.fresh.get(it.id);
     if (t0 !== undefined) {
       const age = performance.now() - t0;
@@ -3564,12 +3915,11 @@
   // 页面坐标 (x, y) 处当前页上的圈号（点的范围比圈稍大，屏幕上至少 22 像素）
   function badgeAtWorld(x, y, page = S.page) {
     if (!page || !S.aiVisible) return null;
-    const reach = Math.max(BADGE_R + 6, 22 / S.view.s);
     let best = null, bestD = Infinity;
     for (const a of page.ai) {
       if (!isBadge(a) || isOpen(a) || a.erasedAt) continue; // 摊开着的：圈号不画，点它那一段字（openAtWorld）
       const d = Math.hypot(x - a.at[0], y - a.at[1]);
-      if (d <= reach && d < bestD) { best = a; bestD = d; }
+      if (d <= Math.max((BADGE_R + 6) * paperScale(a), 22 / S.view.s) && d < bestD) { best = a; bestD = d; }
     }
     return best;
   }
@@ -3616,6 +3966,13 @@
   // 没 req 的红字是「还没交」（圈号上的红点）；有 req、但不在任何一段回应的 on 里的是「交了还没被回应」：下次点「AI」两种都交
   const moreOf = (a) => (a && Array.isArray(a.more) ? a.more.filter((m) => m && typeof m === 'object' && String(m.text || '').trim()) : []);
   const marksOf = (a) => (a && Array.isArray(a.marks) ? a.marks.filter((m) => m && Array.isArray(m.pts) && m.pts.length) : []);
+  const { initialTier, answerTiers, storeTier } = AnswerTiers;
+  const cardReplies = (a) => moreOf(a).filter((m) => !m.redo);
+  const markTier = (a, m) => m.tier || initialTier(a);
+  const shownMarks = (a) => {
+    const current = answerTiers(a).current;
+    return marksOf(a).filter((m) => markTier(a, m) === current);
+  };
   function hasUnsentMarks(a) { return marksOf(a).some((m) => !m.erasedAt && !m.req); }
   function cardItem() { return S.card && S.page ? S.page.ai.find((o) => o.id === S.card.id) || null : null; }
 
@@ -3623,27 +3980,23 @@
   function renderCard(a, whole = false) {
     // 纸上的短批注收成的卡片：最上面一块照它在纸上的换行画（红字压着的字不错位），不写「问：」。
     // 短批注浮出来的那张小卡片（小蓝点，阶段 D1；2026-11-18 起纸上的短批注点一下也浮出它，底下有「收成蓝点」）：同一个画法，只有原来那几行
-    const dot = Boolean(S.card && S.card.note && S.card.id === a.id), note = !dot && fromNote(a);
+    const view = answerTiers(a);
+    const dot = Boolean(S.card && S.card.note && S.card.id === a.id), note = !dot && fromNote(a) && view.current === initialTier(a);
     $('#acQ').hidden = dot || note || !a.q;
     $('#acQt').textContent = dot ? '' : a.q || '';
-    const preview = !whole && a.moved && !S.nb.local;
+    const preview = !dot && !whole && a.moved && !S.nb.local;
     $('#acBody').classList.toggle('full-preview', Boolean(preview));
-    if (preview && !note) fillText($('#acBody'), a.text.split(/\r?\n/).slice(0, 6).join('\n'));
+    if (preview && !note) fillText($('#acBody'), view.text.split(/\r?\n/).slice(0, 6).join('\n'));
     else if (dot) fillNote($('#acBody'), a.lay, popMap(a), a.id);
     else if (note) fillNote($('#acBody'), a.from.lay, a.fromMap, a.from.id, preview ? 6 : undefined);
-    else fillText($('#acBody'), a.text);
+    else fillText($('#acBody'), view.text);
     const box = $('#acMore');
     box.textContent = '';
-    for (const m of moreOf(a)) {
+    for (const m of cardReplies(a)) {
       const d = document.createElement('div');
       d.className = 'ac-blk ac-seg';
       d.dataset.blk = String(m.id);
-      if (m.redo === 'brief' || m.redo === 'full') { // 点「再短点」「展开讲」请 AI 重写的那一段（2026-11-17）：不是回应红字，写明是按哪个钮重写的
-        const h = document.createElement('div');
-        h.className = 'ac-mq ac-redo';
-        h.textContent = m.redo === 'brief' ? '已改短：' : '已展开：';
-        d.appendChild(h);
-      } else if (m.q || m.echo) {
+      if (m.q || m.echo) {
         const h = document.createElement('div'), lab = document.createElement('span'), t = document.createElement('span');
         h.className = 'ac-mq';
         lab.className = 'ac-mqh';
@@ -3662,9 +4015,21 @@
       box.appendChild(d);
     }
     const older = (Array.isArray(a.older) ? a.older : []).map((o, k) => [o, k]).filter(([o]) => o && String(o.text || '').trim());
-    $('#acOlder').hidden = !older.length;
+    const annotated = moreOf(a).filter((m) => m.redo && marksOf(a).some((ink) => ink.blk === m.id && !ink.erasedAt));
+    $('#acOlder').hidden = !older.length && !annotated.length;
     const list = $('#acOlist');
     list.textContent = '';
+    for (const m of annotated) {
+      const d = document.createElement('div'), head = document.createElement('div'), body = document.createElement('div');
+      d.className = 'ac-seg ac-blk';
+      d.dataset.blk = m.id;
+      head.className = 'ac-mq ac-redo';
+      head.textContent = m.redo === 'brief' ? '已改短：' : '已展开：';
+      body.setAttribute('data-lang-keep', '');
+      fillText(body, m.text);
+      d.append(head, body);
+      list.appendChild(d);
+    }
     for (const [o, k] of older) {
       const d = document.createElement('div');
       d.className = 'ac-old ac-blk';
@@ -3735,7 +4100,7 @@
     layer.textContent = '';
     if (!a) return;
     const blocks = cardBlocks();
-    for (const m of marksOf(a)) {
+    for (const m of shownMarks(a)) {
       if (m.erasedAt) continue;
       const b = blocks.get(m.blk) || blocks.get('a');
       if (a.moved && !S.nb.local && m.blk === 'a' && b) {
@@ -3756,7 +4121,7 @@
   // 排版快照：每一块的位置和高度，块里每一行字（相对这一块）的位置、文字、字号，公式的位置和 TeX 源码。
   // 服务端排不出和平板一样的换行，画卡片的图给 Claude 时照这个画（整本一起交时服务端自己取页面数据，也靠它）
   function captureSheet() {
-    const pg = $('#acPage'), k = (S.card && S.card.k) || 1, r0 = pg.getBoundingClientRect(), blocks = [], a = cardItem(), note = fromNote(a);
+    const pg = $('#acPage'), k = (S.card && S.card.k) || 1, r0 = pg.getBoundingClientRect(), blocks = [], a = cardItem(), note = fromNote(a) && answerTiers(a).current === initialTier(a);
     // 短批注收成的卡片：最上面那块的字是照纸上的样子画的（SVG），每行的位置按它在纸上的排版算（noteRows），不一个字一个字量
     for (const [id, b] of cardBlocks()) blocks.push({ id, y: r1(b.y), h: r1(b.h), rows: (note && id === 'a' ? noteRows(a) : []).concat(sheetRows(b.el, r0, k, b.y)) });
     return { w: CARD_W, h: r1(pg.offsetHeight), t: Date.now(), blocks };
@@ -3803,13 +4168,16 @@
 
   // 红字改过了：记下这时的排版快照。手写体、公式的字还在载入时等载入好再量（不然换行不一样）
   function saveSheet(a) {
+    const tier = answerTiers(a).current;
     const take = () => {
-      if (!S.card || S.card.id !== a.id || $('#answerCard').hidden) return false;
+      if (tier !== answerTiers(a).current || !S.card || S.card.id !== a.id || $('#answerCard').hidden) return false;
       // 摘要也能批。交给对话的卡片图仍按完整正文排，原来批在第六行以后的红字不会压到续答上。
       const preview = $('#acBody').classList.contains('full-preview'), top = $('#answerCard').scrollTop;
       if (preview) renderCard(a, true);
       layoutCard();
-      a.sheet = captureSheet();
+      const sheet = captureSheet();
+      if (tier === initialTier(a)) a.sheet = sheet;
+      else (a.tierSheets ||= {})[tier] = sheet;
       if (preview) {
         renderCard(a);
         layoutCard();
@@ -3817,11 +4185,10 @@
       }
       return true;
     };
+    take();
     if (document.fonts && document.fonts.status !== 'loaded') {
       document.fonts.ready.then(() => { if (take()) { drawCardInk(); markDirty(); } });
-      return;
     }
-    take();
   }
 
   // 卡片上写完一笔红字：归到它中间那一高度所在的那一块（落在块和块之间就归最近的那块），坐标换成相对那一块的
@@ -3838,6 +4205,7 @@
     }
     const mark = { id: st.id, blk, pts: st.pts.map((p) => [p[0], r1(p[1] - top), p[2], p[3]]), t0: st.t0, w: st.w, c: 'r' };
     // 小蓝点浮出的小卡片上第一次写红字：记下这时纸上那几行怎么换算进卡片（popMap），之后变成卡片时照它排，红字不错位
+    if (a.type === 'write') mark.tier = answerTiers(a).current;
     if (isDot(a) && !a.popMap) a.popMap = popMap(a);
     a.marks = (Array.isArray(a.marks) ? a.marks : []).concat([mark]);
     pushUndo({ t: 'cmark', a: a.id, id: mark.id });
@@ -3850,7 +4218,7 @@
     if (!a || !er) return;
     const r = 14 / ((S.card && S.card.k) || 1), blocks = cardBlocks(), now = Date.now();
     let hit = false;
-    for (const m of marksOf(a)) {
+    for (const m of shownMarks(a)) {
       if (m.erasedAt) continue;
       const b = blocks.get(m.blk) || blocks.get('a'), dy = b ? b.y : 0;
       if (a.moved && !S.nb.local && m.blk === 'a' && b && (y < dy || y > dy + b.h)) continue;
@@ -3862,7 +4230,8 @@
     const er = S.cardErase;
     S.cardErase = null;
     const a = cardItem();
-    if (!er || !a || !er.ids.length) return;
+    if (!er || !a) return;
+    if (!er.ids.length) { finishTierAfterInk(a); return; }
     pushUndo({ t: 'cerase', a: a.id, ids: er.ids });
     cardInkChanged(a);
   }
@@ -3872,29 +4241,26 @@
     markDirty();
     drawCardInk();
     redrawBadge(a); // 圈号（小蓝点）上的红点
-    if (S.card && S.card.stale) refreshCard(); // 写的时候 Claude 的回应到了：写完再排
+    finishTierAfterInk(a);
   }
 
   // 只重画这一个圈号（红点、实心空心、跳两下）或小蓝点：不动别的蓝字（它们可能正在一个字一个字写出来）
   function redrawBadge(a) {
-    const old = aiRoot.querySelector(`:scope > g.ai-item[data-id="${CSS.escape(String(a.id))}"]`);
-    if (old) old.remove();
+    for (const root of aiRoots) for (const g of root.querySelectorAll(`:scope > g.ai-item[data-id="${CSS.escape(String(a.id))}"]`)) g.remove();
     for (const d of texLayer.querySelectorAll(`.tx[data-id="${CSS.escape(String(a.id))}"]`)) d.remove(); // 摊开的那一段里的公式
     if (!S.aiVisible || a.erasedAt) return;
-    if (isOpen(a)) drawOpen(a, false);
-    else if (isBadge(a)) drawBadge(a, aiRoot, 'ai-item ai-write');
-    else if (isDot(a)) drawDot(a, aiRoot);
+    if (!gone(a, liveIds())) drawItem(a, false);
   }
 
   // 卡片挨着的那一点和它的半径（页面坐标）：长回答是圈号，收成小蓝点的短批注是那个点
   const markAt = (a) => (isDot(a) ? a.dot.at : a.at);
-  const markR = (a) => (isDot(a) ? DOT_R + DOT_HALO : BADGE_R);
+  const markR = (a) => (isDot(a) ? DOT_R + DOT_HALO : BADGE_R) * paperScale(a);
 
   // 卡片的位置：紧挨圈号（小蓝点），默认在右下方；放不下就翻到左边、上边，始终整个在屏幕里。
   // 摊在纸上的一段长回答、纸上的短批注浮出的小卡片：挨着那一块字放（placeCardBy）
   function placeCard(a) {
     if (isOpen(a)) { placeCardBy(openBox(a)); return; }
-    if (S.card && S.card.note && !isDot(a) && isPop(a)) { placeCardBy(noteTextBox(a)); return; }
+    if (isPop(a) && !isDot(a) && blankNb()) { placeCardBy(noteTextBox(a)); return; }
     const card = $('#answerCard'), at = markAt(a);
     measureStage();
     const v = S.view, s = v.s, cx = stageRect.left + v.tx + at[0] * s, cy = stageRect.top + v.ty + at[1] * s, r = markR(a) * s;
@@ -3926,13 +4292,11 @@
   }
 
   // 卡片底下一排（2026-11-17，暂定）：摊开着的写「收起」，收着的写「摊在纸上」（只在空白本子里有）；
-  // 「再短点」「展开讲」：交了还没回的那个写「已发送」，两个都先不能点（10 分钟没回恢复）。短批注浮出的小卡片上只有一个钮（见下面）
+  // 等待期间保留其他已有档的入口；十分钟没回才开放下一次补写。
   function askOf(a) {
     const k = a && a.ask;
     return k && typeof k === 'object' && typeof k.t === 'number' && Date.now() - k.t < S.roundWait ? k : null;
   }
-  // 2026-11-18：短批注浮出的小卡片（空白本子）底下也有这一排，只有一个钮：纸上的写「收成蓝点」，小蓝点的写「放回纸上」。
-  // 纸上的短批注收成的旧卡片（fromNote）也能「摊在纸上」了（原来不许）
   const placingFull = new WeakSet();
 
   // 按卡片正文的固定宽度排一次，再换成屏幕像素。卡片最多半屏高，看完还要滑过两个整屏才自动放。
@@ -4013,32 +4377,33 @@
     full.hidden = !isBadge(a) || S.nb.local;
     full.disabled = Boolean(a && placingFull.has(a));
     full.textContent = a && a.moved ? '去看全文' : '放到推送本子';
-    if (a && S.card && S.card.note && isPop(a) && blankNb()) {
-      box.hidden = false;
+    const note = S.card?.note && isPop(a) && blankNb();
+    if (!note && (!a || !S.card || S.card.note || a.type !== 'write')) { box.hidden = true; return; }
+    box.hidden = false;
+    $('#acTiers').hidden = false;
+    if (note) {
       const dot = isDot(a);
       sp.hidden = false;
       sp.textContent = dot ? '放回纸上' : '收成蓝点';
       sp.dataset.act = dot ? 'topaper' : 'todot';
-      $('#acShorter').hidden = true;
-      $('#acLonger').hidden = true;
-      return;
+    } else {
+      const open = isOpen(a);
+      sp.hidden = Boolean(a.moved || a.keepNote) || (!open && !blankNb());
+      sp.textContent = open ? '收起' : '摊在纸上';
+      sp.dataset.act = open ? 'fold' : 'open';
     }
-    if (!a || !S.card || S.card.note || a.type !== 'write') { box.hidden = true; return; }
-    box.hidden = false;
-    $('#acShorter').hidden = false;
-    $('#acLonger').hidden = false;
-    const open = isOpen(a);
-    sp.hidden = Boolean(a.moved) || (!open && !blankNb());
-    sp.textContent = open ? '收起' : '摊在纸上';
-    sp.dataset.act = open ? 'fold' : 'open';
     const ask = askOf(a);
     // 卡片一直开着、到点还没回：到点把两个钮恢复（2026-11-18 外部审查：原来只刷新了「AI」按钮）
     if (ask) S.askTimer = setTimeout(updateCardActs, Math.max(0, ask.t + S.roundWait - Date.now()) + 50);
-    for (const btn of [$('#acShorter'), $('#acLonger')]) {
-      const mine = Boolean(ask) && ask.want === btn.dataset.want;
-      btn.disabled = Boolean(ask);
+    const { current, bodies } = answerTiers(a);
+    for (const btn of $('#acTiers').children) {
+      const want = btn.dataset.want, mine = ask?.want === want;
+      btn.disabled = mine || Boolean(ask && !bodies[want]);
       btn.classList.toggle('sent', mine);
-      btn.textContent = mine ? '已发送' : btn.dataset.want === 'brief' ? '再短点' : '展开讲';
+      btn.dataset.available = String(Boolean(bodies[want]));
+      btn.setAttribute('aria-pressed', String(current === want));
+      btn.classList.toggle('marked', current !== want && marksOf(a).some((m) => !m.erasedAt && !m.req && markTier(a, m) === want));
+      btn.textContent = mine ? '已发送' : SIZES[want];
     }
   }
   // 点了「摊在纸上」「收起」：卡片照旧开着，挪到新的位置旁边
@@ -4071,11 +4436,11 @@
     // pop：短批注浮出来的小卡片——小蓝点的，和（2026-11-18 起）空白本子里纸上的短批注点一下浮出的（底下有「收成蓝点」）
     const card = $('#answerCard'), pop = isDot(a) || (isPop(a) && blankNb());
     closeCard();
-    const segs = moreOf(a), jump = !pop && !a.seen && segs.length ? String(segs[segs.length - 1].id) : null;
+    const segs = cardReplies(a), jump = !pop && !a.seen && !a.unreadTier && segs.length ? String(segs[segs.length - 1].id) : null;
     S.card = { id: a.id, k: 1, note: pop };
     card.classList.toggle('note-pop', pop); // 短批注浮出来的：样子和长回答的卡片分得开（见 style.css）
     renderCard(a);
-    card.style.width = pop ? `max(${popWidth(a)}, 132px)` : ''; // 至少放得下底下那个钮（「收成蓝点」「放回纸上」）
+    card.style.width = pop ? `min(calc(100vw - 16px), max(${popWidth(a)}, 240px))` : ''; // 底下的三档同组折行，正文仍沿用原来的倍数。
     updateCardNav(); // 顶上的「上一条」「下一条」：先定出不出，卡片多高才量得对
     updateCardActs(); // 底下一排（摊在纸上 / 收起、再短点、展开讲）：同样先定
     card.hidden = false;
@@ -4087,6 +4452,7 @@
     if (pop) { if (isDot(a)) redrawBadge(a); } // 小蓝点：浮着的时候带一圈，看得出是哪一个（纸上的短批注不重画）
     else if (!a.seen) { // 看过了：圈号变空心，存下来
       a.seen = true;
+      delete a.unreadTier;
       markDirty();
       renderAI();
     }
@@ -4187,6 +4553,7 @@
   function refreshCard() {
     const a = cardItem(), card = $('#answerCard');
     if (!a) return;
+    if (S.card.note !== (isDot(a) || (isPop(a) && blankNb()))) { openCard(a); return; }
     S.card.stale = false;
     const top = card.scrollTop;
     renderCard(a);
@@ -4219,14 +4586,16 @@
   // 那张卡片不在了（擦掉了）：返回 null，照普通的长回答另标一个圈号，回应不丢
   function appendToCard(it, T) {
     const n = Number(it.card), text = String(it.text || '').trim();
-    const a = S.page.ai.find((o) => isBadge(o) && o.id === it.cid) || (!it.echo && S.page.ai.find((o) => isBadge(o) && o.n === n));
+    const a = S.page.ai.find((o) => o.id === it.cid && (isBadge(o) || (blankNb() && isPop(o) && (sizeOk(it.redo) || o.initialTier === 'brief'))))
+      || (!it.echo && !(it.redo && it.cid) && S.page.ai.find((o) => isBadge(o) && o.n === n));
     if (!a || a.erasedAt || a.dismissed || !text) return null;
-    const more = moreOf(a), redo = it.redo === 'brief' || it.redo === 'full';
+    if (sizeOk(it.redo)) return receiveTier(a, it, T);
+    const more = moreOf(a);
     if (it.echo && more.some((m) => m.echo?.nb === it.echo.nb && m.echo.key === it.echo.key
       && m.echo.part === it.echo.part && m.req === T.req && m.text === text && (m.q || '') === (it.q || ''))) return null;
     // 重写和全文页的抄件都不消原卡片上的红字，等对应投递的回应到了再消。
     let on = [];
-    if (!it.echo && !redo) {
+    if (!it.echo) {
       const answered = new Set(more.flatMap((m) => (Array.isArray(m.on) ? m.on : [])));
       const open = marksOf(a).filter((m) => m.req && !m.erasedAt && !answered.has(m.id));
       on = open.filter((m) => m.req === T.req);
@@ -4235,20 +4604,10 @@
     const seg = withAuthor({ id: 'm' + uid(), t: it.echo ? T.t : Date.now(), req: T.req, text, on: on.map((m) => m.id) }, T); // 这一段是谁接的（可以和卡片不是同一个对话）
     if (it.echo) seg.echo = it.echo;
     if (it.q) seg.q = String(it.q);
-    if (redo) seg.redo = it.redo; // 用户点「再短点」「展开讲」请它重写的（2026-11-17）
     a.more = (Array.isArray(a.more) ? a.more : []).concat([seg]);
     a.seen = false;
-    // 卡片上那个钮的「已发送」恢复：只认这条回应是那一次请求的（2026-11-18 外部审查：十分钟后重试，旧请求的回应先到会清掉新请求的）
-    if (seg.redo && T.req) S.redoGot.add(String(T.req)); // 回应比交出去的回话先到：回话到了时按它恢复（askRedo）
-    if (seg.redo && a.ask && typeof a.ask === 'object' && a.ask.req && String(a.ask.req) === String(T.req)) delete a.ask;
-    // 摊在纸上的（2026-11-17，暂定）：重写的那一段到了——和一条新回答落下一样按空间定：不太长、旁边有空就把新的这一段摊在原处附近，
-    // 否则收回圈号（实心、跳两下）；回应卡片上红字的一段到了——收回圈号（实心、跳两下），新的一段在卡片里，不把纸上那段换成对话。
-    // 用户自己点过「收起」的（a.shut）、AI 回的时候说了收着（fold: true）的：收着，不自动摊开（2026-11-18 外部审查）
-    if (!a.moved && seg.redo && blankNb() && (!fromNote(a) || isOpen(a))) {
-      const old = a.spread;
-      delete a.spread;
-      if (!a.shut && it.fold !== true && spreadTry(a, seg.text, { lines: OPEN_LINES, reach: OPEN_REACH, by: old ? old.by : 'auto', src: seg.id }).ok) a.seen = true;
-    } else if (!seg.echo && isOpen(a)) delete a.spread;
+    delete a.unreadTier;
+    if (!seg.echo && isOpen(a)) delete a.spread;
     if (!isOpen(a)) S.fresh.set(a.id, performance.now());
     markDirty();
     redrawBadge(a);
@@ -4278,6 +4637,7 @@
       if (!Array.isArray(ids)) continue;
       for (const m of marksOf(a)) if (ids.includes(m.id) && (!m.req || String(req) > String(m.req))) { m.req = String(req); n++; }
     }
+    if (n && page === S.page && S.card) updateCardActs();
     return n;
   }
 
@@ -4351,17 +4711,18 @@
     const p = a.popMap;
     if (p && p.u > 0 && p.w > 0 && p.h > 0) return p;
     const tb = noteTextBox(a), E = [tb[0] - POP_PAD, tb[1] - POP_PAD, tb[2] + POP_PAD, tb[3] + POP_PAD + POP_ROOM], w = E[2] - E[0], h = E[3] - E[1];
-    return { x0: n1(E[0]), y0: n1(E[1]), w: n1(w), h: n1(h), u: Math.floor(Math.min(1, CARD_TW / w) * 1000) / 1000 };
+    return { x0: n1(E[0]), y0: n1(E[1]), w: n1(w), h: n1(h), u: Math.floor(Math.min(1 / paperScale(a), CARD_TW / w) * 1000) / 1000 };
   }
 
   // 收成的圈号放哪：批注原来所指的笔迹旁（和长回答的圈号一样，那组笔迹最后一行的右边）；指着印刷文字（box）的放在那块的右边；
   // 没指着什么（指的笔迹没了、指的是整页）放在它原来那几行字的左上角。那里有东西就往右、往下让
-  function noteBadgeAt(page, G, a) {
+  function noteBadgeAt(page, G, a, except = null) {
+    const r = BADGE_R * paperScale(a);
     const ids = new Set(Array.isArray(a.on) ? a.on : []), ss = inkStrokes(page).filter((s) => ids.has(s.id) && !s.erasedAt);
     let row = ss.length ? boxOf(strokeRows(ss).pop()) : null;
     if (!row && !ids.size && Array.isArray(a.box) && a.box.length === 4 && a.box[2] - a.box[0] < 0.9 * G.W) row = a.box;
-    if (row) return badgeSpot(row[2] + BADGE_GAP + BADGE_R, (row[1] + row[3]) / 2, page, G);
-    return badgeSpot(a.lay.x + BADGE_R, a.lay.y + BADGE_R, page, G);
+    if (row) return badgeSpot(row[2] + BADGE_GAP * paperScale(a) + r, (row[1] + row[3]) / 2, page, G, r, except);
+    return badgeSpot(a.lay.x + r, a.lay.y + r, page, G, r, except);
   }
 
   // 收成小蓝点的短批注，浮出来时上面写了红字（阶段 D1）：点「AI」交稿时同样收成圈号、变成卡片。红字本来就在它那张小卡片上
@@ -4372,19 +4733,33 @@
     delete from.marks;
     delete from.popMap;
     const item = { id: a.id, req: a.req, type: 'write', t: a.t, text: String(a.text || ''), on: Array.isArray(a.on) ? a.on.slice() : [] };
+    if (a.blueScale !== undefined) item.blueScale = a.blueScale;
     if (a.author) item.author = a.author; // 收成卡片还是那个对话写的（2026-11-17）
     if (a.q) item.q = String(a.q);
     if (a.adopted) item.adopted = true;
     item.n = nextBadgeNo(page);
     item.seen = true; // 原来那句用户看过了
     item.marks = marksOf(a).map((m) => Object.assign({}, m, { blk: 'a' }));
-    item.from = from;
-    item.fromMap = map;
+    if (a.ask || a.tiers) {
+      // 旧蓝点上还存着红字，交稿时先变成卡片；在途的切档回包仍要能接回这个 id。
+      item.initialTier = 'brief';
+      item.tier = 'brief';
+      item.tiers = answerTiers(a).bodies;
+      for (const key of ['ask', 'tierRev', 'tierRequests']) if (a[key] !== undefined) item[key] = a[key];
+      for (const key of ['ask', 'tiers', 'tierRev', 'tierRequests']) delete from[key];
+    }
+    setNoteSource(item, from, map);
     item.fromAt = Date.now();
-    item.sheet = noteSheet(item);
     page.ai[page.ai.indexOf(a)] = item;
     item.at = noteBadgeAt(page, G, from);
     return item;
+  }
+
+  // 两种变成卡片的入口都用纸上的分行和小卡片的换算，原有红字才会落在同一个字上。
+  function setNoteSource(card, from, map) {
+    card.from = from;
+    card.fromMap = map;
+    card.sheet = noteSheet(card);
   }
 
   // 点「AI」交稿前：把这一页写在短批注上的红字都收成卡片。page、G、undo：哪一页、那一页的纸、那一页的撤销记录（默认当前页）。
@@ -4396,7 +4771,7 @@
   function followupsToCards(page = S.page, G = S, undo = S.undo) {
     const list = [];
     const live = page ? liveIds(page) : new Set();
-    const dots = page ? page.ai.filter((a) => isDot(a) && hasUnsentMarks(a) && !a.erasedAt && !a.dismissed && !gone(a, live)) : [];
+    const dots = page ? page.ai.filter((a) => isDot(a) && !a.initialTier && hasUnsentMarks(a) && !a.erasedAt && !a.dismissed && !gone(a, live)) : [];
     if (S.card && dots.some((a) => a.id === S.card.id)) closeCard();
     for (const a of dots) dotToCard(page, G, a);
     const n = list.length + dots.length;
@@ -4493,11 +4868,45 @@
     if (S.cardErase && e.pointerId === S.cardErase.pid) finishCardErase();
   }
 
+  // 排版只在落纸时量一次。忽略擦掉的笔和独立记号；附近样本太少时用全页中位数。
+  const paperScale = (a) => Number.isFinite(a?.blueScale) ? clamp(a.blueScale, 1, 2.8) : 1;
+  function newPaperScale(it, T) {
+    let ref = String(it.anchor || '').trim().toLowerCase();
+    if ((!ref || ref === 'end') && it.type === 'write') ref = lastQuestion(T);
+    if (/^\d+$/.test(ref)) ref = 'g' + ref;
+    const group = T.groups.get(ref), ids = new Set(group?.ids || []);
+    const target = inkStrokes().filter((s) => ids.has(s.id) && !s.erasedAt && s.pts.length);
+    const anchor = it.box ? resolveRef(it, 'anchor', T) : target.length ? boxOf(target) : group?.bbox || lastRowBox();
+    // 同一批回复同步落纸，看到的是同一份笔迹；多条批注和读法共用一次分组。
+    if (!T.heightSamples) {
+      T.heightSamples = [];
+      for (const g of computeGroups(inkStrokes())) {
+        if (g.mark) continue;
+        const ss = g.strokes.filter((s) => !s.erasedAt && s.pts.length);
+        const h = charH(ss);
+        if (h) T.heightSamples.push({ h, box: boxOf(ss) });
+      }
+    }
+    if (!T.heightSamples.length) return 1;
+    const samples = T.heightSamples.map(({ h, box }) => ({ h, d: anchor ? boxDist(anchor, box) : Infinity }));
+    const nearest = samples.reduce((a, b) => a.d <= b.d ? a : b);
+    const radius = 6 * (charH(target) || nearest.h);
+    const near = samples.filter((s) => s.d <= radius);
+    const hs = (near.length >= 3 ? near : samples).map((s) => s.h).sort((a, b) => a - b);
+    const mid = Math.floor(hs.length / 2);
+    const hl = (hs[mid] + hs[Math.floor((hs.length - 1) / 2)]) / 2;
+    return clamp(hl / 38, 1, 2.8);
+  }
+
   function buildItem(it, T) {
     const id = uid(), rnd = rng(id);
     const base = withAuthor({ id, req: T.req, type: it.type, t: Date.now(), level: T.level }, T); // 带上是谁写的（下面各种都在 base 上加）
     const on = refIds(it, 'anchor', T);
     if (on) base.on = on;
+    if (blankNb() && !it.full && (FOLLOW_TYPES.has(it.type) || MARK_TYPES.has(it.type) ||
+        VOTE_TYPES.has(it.type) || it.type === 'write' || it.type === 'formula')) {
+      base.blueScale = newPaperScale(it, T);
+    }
     if (it.type === 'note' || it.type === 'question' || it.type === 'suggest') {
       if (blankNb()) return buildFreeNote(it, T, base, rnd); // 空白本子：不留批注栏，在所指的笔迹旁找空白
       ensureMargin();
@@ -4603,7 +5012,11 @@
       .map((a) => [a.lay.y, a.lay.y + a.lay.h]);
     const boxes = opt.boxes || inkStrokes().filter((st) => !st.erasedAt && st.pts.length).map(strokeBox);
     for (const b of boxes) if (b[2] > x0 && b[0] < x1) occ.push([b[1], b[3]]);
-    for (const a of ai) if (isBadge(a) && !a.erasedAt && a.at[0] + BADGE_R > x0 && a.at[0] - BADGE_R < x1) occ.push([a.at[1] - BADGE_R, a.at[1] + BADGE_R]);
+    for (const a of ai) {
+      if (!isBadge(a) || a.erasedAt) continue;
+      const b = badgeBox(a);
+      if (b[2] > x0 && b[0] < x1) occ.push([b[1], b[3]]);
+    }
     const free = (yy) => yy >= S.Y0 + 4 && yy + h <= S.pageH - 4 && occ.every((o) => yy + h + 6 <= o[0] || yy >= o[1] + 6);
     if (free(y)) return y;
     const cands = [];
@@ -4624,7 +5037,7 @@
     return Boolean(a) && FOLLOW_TYPES.has(a.type) && Boolean(a.dot) && Array.isArray(a.dot.at) && a.dot.at.length === 2 && a.dot.at.every((v) => typeof v === 'number');
   }
   function dotBox(a, pad = 0) {
-    const r = DOT_R + pad;
+    const r = (DOT_R + pad) * paperScale(a);
     return [a.dot.at[0] - r, a.dot.at[1] - r, a.dot.at[0] + r, a.dot.at[1] + r];
   }
 
@@ -4632,11 +5045,12 @@
   // 免得在它旁边写一个句号、i 上的一点被当成点开它
   function dotAtWorld(x, y, page = S.page, reach) {
     if (!page || !S.aiVisible) return null;
-    const r = reach === undefined ? Math.max(DOT_R + 8, 22 / S.view.s) : reach, live = liveIds(page);
+    const live = liveIds(page);
     let best = null, bestD = Infinity;
     for (const a of page.ai) {
       if (!isDot(a) || a.erasedAt || a.dismissed || gone(a, live)) continue;
       const d = Math.hypot(x - a.dot.at[0], y - a.dot.at[1]);
+      const r = reach === undefined ? Math.max((DOT_R + 8) * paperScale(a), 22 / S.view.s) : reach * paperScale(a);
       if (d <= r && d < bestD) { best = a; bestD = d; }
     }
     return best;
@@ -4644,13 +5058,14 @@
 
   // 画一个小蓝点：实心的蓝点，外面一圈淡的光晕（好认、好点）；浮出来的时候光晕加深；上面写了还没交的红字时右上角一个红点；采纳的深蓝带 ★
   function drawDot(a, parent) {
+    const k = paperScale(a);
     const [x, y] = a.dot.at, open = Boolean(S.card && S.card.id === a.id);
     const g = el('g', { class: 'ai-item ai-dot' + (a.adopted ? ' adopted' : '') + (open ? ' open' : ''), 'data-id': a.id }, parent);
     const hop = el('g', { class: 'bdg' }, g);
-    el('circle', { class: 'halo', cx: f1(x), cy: f1(y), r: DOT_R + DOT_HALO }, hop);
-    el('circle', { class: 'pt', cx: f1(x), cy: f1(y), r: DOT_R }, hop);
-    if (hasUnsentMarks(a)) el('ellipse', { class: 'bdot', cx: f1(x + DOT_R * 0.85), cy: f1(y - DOT_R * 0.85), rx: 3.4, ry: 3.4 }, hop);
-    if (a.adopted) el('text', { x: f1(x + DOT_R + DOT_HALO + 1), y: f1(y - DOT_R + 4), 'font-size': 14, class: 'adopt-star' }, g).textContent = '★';
+    el('circle', { class: 'halo', cx: f1(x), cy: f1(y), r: (DOT_R + DOT_HALO) * k }, hop);
+    el('circle', { class: 'pt', cx: f1(x), cy: f1(y), r: DOT_R * k }, hop);
+    if (hasUnsentMarks(a)) el('ellipse', { class: 'bdot', cx: f1(x + DOT_R * k * 0.85), cy: f1(y - DOT_R * k * 0.85), rx: 3.4, ry: 3.4 }, hop);
+    if (a.adopted) el('text', { x: f1(x + (DOT_R + DOT_HALO) * k + 1), y: f1(y - DOT_R * k + 4), 'font-size': 14, class: 'adopt-star' }, g).textContent = '★';
     const t0 = S.fresh.get(a.id); // 到的时候旁边放不下、直接收成小蓝点的：和圈号一样跳两下
     if (t0 !== undefined) {
       const age = performance.now() - t0;
@@ -4662,10 +5077,10 @@
   // 小蓝点放哪：紧挨所指的笔迹（那组最后一行的右端外侧、那一行竖直的中间），那里有东西就往右、往下让（和圈号同一个找法，只是小）；
   // 没指着笔迹的放在那几行字原来的左上角
   function dotSpot(page, G, a) {
-    const ids = new Set(Array.isArray(a.on) ? a.on : []), ss = inkStrokes(page).filter((s) => ids.has(s.id) && !s.erasedAt), R = DOT_R + DOT_HALO;
+    const ids = new Set(Array.isArray(a.on) ? a.on : []), ss = inkStrokes(page).filter((s) => ids.has(s.id) && !s.erasedAt), R = (DOT_R + DOT_HALO) * paperScale(a);
     let row = ss.length ? boxOf(strokeRows(ss).pop()) : null;
     if (!row && Array.isArray(a.box) && a.box.length === 4 && a.box[2] - a.box[0] < 0.9 * G.W) row = a.box;
-    if (row) return badgeSpot(row[2] + DOT_GAP + R, (row[1] + row[3]) / 2, page, G, R, a);
+    if (row) return badgeSpot(row[2] + DOT_GAP * paperScale(a) + R, (row[1] + row[3]) / 2, page, G, R, a);
     return badgeSpot(a.lay.x + R, a.lay.y + R, page, G, R, a);
   }
 
@@ -4680,13 +5095,21 @@
   // 红笔落在它的字上照旧是写字（批它）；黑笔写过它的字（不是点一下）照旧自动收成小蓝点（防遮挡）。两样都能撤销、恢复（nfold）
   function isPop(a) { return Boolean(a) && FOLLOW_TYPES.has(a.type) && Boolean(a.lay) && Array.isArray(a.lay.lines) && a.lay.lines.length > 0; }
   // 纸上 (x, y) 处的一条展开着的短批注（在它的字上，或这一块外 pad 以内）
-  function noteAtWorld(x, y, page = S.page, pad = 4) {
+  function paperTextHit(b, x, y, k, penPad) {
+    if (penPad !== undefined) return ptBoxDist(b, x, y) <= penPad;
+    const dx = Math.max(4 * k, 22 / S.view.s - (b[2] - b[0]) / 2);
+    const dy = Math.max(4 * k, 22 / S.view.s - (b[3] - b[1]) / 2);
+    return x >= b[0] - dx && x <= b[2] + dx && y >= b[1] - dy && y <= b[3] + dy;
+  }
+
+  function noteAtWorld(x, y, page = S.page, pad) {
     if (!page || !S.aiVisible) return null;
     const live = liveIds(page);
     for (let i = page.ai.length - 1; i >= 0; i--) {
       const a = page.ai[i];
-      if (!isPop(a) || isDot(a) || a.erasedAt || a.dismissed || gone(a, live)) continue;
-      if (ptBoxDist(noteTextBox(a), x, y) <= pad) return a;
+      const note = a.keepNote ? a.from : a;
+      if (!isPop(note) || isDot(note) || a.erasedAt || a.dismissed || gone(a, live)) continue;
+      if (paperTextHit(noteTextBox(note), x, y, paperScale(note), pad)) return a;
     }
     return null;
   }
@@ -4723,25 +5146,31 @@
   // 重新找（findRoom），细线跟着重画；找不到说一句，不动
   function noteToPaper(a) {
     if (!isPop(a) || !isDot(a) || a.erasedAt) return false;
-    const pre = noteSnap(a), L = a.lay, tb = noteTextBox(a), obs = roomObstacles(S.page, a), c = NOTE_CLEAR;
+    const pre = noteSnap(a);
+    if (!placeBriefNote(a)) { toast('旁边空位不够放回纸上，先用套索把字移开再试', 3200); return false; }
+    pushUndo({ t: 'nfold', id: a.id, pre, post: noteSnap(a) });
+    markDirty();
+    renderAI();
+    return true;
+  }
+  function placeBriefNote(a) {
+    const k = paperScale(a);
+    const L = a.lay, tb = noteTextBox(a), obs = roomObstacles(S.page, a), c = NOTE_CLEAR * k;
     if (!obs.every((o) => tb[2] + c <= o[0] || tb[0] - c >= o[2] || tb[3] + c <= o[1] || tb[1] - c >= o[3])) {
       const an = noteAnchor(a);
       const spot = an && findRoom(an.A, L.w, L.h, { sides: an.up ? ['above', 'right', 'below', 'left'] : ['right', 'below', 'left', 'above'],
-        sideCost: an.up ? UP_COST : SIDE_COST, gap: NOTE_GAP, reach: NOTE_REACH, obs, zones: writeOnZones(),
-        yPref: an.mid !== undefined ? an.mid - NOTE_LH * 0.7 : an.A[1], xPref: an.A[0] + 12 });
-      if (!spot) { toast('旁边空位不够放回纸上，先用套索把字移开再试', 3200); return false; }
+        sideCost: an.up ? UP_COST : SIDE_COST, gap: NOTE_GAP * k, reach: NOTE_REACH * k, clear: NOTE_CLEAR * k, scale: k, obs, zones: writeOnZones(),
+        yPref: an.mid !== undefined ? an.mid - NOTE_LH * k * 0.7 : an.A[1], xPref: an.A[0] + 12 * k });
+      if (!spot) return false;
       L.x = spot.x;
       L.y = spot.y;
-      a.paths = !an.mark || boxDist([L.x, L.y, L.x + L.w, L.y + L.h], an.A) > MARK_LEAD ? leaderTo(L, an.to, rng(a.id)) : [];
+      a.paths = !an.mark || boxDist([L.x, L.y, L.x + L.w, L.y + L.h], an.A) > MARK_LEAD ? leaderTo(L, an.to, rng(a.id), k) : [];
       a.hit = [L.x - 6, L.y - 4, L.x + L.w + 6, L.y + L.h + 4].map(n1);
       maybeExtend(L.y + L.h);
       keepHeight(L.y + L.h + 20);
     }
     delete a.dot;
     if (!marksOf(a).length) delete a.popMap; // 小卡片的换算按新的位置重算（上面写过红字的旧数据照旧留着它，红字不错位）
-    pushUndo({ t: 'nfold', id: a.id, pre, post: noteSnap(a) });
-    markDirty();
-    renderAI();
     return true;
   }
 
@@ -4789,6 +5218,7 @@
     const out = [], live = liveIds(page);
     for (const a of page.ai) {
       if (a === except || a.erasedAt || a.dismissed || gone(a, live)) continue;
+      if (a.keepNote) out.push(noteTextBox(a.from));
       if (a.type === 'write') { // 圈号（摊开着的，圈号藏着也占着那个位置：收回时它回到那里）；摊在纸上的那一段占整块
         if (isOpen(a)) {
           if (byRow) { out.push(...openRowBoxes(a)); continue; }
@@ -4852,10 +5282,10 @@
   // 每个落点的代价 = 离 A 的距离 + 那个方向的加价（SIDE_COST）+ 压到 zones 的加价（ZONE_COST）+ 离首选位置的一点点，
   // 取代价最小、不压任何东西、在纸上的那个（纸往下长不算出纸）；都不行返回 null
   // sideCost：各方向的加价换一套（批改符号里写在上方的删除线、插入符：先上、再右、下、左；见 buildMarkNote），不给用 SIDE_COST
-  function findRoom(A, w, h, o) {
-    const gap = o.gap, reach = o.reach, clear = o.clear === undefined ? NOTE_CLEAR : o.clear, step = 8, zones = o.zones || [];
+  function findRoom(A, w, h, o, G = S) {
+    const k = o.scale || 1, gap = o.gap, reach = o.reach, clear = o.clear ?? NOTE_CLEAR, step = 8 * k, zones = o.zones || [];
     const sideCost = o.sideCost || SIDE_COST;
-    const minX = S.X0 + 6, maxX = S.TW - 6 - w, minY = S.Y0 + 6;
+    const minX = G.X0 + 6, maxX = G.TW - 6 - w, minY = G.Y0 + 6;
     if (maxX < minX) return null;
     const R = [A[0] - gap - reach - w - clear, A[1] - gap - reach - h - clear, A[2] + gap + reach + w + clear, A[3] + gap + reach + h + clear];
     const obs = o.obs.filter((b) => b[0] < R[2] && b[2] > R[0] && b[1] < R[3] && b[3] > R[1]);
@@ -4864,7 +5294,7 @@
     let best = null;
     const tryAt = (x, y, side, extra) => {
       if (x < minX || x > maxX || y < minY || (o.maxY !== undefined && y + h > o.maxY)) return; // maxY：不让纸为它加长（摊开的长回答）
-      const score = boxDist([x, y, x + w, y + h], A) + sideCost[side] + extra + (inZone(x, y) ? ZONE_COST : 0);
+      const score = boxDist([x, y, x + w, y + h], A) + sideCost[side] * k + extra + (inZone(x, y) ? ZONE_COST * k : 0);
       if (best && score >= best.score) return;
       if (free(x, y)) best = { x: n1(x), y: n1(y), side, score };
     };
@@ -4899,7 +5329,7 @@
   }
 
   // 短批注连到所指笔迹的细线：两块之间最近的两点（批注在左右两边时从第一行字的中间连出去，在上下两边时从左边一点连出去）
-  function leaderTo(lay, A, rnd) {
+  function leaderTo(lay, A, rnd, k = 1) {
     const N = [lay.x - 4, lay.y, lay.x + lay.w, lay.y + lay.h];
     const pick = (a0, a1, b0, b1, want) => {
       if (a0 > b1) return [a0, b1];
@@ -4907,7 +5337,7 @@
       const v = clamp(want, Math.max(a0, b0), Math.min(a1, b1));
       return [v, v];
     };
-    const [nx, ax] = pick(N[0], N[2], A[0], A[2], N[0] + 24), [ny, ay] = pick(N[1], N[3], A[1], A[3], lay.y + NOTE_LH * 0.55);
+    const [nx, ax] = pick(N[0], N[2], A[0], A[2], N[0] + 24), [ny, ay] = pick(N[1], N[3], A[1], A[3], lay.y + NOTE_LH * 0.55 * k);
     if (Math.hypot(nx - ax, ny - ay) < 6) return [];
     return [{ d: sketchLine(ax, ay, nx, ny, rnd, 6), cls: 'leader', w: 1.3 }];
   }
@@ -4916,6 +5346,7 @@
   // 用细线连过去。宽最多 NOTE_MAXW，按字折行后收窄到最宽那一行。没指着哪组笔迹的（没给 anchor、给了 end）放在最后写的那一行旁边、不连线。
   // 周围都满了：直接以小蓝点落下；那几行字的排版照样记下（浮出来的小卡片、往来稿照它排），放在小蓝点的右下方
   function buildFreeNote(it, T, base, rnd) {
+    const k = paperScale(base), fs = NOTE_FS * k, lh = NOTE_LH * k;
     if (base.type === 'suggest') base.type = 'note';
     let ref = String(it.anchor || '').trim().toLowerCase();
     if (/^\d+$/.test(ref)) ref = 'g' + ref;
@@ -4925,24 +5356,24 @@
       const ids = new Set(base.on), ss = inkStrokes().filter((s) => ids.has(s.id) && !s.erasedAt);
       if (ss.length) { A = boxOf(ss); const r0 = boxOf(strokeRows(ss)[0]); rowMid = (r0[1] + r0[3]) / 2; }
     }
-    if (!A) A = lastRowBox() || [48, 48, 48, 48 + NOTE_LH];
+    if (!A) A = lastRowBox() || [48, 48, 48, 48 + lh];
     if (rowMid === null) rowMid = A[3] - A[1] < 70 ? (A[1] + A[3]) / 2 : A[1] + 20;
-    const lines = wrapText(it.text, NOTE_MAXW, NOTE_FS);
-    measure.font = `${NOTE_FS}px ${FONT}`;
-    const w = Math.ceil(Math.max(NOTE_FS, ...lines.map((l) => measure.measureText(l).width))) + 4, h = lines.length * NOTE_LH + 8;
-    const spot = findRoom(A, w, h, { sides: ['right', 'below', 'left', 'above'], gap: NOTE_GAP, reach: NOTE_REACH, obs: roomObstacles(), zones: writeOnZones(),
-      yPref: rowMid - NOTE_LH * 0.7, xPref: A[0] + 12 });
+    const lines = wrapText(it.text, NOTE_MAXW * k, fs);
+    measure.font = `${fs}px ${FONT}`;
+    const w = Math.ceil(Math.max(fs, ...lines.map((l) => measure.measureText(l).width))) + 4, h = lines.length * lh + 8;
+    const spot = findRoom(A, w, h, { sides: ['right', 'below', 'left', 'above'], gap: NOTE_GAP * k, reach: NOTE_REACH * k, clear: NOTE_CLEAR * k, scale: k, obs: roomObstacles(), zones: writeOnZones(),
+      yPref: rowMid - lh * 0.7, xPref: A[0] + 12 * k });
     const box = A.map(n1);
     if (spot) {
-      const lay = { x: spot.x, y: spot.y, w, h, lines, fs: NOTE_FS, lh: NOTE_LH };
+      const lay = { x: spot.x, y: spot.y, w, h, lines, fs, lh };
       maybeExtend(lay.y + h);
       keepHeight(lay.y + h + 20);
-      return Object.assign(base, { text: it.text, box, lay, paths: known ? leaderTo(lay, A, rnd) : [], hit: [lay.x - 6, lay.y - 4, lay.x + w + 6, lay.y + h + 4].map(n1) });
+      return Object.assign(base, { text: it.text, box, lay, paths: known ? leaderTo(lay, A, rnd, k) : [], hit: [lay.x - 6, lay.y - 4, lay.x + w + 6, lay.y + h + 4].map(n1) });
     }
-    const item = Object.assign(base, { text: it.text, box, paths: [], lay: { x: n1(A[2] + NOTE_GAP), y: n1(A[1]), w, h, lines, fs: NOTE_FS, lh: NOTE_LH } });
+    const item = Object.assign(base, { text: it.text, box, paths: [], lay: { x: n1(A[2] + NOTE_GAP * k), y: n1(A[1]), w, h, lines, fs, lh } });
     foldNote(item, 'room');
-    item.lay.x = n1(clamp(item.dot.at[0] + DOT_R + 10, S.X0 + 6, Math.max(S.X0 + 6, S.TW - 6 - w)));
-    item.lay.y = n1(Math.max(S.Y0 + 6, item.dot.at[1] + DOT_R + 4));
+    item.lay.x = n1(clamp(item.dot.at[0] + DOT_R * k + 10, S.X0 + 6, Math.max(S.X0 + 6, S.TW - 6 - w)));
+    item.lay.y = n1(Math.max(S.Y0 + 6, item.dot.at[1] + DOT_R * k + 4));
     item.hit = [item.lay.x - 6, item.lay.y - 4, item.lay.x + w + 6, item.lay.y + h + 4].map(n1);
     return item;
   }
@@ -4966,27 +5397,27 @@
   function replyBadgeAt(a, p = a.spread, x = p.x, y = p.y) {
     if (!moreOf(a).some((m) => !m.redo)) return null;
     const last = p.rows[p.rows.length - 1];
-    return [x + last.w + 6 + BADGE_R, y + last.y + last.h / 2];
+    return [x + last.w + (6 + BADGE_R) * paperScale(a), y + last.y + last.h / 2];
   }
   function openBox(a, pad = 0) {
     const p = a.spread, at = replyBadgeAt(a);
-    const right = at ? Math.max(p.x + p.w, at[0] + BADGE_R + 1) : p.x + p.w;
+    const right = at ? Math.max(p.x + p.w, at[0] + BADGE_R * paperScale(a) + 1) : p.x + p.w;
     return [p.x - pad, p.y - pad, right + pad, p.y + p.h + pad];
   }
-  function spreadRowBoxes(p, x, y, tail) {
+  function spreadRowBoxes(p, x, y, tail, k) {
     const fs = p.fs || NOTE_FS;
     const boxes = p.rows.map((r) => {
       if (r.tex !== undefined) return [x, y + r.y, x + r.w, y + r.y + r.h];
       const w = p.fs ? r.w : Math.max(r.w, fs); // 普通长回答的短行仍至少留一个字的点按范围。
       return [x, y + r.y + 2, x + w, y + r.y + fs * 1.2];
     });
-    if (tail) boxes.push([tail[0] - BADGE_R - 1, tail[1] - BADGE_R - 1, tail[0] + BADGE_R + 1, tail[1] + BADGE_R + 1]);
+    if (tail) boxes.push([tail[0] - BADGE_R * k - 1, tail[1] - BADGE_R * k - 1, tail[0] + BADGE_R * k + 1, tail[1] + BADGE_R * k + 1]);
     return boxes;
   }
   // 摊开的那一段每一行占的地方（页面坐标）：字按实际的宽（和短批注的 noteTextBox 一样从字顶到字底），公式按排出来的大小
   function openRowBoxes(a) {
     const p = a.spread;
-    return spreadRowBoxes(p, p.x, p.y, replyBadgeAt(a));
+    return spreadRowBoxes(p, p.x, p.y, replyBadgeAt(a), paperScale(a));
   }
   function noteSpreadLayout(lay) {
     measure.font = `${lay.fs}px ${FONT}`;
@@ -4995,7 +5426,7 @@
   }
   function originalNoteSpot(a, L) {
     const { x, y } = a.from.lay;
-    const boxes = spreadRowBoxes(L, x, y, replyBadgeAt(a, L, x, y));
+    const boxes = spreadRowBoxes(L, x, y, replyBadgeAt(a, L, x, y), paperScale(a));
     const blue = blueObstacles(S.page, a, true);
     const black = inkStrokes().filter((s) => !s.erasedAt && s.c !== 'r' && s.pts.length);
     for (const b of boxes) {
@@ -5004,50 +5435,38 @@
     }
     return { x, y, side: 'original' };
   }
-  // 全文里一串连续的字母、数字也得放进纸宽。
-  function splitWideLine(line, width) {
-    measure.font = `${NOTE_FS}px ${FONT}`;
-    if (measure.measureText(line).width <= width) return [line];
-    const lines = [];
-    let part = '';
-    for (const ch of line) {
-      if (part && measure.measureText(part + ch).width > width) { lines.push(part); part = ''; }
-      part += ch;
-    }
-    return lines.concat(part);
-  }
   // 普通摊开按 OPEN_W 折行，全文按纸宽。空行留半行，单独一行的公式按实测宽高留地方。
-  function openLayout(text, fullWidth) {
-    const rows = [];
+  function openLayout(text, fullWidth, k = 1) {
+    const fs = NOTE_FS * k, lh = NOTE_LH * k, rows = [];
     let y = 0, w = 0;
     for (const para of String(text || '').split(/\r?\n/)) {
       const m = /^\s*\$\$(.+)\$\$\s*$/.exec(para);
       if (m) {
         const tex = m[1].trim();
-        let fs = OPEN_TEX_FS, sz = measureTex(tex, fs);
+        let fs = OPEN_TEX_FS * k, sz = measureTex(tex, fs);
         if (fullWidth && sz.w > fullWidth) {
           fs *= (fullWidth - 6) / sz.w;
           sz = measureTex(tex, fs);
         }
-        const h = Math.max(sz.h, NOTE_LH);
+        const h = Math.max(sz.h, lh);
         rows.push({ y: n1(y), h: n1(h), w: n1(sz.w), tex, ...(fs !== OPEN_TEX_FS ? { fs } : {}) });
         y += h + 4;
         w = Math.max(w, sz.w);
         continue;
       }
-      if (!para.trim()) { if (rows.length) y += NOTE_LH * 0.5; continue; }
-      const lines = wrapLine(para, fullWidth || OPEN_W, NOTE_FS);
-      for (const ln of fullWidth ? lines.flatMap((line) => splitWideLine(line, fullWidth)) : lines) {
-        measure.font = `${NOTE_FS}px ${FONT}`;
+      if (!para.trim()) { if (rows.length) y += lh * 0.5; continue; }
+      const lines = wrapLine(para, fullWidth || OPEN_W * k, fs);
+      for (const ln of lines) {
+        measure.font = `${fs}px ${FONT}`;
         const tw = measure.measureText(ln).width;
-        rows.push({ y: n1(y), h: NOTE_LH, w: n1(tw), t: ln });
-        y += NOTE_LH;
+        rows.push({ y: n1(y), h: lh, w: n1(tw), t: ln });
+        y += lh;
         w = Math.max(w, tw);
       }
     }
     if (!rows.length) return null;
     const last = rows[rows.length - 1];
-    return { rows, w: Math.ceil(w) + 4, h: n1(last.y + last.h + 8), lines: (last.y + last.h) / NOTE_LH };
+    return { rows, w: Math.ceil(w) + 4, h: n1(last.y + last.h + 8), lines: (last.y + last.h) / lh };
   }
   // 这条回答答的是哪一块（摊开的那一段放在它旁边、细线连到它）：所指的笔迹（还在的）；指着的笔迹分在几处时（没指明答哪句，
   // 这一轮的红笔问题都记在 on 里）只取离圈号最近的那一笔所在的那一组。known 为 false：没有笔迹可指，就用圈号那一点（不连线）
@@ -5060,19 +5479,23 @@
       if (g) { const set = new Set(g.strokes.map((s) => s.id)), sub = ss.filter((s) => set.has(s.id)); if (sub.length) ss = sub; }
     }
     if (ss.length) { const r0 = boxOf(strokeRows(ss)[0]); return { A: boxOf(ss), mid: (r0[1] + r0[3]) / 2, known: true }; }
-    if (at) return { A: [at[0] - BADGE_R, at[1] - BADGE_R, at[0] + BADGE_R, at[1] + BADGE_R], mid: at[1], known: false };
+    if (a.initialTier === 'brief' && a.from) {
+      const anchor = noteAnchor(a.from);
+      if (anchor) return { A: anchor.A, mid: (anchor.A[1] + anchor.A[3]) / 2, known: Boolean(a.from.paths?.length || a.from.of) };
+    }
+    if (at) return { A: badgeBox(a), mid: at[1], known: false };
     return null;
   }
   // AI 给的框（页面坐标 b）里找一块放得下这段字（L）、不压东西（obs）的地方，从左上角起一行行找。先和纸面（四周留 6）求交：
   // 交出来的那块放不下整段字（框比字小、框在纸外）就不找，返回 null（照常另找）；框再大也最多试约 61 × 61 个位置
   // （2026-11-18 外部审查：原来从框的起点每 8 个单位同步枚举、进了循环才判断出不出纸，离谱的大框、纸外很远的框会让页面卡死；
   // 框比字小时又硬试一次左上角，伸出框外的也当放进去了）
-  function openBoxSpot(b, L, obs) {
+  function openBoxSpot(b, L, obs, clear) {
     const q = [Math.max(b[0], S.X0 + 6), Math.max(b[1], S.Y0 + 6), Math.min(b[2], S.TW - 6), Math.min(b[3], S.pageH - 6)];
     const rx = q[2] - q[0] - L.w, ry = q[3] - q[1] - L.h;
     if (!(rx >= 0 && ry >= 0)) return null;
     const sx = Math.max(8, rx / 60), sy = Math.max(8, ry / 60);
-    const free = (x, y) => obs.every((o) => x + L.w + NOTE_CLEAR <= o[0] || x - NOTE_CLEAR >= o[2] || y + L.h + NOTE_CLEAR <= o[1] || y - NOTE_CLEAR >= o[3]);
+    const free = (x, y) => obs.every((o) => x + L.w + clear <= o[0] || x - clear >= o[2] || y + L.h + clear <= o[1] || y - clear >= o[3]);
     for (let j = 0; j <= 61; j++) {
       const y = Math.min(q[1] + j * sy, q[1] + ry);
       for (let i = 0; i <= 61; i++) {
@@ -5087,13 +5510,14 @@
   // 摊在哪：AI 说了位置的先试那里（一个方向：只在那一边找；一个像素框：框里从左上角起找一块放得下、不压东西的，见 openBoxSpot），
   // 放不下再照常按 OPEN_SIDES 的先后找。都不压字、不压别的蓝字，不出纸，纸不为它加长加宽（maxY）。找不到返回 null
   function spreadSpot(a, L, an, o) {
-    const obs = roomObstacles(S.page, a), base = { gap: NOTE_GAP, reach: o.reach, obs, zones: writeOnZones(),
-      yPref: an.mid - NOTE_LH * 0.7, xPref: an.A[0] + 12, maxY: S.pageH - 6 };
+    const k = paperScale(a);
+    const obs = roomObstacles(S.page, a), base = { gap: NOTE_GAP * k, reach: o.reach * k, scale: k, clear: NOTE_CLEAR * k, obs, zones: writeOnZones(),
+      yPref: an.mid - NOTE_LH * k * 0.7, xPref: an.A[0] + 12 * k, maxY: S.pageH - 6 };
     const p = o.place, c = o.T && o.T.crop;
     if (Array.isArray(p) && p.length === 4 && p.every(Number.isFinite) && c && [c.x0, c.y0, c.scale].every(Number.isFinite) && c.scale > 0) { // 消息图里的一个像素框：换成页面坐标
       let b = [c.x0 + Math.min(p[0], p[2]) / c.scale, c.y0 + Math.min(p[1], p[3]) / c.scale, c.x0 + Math.max(p[0], p[2]) / c.scale, c.y0 + Math.max(p[1], p[3]) / c.scale];
       if (o.T.conv) b = Turn.box(o.T.conv, b);
-      const hit = openBoxSpot(b, L, obs);
+      const hit = openBoxSpot(b, L, obs, NOTE_CLEAR * k);
       if (hit) return hit;
     } else if (OPEN_SIDES.includes(p)) {
       const s = findRoom(an.A, L.w, L.h, Object.assign({}, base, { sides: [p] }));
@@ -5101,37 +5525,47 @@
     }
     return findRoom(an.A, L.w, L.h, Object.assign({}, base, { sides: OPEN_SIDES }));
   }
+  function fixedSpreadSpot(a, layout, original) {
+    const { x, y } = original, right = x + layout.w, bottom = y + layout.h;
+    if (x < S.X0 || y < S.Y0 || right > S.TW || bottom > S.pageH) return null;
+    const clear = NOTE_CLEAR * paperScale(a);
+    const free = roomObstacles(S.page, a).every((b) => right + clear <= b[0] || x - clear >= b[2]
+      || bottom + clear <= b[1] || y - clear >= b[3]);
+    return free ? original : null;
+  }
   // 试着把这条回答（a）的 text 摊在纸上。o：{ lines 最多几行高, reach 每个方向最多找出多远, place AI 说的位置, T 这一轮的投递（换算像素框）,
   // by 谁让摊的, src 摊的是卡片里哪一段 }。摊开了：记进 a.spread，返回 { ok: true, side }；没摊开：a 不动，返回 { ok: false, why: 'long' | 'room' }
   function spreadTry(a, text, o) {
     const note = o.by === 'user' && !o.src && fromNote(a);
-    const L = note ? noteSpreadLayout(a.from.lay) : openLayout(text);
-    if (!L || !L.rows.length || L.lines > o.lines + 1e-6 || (!note && L.w > OPEN_W_MAX)) return { ok: false, why: 'long' };
+    const L = note ? noteSpreadLayout(a.from.lay) : openLayout(text, null, paperScale(a));
+    if (!L || !L.rows.length || L.lines > o.lines + 1e-6 || (!note && L.w > OPEN_W_MAX * paperScale(a))) return { ok: false, why: 'long' };
     const tail = replyBadgeAt(a, L, 0, 0);
-    if (tail) L.w = Math.max(L.w, tail[0] + BADGE_R + 1);
+    if (tail) L.w = Math.max(L.w, tail[0] + BADGE_R * paperScale(a) + 1);
     const an = spreadAnchor(a);
-    const spot = (note && originalNoteSpot(a, L)) || (an && spreadSpot(a, L, an, o));
+    // 切档只能在原处换字，不能为了放下较长的一档把它挪到别处。
+    const spot = o.at ? fixedSpreadSpot(a, L, o.at)
+      : (note && originalNoteSpot(a, L)) || (an && spreadSpot(a, L, an, o));
     if (!spot) return { ok: false, why: 'room' };
     const sp = { x: spot.x, y: spot.y, w: L.w, h: L.h, rows: L.rows, side: spot.side, by: o.by || 'auto' };
+    if (paperScale(a) !== 1) sp.fs = NOTE_FS * paperScale(a);
     if (o.src) sp.src = o.src;
     if (note) Object.assign(sp, { note: true, dx: sp.x - a.from.lay.x, dy: sp.y - a.from.lay.y, fs: a.from.lay.fs });
-    if (an && an.known) { const ld = leaderTo(sp, an.A, rng(a.id)); if (ld.length) sp.lead = ld[0].d; }
+    if (an && an.known) { const ld = leaderTo(sp, an.A, rng(a.id), paperScale(a)); if (ld.length) sp.lead = ld[0].d; }
     a.spread = sp;
     return { ok: true, side: spot.side };
   }
-  // 摊开时用哪一段字：卡片下面有「再短点」「展开讲」重写的（redo），用最新重写的那一段；否则原来的回答
+  // 摊开用卡片当前档，原文保留旧的空 src，让旧撤销记录仍能对上。
   function openText(a) {
-    const segs = moreOf(a).filter((m) => m.redo);
-    const s = segs[segs.length - 1];
-    return s ? { text: s.text, src: String(s.id) } : { text: a.text, src: null };
+    const view = answerTiers(a);
+    return { text: view.text, src: view.current === initialTier(a) ? null : view.current };
   }
   // 纸上 (x, y) 处摊开的那一段（在它的字上，或这一块里离字很近）；page 默认当前页
-  function openAtWorld(x, y, page = S.page, pad = 4) {
+  function openAtWorld(x, y, page = S.page, pad) {
     if (!page || !S.aiVisible) return null;
     for (let i = page.ai.length - 1; i >= 0; i--) {
       const a = page.ai[i];
       if (a.full || !isOpen(a) || a.erasedAt || a.dismissed) continue;
-      if (openRowBoxes(a).some((b) => ptBoxDist(b, x, y) <= pad)) return a;
+      if (openRowBoxes(a).some((b) => paperTextHit(b, x, y, paperScale(a), pad))) return a;
     }
     return null;
   }
@@ -5155,7 +5589,7 @@
     if (!a.spread.note || !fromNote(a)) return null;
     const m = a.fromMap, k = 1 / m.u;
     return { x: m.x0 + a.spread.dx - CARD_PX * k, y: m.y0 + a.spread.dy, k,
-      marks: marksOf(a).filter((mark) => mark.blk === 'a' && !mark.erasedAt) };
+      marks: marksOf(a).filter((mark) => markTier(a, mark) === initialTier(a) && mark.blk === 'a' && !mark.erasedAt) };
   }
   const FULL_TOP = 100, FULL_QUESTION_H = 44, FULL_QUESTION_GAP = 12, FULL_Q_FS = 16, FULL_Q_LH = 22;
   const FULL_Q_FONT = '-apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
@@ -5230,8 +5664,11 @@
     }
     for (const r of sp.rows) {
       if (r.tex !== undefined) {
-        ctx.font = `18px ${FONT}`;
-        ctx.fillText(r.tex, sp.x, sp.y + r.y + r.h / 2 + 6);
+        if (it.blueScale !== undefined) paintFormulaSource(ctx, r.tex, { x: sp.x, y: sp.y + r.y, w: r.w, h: r.h });
+        else {
+          ctx.font = `18px ${FONT}`;
+          ctx.fillText(r.tex, sp.x, sp.y + r.y + r.h / 2 + 6);
+        }
       } else {
         ctx.font = `${fs}px ${FONT}`;
         ctx.fillText(r.t, sp.x, sp.y + r.y + fs);
@@ -5256,7 +5693,8 @@
     for (const a of S.page.ai) {
       if (a.full || !isOpen(a) || a.erasedAt || a.dismissed) continue;
       if (!openRowBoxes(a).some((b) => inkInBox(st, b))) continue;
-      out[a.id] = a.spread;
+      // 批过的纸面可能显示另一档；撤销黑笔时还原这份纸面。
+      out[a.id] = { spread: a.spread, tier: answerTiers(a).current };
       delete a.spread;
     }
     const n = Object.keys(out).length;
@@ -5290,7 +5728,7 @@
   // 用户点「收起」：记下 shut（2026-11-18 外部审查）——之后到的重写的一段不再自动摊开（appendToCard），用户点「摊在纸上」才去掉
   function userFold(a) {
     if (!a || a.full || !isOpen(a)) return false;
-    pushUndo({ t: 'spread', id: a.id, from: JSON.parse(JSON.stringify(a.spread)), to: null, shut0: Boolean(a.shut), shut1: true });
+    pushUndo({ t: 'spread', id: a.id, from: JSON.parse(JSON.stringify(a.spread)), to: null, shut0: Boolean(a.shut), shut1: true, cardTier: answerTiers(a).current });
     delete a.spread;
     a.shut = true;
     markDirty();
@@ -5301,21 +5739,161 @@
   // 不是的不放回去，免得纸上是旧的几行、卡片里已经是新的一段（2026-11-18 外部审查）
   function sameOpenSrc(a, sp) { return !a.moved && !a.full && Boolean(sp) && String(sp.src || '') === String(openText(a).src || ''); }
 
-  // ------------------------------------------------------------ 事后一键：卡片上的「再短点」「展开讲」（2026-11-17 用户定方向，细节暂定）
-  // 点了：请写这条回答的那个对话（这条记着的作者 author.sid；它不在了、没记作者，按这本现在发往的对话；还没选过、原来的不在了，
-  // 先弹出选对话的单子，选了再发）按新的长短重写这一条，回应接在这张卡片下面（和回应卡片上的红字同一条路：write 带 card）。
-  // 服务另起一次投递（只有文字：是哪个钮、圈号几、原来的回答），不另画图。交了以后那个钮写「已发送」（a.ask，存在页面数据里，
-  // 刷新后还在；重写的那一段到了去掉，10 分钟没回也恢复），「AI」按钮上照常走进度。只在本地的本子不发，照旧提示
-  // 2026-11-18 外部审查后：点下去就记「已发送」（原来等保存和交出去都结束才记，慢的时候连点能交两份）；交出去的回话到了，
-  // 编号记到原来那一页、那一条上（交的时候翻了页也是：按那一页存，不记到眼前这一页上，见 settleAsk）；无法发送的去掉「已发送」
+  // 切档的撤销记录只存当前档和纸面排版，等待时收到的其他档不会因撤销而丢失。
+  function tierSnapshot(a) {
+    const snap = { tier: answerTiers(a).current, spread: a.spread ? JSON.parse(JSON.stringify(a.spread)) : null };
+    if (isPop(a) || a.initialTier === 'brief') snap.paper = copyNoteFields(a, noteTierFields);
+    return snap;
+  }
+  // 只搬纸面字段。请求、各档正文、卡片上的红笔始终属于同一个 id，撤销排版也不会退掉后来收到的正文。
+  const noteFields = ['type', 'lay', 'hit', 'dot', 'paths', 'popMap'];
+  const noteTierFields = [...noteFields, 'at', 'from', 'fromMap', 'keepNote', 'shut'];
+  function copyNoteFields(a, keys) {
+    return JSON.parse(JSON.stringify(Object.fromEntries(keys.map((key) => [key, a[key]]))));
+  }
+  function restoreTier(a, snapshot) {
+    if (!a) return;
+    a.tier = snapshot.tier;
+    a.tierRev = (a.tierRev || 0) + 1;
+    if (snapshot.paper) {
+      for (const key of noteTierFields) delete a[key];
+      Object.assign(a, JSON.parse(JSON.stringify(snapshot.paper)));
+    }
+    if (!a.moved && snapshot.spread) a.spread = JSON.parse(JSON.stringify(snapshot.spread)); else delete a.spread;
+    if (cardItem() === a) refreshCard();
+  }
+  function redOnRows(rows, after) {
+    return inkStrokes().some((st) => {
+      if (st.c !== 'r' || st.erasedAt || !st.pts.length || (after && st.t0 <= after)) return false;
+      const first = st.pts[0], last = st.pts[st.pts.length - 1];
+      const loop = st.pts.length >= 3 && Math.hypot(first[0] - last[0], first[1] - last[1]) < NOTE_FS;
+      return rows.some((b) => inkInBox(st, b) || (loop && Lasso.inPolygon((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, st.pts)));
+    });
+  }
+  function replaceBriefNote(a, want, it, T) {
+    const [x, y, right, bottom] = noteTextBox(a);
+    const reviewed = !isDot(a) && redOnRows([[x - NOTE_PAD, y - NOTE_PAD, right + NOTE_PAD, bottom + NOTE_PAD]], a.t);
+    const from = copyNoteFields(a, [...noteFields, 'id', 'req', 't', 'level', 'text', 'box', 'on', 'of', 'author', 'adopted', 'q', 'blueScale']);
+    const at = noteBadgeAt(S.page, S, a, reviewed ? null : a);
+    setNoteSource(a, from, popMap(a));
+    for (const key of noteFields) delete a[key];
+    a.type = 'write';
+    a.initialTier = 'brief';
+    a.n ||= nextBadgeNo(S.page);
+    a.at = at;
+    if (reviewed) {
+      a.keepNote = true;
+      toast('纸上保留你批过的原文', 3000);
+    } else if (!from.dot && !it?.fold && !a.moved) {
+      if (spreadTry(a, a.tiers[want], { lines: OPEN_LINES, reach: OPEN_REACH, src: want, by: 'auto', place: it?.place, T }).ok) a.seen = true;
+    }
+  }
+  function returnBriefNote(a) {
+    const pinned = a.keepNote;
+    Object.assign(a, copyNoteFields(a.from, noteFields));
+    delete a.from;
+    delete a.fromMap;
+    delete a.at;
+    delete a.keepNote;
+    delete a.spread;
+    delete a.shut;
+    if (!isDot(a) && !pinned && !placeBriefNote(a)) foldNote(a, 'room');
+  }
+  function switchTier(a, want, it, T) {
+    const before = tierSnapshot(a);
+    a.tiers = answerTiers(a).bodies;
+    a.tier = want;
+    a.tierRev = (a.tierRev || 0) + 1;
+    const reviewed = isOpen(a) && (openNoteInk(a)?.marks.length || redOnRows(openRowBoxes(a)));
+    if (isPop(a)) replaceBriefNote(a, want, it, T);
+    else if (reviewed) toast('纸上保留你批过的原文', 3000);
+    else if (want === 'brief' && a.initialTier === 'brief' && fromNote(a)) returnBriefNote(a);
+    else if (a.keepNote) toast('纸上保留你批过的原文', 3000);
+    else if (isOpen(a)) {
+      const old = a.spread, user = old.by === 'user';
+      const ok = spreadTry(a, a.tiers[want], { at: old, by: old.by, src: openText(a).src,
+        lines: user ? OPEN_USER_LINES : OPEN_LINES }).ok;
+      if (!ok) {
+        delete a.spread;
+        toast(`旁边放不下，收成了圈号 ${a.n}，点圈号能看`, 3000);
+      }
+    }
+    pushUndo({ t: 'tier', id: a.id, before, after: tierSnapshot(a) });
+    markDirty();
+    redrawBadge(a);
+    if (cardItem() === a) refreshCard();
+  }
+  function chooseTier(a, want) {
+    if (!a) return;
+    const { current, bodies } = answerTiers(a);
+    if (current === want) {
+      if (askOf(a) && initialTier(a) === 'brief') { a.tierRev = (a.tierRev || 0) + 1; markDirty(); }
+      return;
+    }
+    if (bodies[want]) switchTier(a, want);
+    else askRedo(a, want);
+  }
+  function finishTierAfterInk(a) {
+    if (cardItem() !== a) return;
+    const pending = S.card.tierAfterInk;
+    delete S.card.tierAfterInk;
+    if (pending && pending.rev === (a.tierRev || 0)) switchTier(a, pending.want, pending.it, pending.T);
+    else if (S.card.stale) refreshCard();
+  }
+  function receiveTier(a, it, T) {
+    // 回包可能先于请求回执，也可能在十分钟后重试时才到，只结清匹配的那一次。
+    const ask = a.ask, matches = ask?.want === it.redo && (ask.req ? ask.req === T.req : !it.askAt || ask.t === it.askAt);
+    const want = it.redo;
+    if (T.req) S.redoGot.add(String(T.req));
+    if (matches) delete a.ask;
+    const previous = a.tierRequests?.[want];
+    if (previous && (previous.req === T.req || (it.askAt && previous.t > it.askAt))) return a;
+    const writing = cardItem() === a && Boolean(S.cardInk || S.cardErase);
+    storeTier(a, want, it.text);
+    (a.tierRequests ||= {})[want] = withAuthor({ req: T.req, t: it.askAt || 0 }, T);
+    const untouched = (a.tierRev || 0) === (it.startRev ?? ask?.rev ?? 0);
+    const show = (!ask || matches) && untouched;
+    a.seen = cardItem() === a;
+    if (!a.seen) {
+      // 重新点圈号要看到正文，不能自动滑到以前对红字的回应。
+      a.unreadTier = want;
+      S.fresh.set(a.id, performance.now());
+    }
+    if (show && writing) {
+      S.card.tierAfterInk = { want, rev: a.tierRev || 0, it, T };
+      markDirty();
+    } else if (show && isPop(a) && S.cur?.c === 'r') {
+      // 落笔时卡片已经关闭。等这一笔真正进到纸上，再判断要不要保留原文。
+      const stroke = S.cur, page = S.page, rev = a.tierRev || 0;
+      const afterStroke = () => {
+        if (S.cur === stroke) { requestAnimationFrame(afterStroke); return; }
+        if (S.page === page && page.ai.includes(a) && !a.erasedAt && !a.dismissed && (a.tierRev || 0) === rev) switchTier(a, want, it, T);
+      };
+      requestAnimationFrame(afterStroke);
+      markDirty();
+    } else if (show) switchTier(a, want, it, T);
+    else {
+      toast(`「${SIZES[want]}」写好了`, 3000);
+      markDirty();
+      redrawBadge(a);
+      if (writing) S.card.stale = true;
+      else if (cardItem() === a) refreshCard();
+    }
+    return a;
+  }
   async function askRedo(a, want) {
-    if (!a || !S.nb || !S.page || a.type !== 'write' || askOf(a) || localBlocked()) return;
+    if (!a || !S.nb || !S.page || !(a.type === 'write' || (blankNb() && isPop(a))) || askOf(a)) return;
+    const offline = () => toast(`连不上电脑，暂时写不了「${SIZES[want]}」；已有的档仍可切换`, 3200);
+    if (!S.online || navigator.onLine === false) { offline(); return; }
+    if (localBlocked()) return;
     const nb = S.nb, page = S.page, idx = S.idx, key = curKey(), gen = curGen(), who = a.author && a.author.sid;
     const alive = Boolean(who) && (S.sessions || []).some((s) => s.sid === who);
     if (!alive && targetGone(() => askRedo(a, want), false)) return;
     const body = { nb: nb.id, page: idx, key: key || undefined, id: a.id, want, to: alive ? who : undefined, target: alive ? undefined : sendTargetArg() };
     const t = Date.now();
-    a.ask = { want, t };
+    a.ask = { want, t, rev: a.tierRev || 0 };
+    body.startRev = a.ask.rev;
+    body.askAt = t;
     markDirty();
     if (S.card && S.card.id === a.id) updateCardActs();
     await flushSave(); // 服务按存好的这一页找这一条
@@ -5325,11 +5903,14 @@
     } catch (e) {
       settleAsk({ nb, page, idx, key, gen, id: a.id, t }, null);
       if (e.status === 410 && (await refreshSessions(), targetGone(() => askRedo(a, want), false))) return;
-      sendFailed(e);
+      if (e instanceof TypeError || !S.online) offline(); else sendFailed(e);
       return;
     }
     settleAsk({ nb, page, idx, key, gen, id: a.id, t }, res.id);
     startRound(res.id, nb.id, res.target);
+    if (S.redoGot.has(String(res.id))) return;
+    if (isPop(a)) { toast('已发送', 2600); return; }
+    if (want === 'clear') { toast(`已请「${sentName(res)}」把圈号 ${a.n} 讲清楚`, 2600); return; }
     toast(`已请「${sentName(res)}」${want === 'brief' ? '把圈号 ' + a.n + ' 写短一点' : '把圈号 ' + a.n + ' 展开讲'}`, 2600);
   }
   // 交出去有了结果：那一页现在在手上的那份（眼前这一页、连续阅读留着的相邻页；都不是了就是交的时候那一份）里的这一条，
@@ -5360,7 +5941,7 @@
   function renderAI() {
     S.renderGen++;
     S.aiQueue = Promise.resolve();
-    while (aiRoot.firstChild) aiRoot.removeChild(aiRoot.firstChild);
+    for (const root of aiRoots) root.textContent = '';
     texLayer.textContent = '';
     if (!S.page) return;
     if (S.aiVisible) {
@@ -5378,6 +5959,7 @@
   }
 
   function drawItem(it, animate) {
+    if (it.keepNote) drawItem(it.from, false);
     if (it.type === 'write') { // 长回答：摊开的画那一段字；收着的纸上只有圈号（没有圈号位置的旧样子不画）
       if (isOpen(it)) return drawOpen(it, animate && !it.full);
       if (isBadge(it)) drawBadge(it, aiRoot, 'ai-item ai-write');
@@ -5385,16 +5967,18 @@
     }
     if (isDot(it)) { drawDot(it, aiRoot); return Promise.resolve(); } // 收成小蓝点的短批注：纸上只有那个点（没有字、没有连线）
     const vcls = VOTE_TYPES.has(it.type) ? ' v-' + (it.verdict || 'none') + (it.sent ? ' sent' : '') : '';
-    const g = el('g', { class: 'ai-item ai-' + it.type + (it.dismissed ? ' dismissed' : '') + vcls + (it.adopted ? ' adopted' : ''),
-      'data-id': it.id }, aiRoot);
+    const attrs = { class: 'ai-item ai-' + it.type + (it.dismissed ? ' dismissed' : '') + vcls + (it.adopted ? ' adopted' : ''),
+      'data-id': it.id };
+    const g = el('g', attrs, aiRoot);
     if (it.fig && it.img) { // Claude 放上来的图
       const f = it.fig;
-      el('image', { href: figUrl(it.img), x: f.x, y: f.y, width: f.w, height: f.h, preserveAspectRatio: 'xMidYMid meet', class: 'fig' }, g);
+      const under = el('g', attrs, aiUnderRoot);
+      el('image', { href: figUrl(it.img), x: f.x, y: f.y, width: f.w, height: f.h, preserveAspectRatio: 'xMidYMid meet', class: 'fig' }, under);
       figImage(it.img);
     }
     const paths = (it.paths || []).map((p) => el('path', { d: p.d, class: p.cls || '', 'stroke-width': p.w || 2.2 }, g));
     const texts = [];
-    if (it.type === 'formula' && it.lay) texAt(it.lay.x, it.lay.y, it.lay.h, it.tex || it.text, FORMULA_FS, it.dismissed);
+    if (it.type === 'formula' && it.lay) texAt(it.lay.x, it.lay.y, it.lay.h, it.tex || it.text, FORMULA_FS * paperScale(it), it.dismissed);
     else if (it.lay) {
       it.lay.lines.forEach((line, i) => {
         const t = el('text', { x: f1(it.lay.x), y: f1(it.lay.y + it.lay.fs + i * it.lay.lh), 'font-size': it.lay.fs, rotate: jitter(line, it.id + i) }, g);
@@ -5485,10 +6069,14 @@
   }
 
   // 用手指点一下 Claude 的东西：圈号打开长回答的卡片；建议旁的 ✓ × 钮；别的蓝字提示怎么用笔回应
-  function tapAiItem(cx, cy) {
-    if (!S.page || !S.aiVisible) return false;
+  function tapAiItem(cx, cy, allowRead = false) {
+    if (!S.page) return false;
+    if (!S.aiVisible) {
+      const hit = allowRead && readHit(cx, cy);
+      return hit ? openReadFix(hit) : false;
+    }
     const [x, y] = toWorld(cx, cy), live = liveIds();
-    if (tapVote(x, y)) return true; // 建议旁的 ✓ × 钮
+    if (tapVote(x, y, true)) return true; // 建议旁的 ✓ × 钮
     if (tapOpenAt(cx, cy)) return true; // 摊在纸上的一段长回答：打开它的卡片（卡片上有「收起」「再短点」「展开讲」）
     if (tapBadgeAt(cx, cy)) return true; // 收着的圈号点按范围较大，先让摊开的字和末尾圈号接到点按。
     const d = dotAtWorld(x, y); // 小蓝点：那条短批注在旁边浮出来（再点一下收回）
@@ -5499,11 +6087,15 @@
       const it = S.page.ai[i];
       if (it.erasedAt || VOTE_TYPES.has(it.type) || it.type === 'write' || isDot(it)) continue; // 擦掉的点不着；建议用 ✓ × 钮（或笔打勾、横划）回应，点框本身不动它
       const h = it.hit;
-      if (!h || gone(it, live) || x < h[0] || x > h[2] || y < h[1] || y > h[3]) continue;
+      if (!h || gone(it, live)) continue;
+      const symbolHit = (it.type === 'tick' || it.type === 'cross') && it.sym && paperTextHit(it.sym, x, y, paperScale(it));
+      if (!symbolHit && (x < h[0] || x > h[2] || y < h[1] || y > h[3])) continue;
       toast('蓝字用笔回应：旁边画个星号采纳；不要的用橡皮擦', 2200);
       return true;
     }
-    return false;
+    const hit = allowRead && readHit(cx, cy);
+    if (!hit) return false;
+    return openReadFix(hit, cx, cy);
   }
 
   // -- 手绘风格的线、圈、箭头（按批注 id 生成固定的随机抖动）
@@ -5564,48 +6156,113 @@
   // 批改符号：画在那块（b）上，带的一句话写在旁边，右边放不下就写在那块下面
   const MARK_TYPES = new Set(['tick', 'cross', 'strike', 'insert', 'wavy', 'highlight', 'brace', 'number']);
   const MARK_FS = 20, MARK_LH = 26;
+  const MARK_MIN_W = 160;
+  function markTextWidth(text, fs, k = 1) {
+    measure.font = `${fs}px ${FONT}`;
+    return Math.min(320 * k, measure.measureText(text).width + 4);
+  }
+
+  // 起点由符号现在的位置决定。套索把符号和字一起挪过以后，也能用同一算法重排旧的窄行。
+  function markCaption(type, text, b, sym, G, blank, k = 1, wrap = wrapText) {
+    const fs = MARK_FS * k, lh = MARK_LH * k;
+    const up = type === 'strike' || type === 'insert', cy = (b[1] + b[3]) / 2;
+    const natural = up ? markTextWidth(text, fs, k) : 320 * k;
+    const want = blank ? Math.max(MARK_MIN_W * k, natural) : natural;
+    let x, y;
+    if (up) {
+      x = Math.max(G.X0 + 4, (sym[0] + sym[2] - natural) / 2);
+    } else if (type === 'wavy') {
+      x = b[2] + 12 * k; y = b[3] - 20;
+    } else {
+      x = sym[2] + (type === 'cross' ? 8 : 6) * k; y = cy - 14;
+    }
+    const end = G.TW - 12;
+    const below = end - x < (blank ? MARK_MIN_W * k : Math.min(120, want));
+    if (below) {
+      x = b[0]; y = b[3] + 8;
+      if (blank) {
+        if (end - x < MARK_MIN_W * k) x = end - want;
+        y = Math.max(y, sym[3] + 8 * k);
+      }
+    }
+    const width = Math.min(want, end - x), lines = wrap(text, width, fs);
+    const h = lines.length * lh + 4;
+    if (up && !below) y = b[1] - (blank && lines.length > 1 ? h : lh) - 6 * k;
+    // 折行时留足宽度；短到一行就写完的，所占的框仍按实际字宽，否则两个字的改正也会被挤离符号。
+    const w = Math.min(width, Math.max(blank && lines.length > 1 ? MARK_MIN_W * k : 0, ...lines.map((line) => markTextWidth(line, fs, k))));
+    return { x, y, w, h, lines, fs, lh };
+  }
+
+  // 少数旧批改的宽度存坏了，打开时已有一次内存修复。沿用它原先的断行，避免这次改折行后旧字换位置。
+  function wrapStoredMark(text, width, fs) {
+    measure.font = `${fs}px ${FONT}`;
+    const rows = [];
+    for (const para of text.split(/\r?\n/)) {
+      if (!para.trim()) { if (rows.length && rows.at(-1) !== '') rows.push(''); continue; }
+      let line = '';
+      for (const token of para.replace(/\s+/g, ' ').match(/[A-Za-z0-9.,'+\-*/^=_()[\]]+|\s|./gu) || []) {
+        if (token === ' ' && !line) continue;
+        if (!line || measure.measureText(line + token).width <= width || /^[，。、；：？！）》」』,.;:?!)]$/.test(token)) line += token;
+        else { rows.push(line.trimEnd()); line = token === ' ' ? '' : token; }
+      }
+      if (line.trim()) rows.push(line.trimEnd());
+    }
+    while (rows.length && !rows.at(-1)) rows.pop();
+    return rows.length ? rows : [''];
+  }
+
+  function repairMarkCaptions(page, G) {
+    for (const a of page.ai) {
+      const b = a.box || a.sym, k = paperScale(a);
+      if (!MARK_TYPES.has(a.type) || a.type === 'number' || a.type === 'highlight' || !b ||
+          !Number.isFinite(a.lay?.w) || a.lay.w >= MARK_MIN_W * k || !Array.isArray(a.lay.lines) || a.lay.lines.length <= 1) continue;
+      const text = a.text || a.lay.lines.join(''), sym = a.sym || b, up = a.type === 'insert' || a.type === 'strike';
+      const wrap = a.blueScale === undefined ? wrapStoredMark : wrapText;
+      let lay = markCaption(a.type, text, b, sym, G, true, k, wrap);
+      lay.w = Math.max(lay.w, MARK_MIN_W * k);
+      a.hit = unionBox(b, sym);
+      if (!markSpot(lay, sym, b, up, page, G, a)) {
+        // 旧的窄文字框不再占位；用批改符号原有的找空白、连线、收成小点的办法。这里只重排内存里的页面。
+        a.lay = null;
+        const note = buildMarkNote(a, { text, x: lay.x, y: lay.y, up }, a, page, G, wrap);
+        if (note.dot) {
+          for (const key of ['adopted', 'erasedAt', 'dismissed']) if (a[key]) note[key] = a[key];
+          page.ai.push(note);
+          delete a.text;
+          continue;
+        }
+        lay = note.lay;
+        if (note.paths.length) a.paths = (a.paths || []).concat(note.paths);
+      }
+      a.lay = lay;
+      a.hit = unionBox(a.hit, [lay.x, lay.y, lay.x + lay.w, lay.y + lay.h]);
+    }
+  }
+
   function buildMark(it, b, base, r) {
     const paths = [], text = String(it.text || '').trim(), cy = (b[1] + b[3]) / 2;
     let sym = null, lay = null;
-    const textWidth = (t, fs) => { measure.font = `${fs}px ${FONT}`; return Math.min(320, measure.measureText(t).width + 4); };
-    const textAt = (x, y, maxW) => { // 从 (x, y) 往右写，按宽度折行；右边放不下就写在那块下面
-      if (!text) return;
-      let w = Math.min(maxW || 320, S.TW - x - 12), tx = x, ty = y;
-      if (S.TW - x - 12 < Math.min(120, maxW || 320)) { tx = b[0]; ty = b[3] + 8; w = Math.min(maxW || 320, S.TW - tx - 12); }
-      const lines = wrapText(text, w, MARK_FS);
-      w = Math.min(w, Math.max(...lines.map((l) => textWidth(l, MARK_FS))));
-      lay = { x: tx, y: ty, w, h: lines.length * MARK_LH + 4, lines, fs: MARK_FS, lh: MARK_LH };
-    };
     if (it.type === 'tick') { // 对 ✓
       const y = cy + 4, x = clearX(b[2] + 10, y - 20, y + 8, 32);
       paths.push({ d: sketchLine(x, y - 6, x + 9, y + 6, r, 2) + ' ' + sketchLine(x + 9, y + 6, x + 27, y - 18, r, 3), w: 2.6 });
       sym = [x - 2, y - 20, x + 30, y + 8];
-      textAt(x + 36, y - 18);
     } else if (it.type === 'cross') { // 错 ✗，旁边一句为什么
       const s = 11, x = clearX(b[2] + 10, cy - s - 2, cy + s + 2, 2 * s + 4);
       paths.push({ d: sketchLine(x, cy - s, x + 2 * s, cy + s, r, 2) + ' ' + sketchLine(x + 2 * s, cy - s, x, cy + s, r, 2), w: 2.6 });
       sym = [x - 2, cy - s - 2, x + 2 * s + 2, cy + s + 2];
-      textAt(x + 2 * s + 10, cy - 14);
     } else if (it.type === 'strike') { // 删除线；text 是改成什么，写在上方
       paths.push({ d: sketchLine(b[0] - 4, cy, b[2] + 4, cy + (r() - 0.5) * 3, r, 3), w: 2.4 });
       sym = [b[0] - 4, cy - 4, b[2] + 4, cy + 4];
-      if (text) {
-        const w = textWidth(text, MARK_FS);
-        textAt(Math.max(S.X0 + 4, (b[0] + b[2]) / 2 - w / 2), b[1] - MARK_LH - 6, w);
-      }
     } else if (it.type === 'insert') { // 插入符 ^，补的字写在上方
       const x = it.box ? (b[0] + b[2]) / 2 : b[2] + 6, y = b[3] + 2;
       paths.push({ d: sketchLine(x - 8, y + 13, x, y, r, 1) + ' ' + sketchLine(x, y, x + 8, y + 13, r, 1), w: 2.4 });
       sym = [x - 10, y - 2, x + 10, y + 15];
-      const w = textWidth(text, MARK_FS);
-      textAt(Math.max(S.X0 + 4, x - w / 2), b[1] - MARK_LH - 6, w);
     } else if (it.type === 'wavy') { // 波浪线：存疑
       const y = b[3] + 6, n = Math.max(2, Math.round((b[2] - b[0]) / 12)), step = (b[2] - b[0]) / n;
       let d = `M${f1(b[0])} ${f1(y)}`;
       for (let i = 0; i < n; i++) d += ` Q${f1(b[0] + step * (i + 0.5))} ${f1(y + (i % 2 ? 4 : -4) + (r() - 0.5))} ${f1(b[0] + step * (i + 1))} ${f1(y)}`;
       paths.push({ d, w: 2.2 });
       sym = [b[0], y - 6, b[2], y + 6];
-      textAt(b[2] + 12, b[3] - 20);
     } else if (it.type === 'highlight') { // 荧光笔：黄色半透明底，至少一行高
       const ey = Math.max(0, 22 - (b[3] - b[1])) / 2;
       const p = [b[0] - 3, b[1] - 2 - ey, b[2] + 3, b[3] + 2 + ey].map(f1);
@@ -5616,17 +6273,17 @@
         + `Q${f1(x + w)} ${f1(ym)} ${f1(x + 2 * w)} ${f1(ym)} Q${f1(x + w)} ${f1(ym)} ${f1(x + w)} ${f1(ym + 8)} `
         + `L${f1(x + w)} ${f1(y1 - 10)} Q${f1(x + w)} ${f1(y1)} ${f1(x)} ${f1(y1)}`, w: 2.2 });
       sym = [x, y0, x + 2 * w + 2, y1];
-      textAt(x + 2 * w + 8, ym - 14);
     } else if (it.type === 'number') { // 圈着的编号，放在那块左边
-      const cx = Math.max(S.X0 + 16, b[0] - 22), w = textWidth(text, 18);
+      const cx = Math.max(S.X0 + 16, b[0] - 22), w = markTextWidth(text, 18);
       paths.push({ d: sketchEllipse(cx, cy, Math.max(13, w / 2 + 6), 13, r), w: 1.8 });
       sym = [cx - 16, cy - 15, cx + 16, cy + 15];
       lay = { x: cx - w / 2 + 2, y: cy - 13, w, h: 24, lines: [text], fs: 18, lh: 24 };
     }
-    if (lay && it.type !== 'number') {
+    if (sym && text && it.type !== 'number') {
+      lay = markCaption(it.type, text, b, sym, S, blankNb(), paperScale(base));
       const up = it.type === 'strike' || it.type === 'insert';
       if (!blankNb()) freeSpot(lay, sym, up); // 书页、推送页照旧
-      else if (!markSpot(lay, sym, up)) { // 空白本子：紧挨着的老位置都压着东西——符号照画，那句话另成一条短批注（onItem 里接着建，见 buildMarkNote）
+      else if (!markSpot(lay, sym, b, up)) { // 空白本子：紧挨着的老位置都压着东西——符号照画，那句话另成一条短批注（onItem 里接着建，见 buildMarkNote）
         return Object.assign(base, { box: b, paths, lay: null, hit: sym ? unionBox(b.slice(), sym) : b.slice(), sym: sym && sym.map(n1), say: { text, x: lay.x, y: lay.y, up } });
       }
     }
@@ -5801,7 +6458,7 @@
     texLayer.appendChild(d);
   }
   function buildFormula(it, T, base) {
-    const tex = String(it.tex || it.text || ''), m = measureTex(tex, FORMULA_FS);
+    const tex = String(it.tex || it.text || ''), m = measureTex(tex, FORMULA_FS * paperScale(base));
     const w = Math.min(m.w, S.W - 96), h = Math.max(m.h, 40), [x, y] = blockSpot(it, T, w, h);
     delete base.on;
     const lay = { x, y, w, h, lines: [tex], fs: 18, lh: h };
@@ -5952,12 +6609,14 @@
   // 空白本子里批改符号旁边那句话（2026-11-18 用户在平板上试过后提的「蓝字不压已有的字」；《产品定义》第 2 节，细节暂定）：
   // 紧挨着符号的老位置（和书页上 freeSpot 同一个起点、同样只往下或往上挪至多一行：0、半行、一行，和它的先后一样）不压任何东西
   // （用户的字、别的蓝字、自己的符号；roomObstacles 加上这个符号）就还放那里，样子和以前一样，返回 true；都压着返回 false
-  function markSpot(L, mine, up) {
-    const obs = roomObstacles();
+  function markSpot(L, mine, target, up, page = S.page, G = S, except = null) {
+    const obs = roomObstacles(page, except);
     if (mine) obs.push(mine);
     const clear = (y) => obs.every((o) => L.x + L.w <= o[0] || L.x >= o[2] || y + L.h <= o[1] || y >= o[3]);
     for (const dy of up ? [0, -13, -26] : [0, 13, 26]) {
-      if (clear(L.y + dy)) { L.y += dy; return true; }
+      const y = L.y + dy * (L.lh / MARK_LH);
+      if (y < G.Y0 || boxDist([L.x, y, L.x + L.w, y + L.h], target) === 0) continue;
+      if (clear(y)) { L.y = y; return true; }
     }
     return false;
   }
@@ -5968,25 +6627,25 @@
   // 橡皮擦到符号或这句话，两条一起擦（eraseBlue），撤销一起回来
   const MARK_LEAD = 28;
   const UP_COST = { above: 0, right: 40, below: 320, left: 360 };
-  function buildMarkNote(mark, say, T) {
-    const rnd = rng(mark.id + 'say'), sym = mark.sym || mark.box, A = unionBox(mark.box.slice(), sym);
-    const lines = wrapText(say.text, 320, MARK_FS);
-    measure.font = `${MARK_FS}px ${FONT}`;
-    const w = Math.ceil(Math.min(320, Math.max(MARK_FS, ...lines.map((l) => measure.measureText(l).width)) + 4)), h = lines.length * MARK_LH + 4;
+  function buildMarkNote(mark, say, T, page = S.page, G = S, wrap = wrapText) {
+    const k = paperScale(mark), fs = MARK_FS * k, lh = MARK_LH * k;
+    const rnd = rng(mark.id + 'say'), sym = mark.sym || mark.box, box = mark.box || sym, A = unionBox(box, sym);
+    const lines = wrap(say.text, 320 * k, fs);
+    measure.font = `${fs}px ${FONT}`;
+    const w = Math.ceil(Math.min(320 * k, Math.max(MARK_MIN_W * k, ...lines.map((l) => measure.measureText(l).width + 4)))), h = lines.length * lh + 4;
     const note = withAuthor({ id: uid(), req: T.req, type: 'note', t: Date.now(), level: T.level, of: mark.id }, T);
+    if (mark.blueScale !== undefined) note.blueScale = mark.blueScale;
     if (Array.isArray(mark.on)) note.on = mark.on.slice();
     const spot = findRoom(A, w, h, { sides: say.up ? ['above', 'right', 'below', 'left'] : ['right', 'below', 'left', 'above'], sideCost: say.up ? UP_COST : SIDE_COST,
-      gap: NOTE_GAP, reach: NOTE_REACH, obs: roomObstacles(), zones: writeOnZones(), yPref: say.y, xPref: say.x });
-    const lay = { x: n1(spot ? spot.x : A[2] + NOTE_GAP), y: n1(spot ? spot.y : A[1]), w, h, lines, fs: MARK_FS, lh: MARK_LH };
-    Object.assign(note, { text: say.text, box: mark.box.map(n1), lay, paths: [] });
+      gap: NOTE_GAP * k, reach: NOTE_REACH * k, clear: NOTE_CLEAR * k, scale: k, obs: roomObstacles(page), zones: writeOnZones(page), yPref: say.y, xPref: say.x }, G);
+    const lay = { x: n1(spot ? spot.x : A[2] + NOTE_GAP * k), y: n1(spot ? spot.y : A[1]), w, h, lines, fs, lh };
+    Object.assign(note, { text: say.text, box: box.map(n1), lay, paths: [] });
     if (spot) {
-      maybeExtend(lay.y + h);
-      keepHeight(lay.y + h + 20);
-      if (boxDist([lay.x, lay.y, lay.x + w, lay.y + h], A) > MARK_LEAD) note.paths = leaderTo(lay, sym, rnd);
+      if (boxDist([lay.x, lay.y, lay.x + w, lay.y + h], A) > MARK_LEAD) note.paths = leaderTo(lay, sym, rnd, k);
     } else {
-      note.dot = { at: markDotSpot(mark, note) || dotSpot(S.page, S, note), t: Date.now(), why: 'room' };
-      lay.x = n1(clamp(note.dot.at[0] + DOT_R + 10, S.X0 + 6, Math.max(S.X0 + 6, S.TW - 6 - w)));
-      lay.y = n1(Math.max(S.Y0 + 6, note.dot.at[1] + DOT_R + 4));
+      note.dot = { at: markDotSpot(mark, note, page, G) || dotSpot(page, G, note), t: Date.now(), why: 'room' };
+      lay.x = n1(clamp(note.dot.at[0] + DOT_R * k + 10, G.X0 + 6, Math.max(G.X0 + 6, G.TW - 6 - w)));
+      lay.y = n1(Math.max(G.Y0 + 6, note.dot.at[1] + DOT_R * k + 4));
     }
     note.hit = [lay.x - 6, lay.y - 4, lay.x + w + 6, lay.y + h + 4].map(n1);
     return note;
@@ -5995,16 +6654,17 @@
   // 那句话收成的小蓝点放哪：符号右端外侧、符号竖直的中间最好，往四周找离那里最近的一个不压东西（笔迹、别的蓝字，连同这个符号
   // 和它批的那块）的地方，最远横向 160、竖直 120（字写得密时只往右、往下找会跑到一大片字的外面去，离符号太远）。先按连光晕的
   // 大小找；字密得连这个都放不下，再按只算点本身（光晕可以挨着字）找一次；都没有返回 null（照短批注的办法往右、往下找，dotSpot）
-  function markDotSpot(mark, except) {
-    const s = mark.sym || mark.box, all = occupied(except);
-    for (const [R, pad] of [[DOT_R + DOT_HALO, 2], [DOT_R, 0]]) {
-      const cx = s[2] + DOT_GAP + R, cy = (s[1] + s[3]) / 2, W = [cx - 160 - R - pad, cy - 120 - R - pad, cx + 160 + R + pad, cy + 120 + R + pad];
+  function markDotSpot(mark, except, page = S.page, G = S) {
+    const k = paperScale(mark);
+    const s = mark.sym || mark.box, all = occupied(except, page);
+    for (const [R, pad] of [[(DOT_R + DOT_HALO) * k, 2], [DOT_R * k, 0]]) {
+      const cx = s[2] + DOT_GAP * k + R, cy = (s[1] + s[3]) / 2, W = [cx - 160 * k - R - pad, cy - 120 * k - R - pad, cx + 160 * k + R + pad, cy + 120 * k + R + pad];
       const obs = all.filter((o) => o[0] < W[2] && o[2] > W[0] && o[1] < W[3] && o[3] > W[1]);
-      const free = (x, y) => x - R >= S.X0 + 2 && x + R <= S.TW - 2 && y - R >= S.Y0 + 2
+      const free = (x, y) => x - R >= G.X0 + 2 && x + R <= G.TW - 2 && y - R >= G.Y0 + 2
         && obs.every((o) => x + R + pad <= o[0] || x - R - pad >= o[2] || y + R + pad <= o[1] || y - R - pad >= o[3]);
       let best = null, bd = Infinity;
-      for (let dy = -120; dy <= 120; dy += 2) {
-        for (let dx = -160; dx <= 160; dx += 2) {
+      for (let dy = -120 * k; dy <= 120 * k; dy += 2 * k) {
+        for (let dx = -160 * k; dx <= 160 * k; dx += 2 * k) {
           const d = Math.hypot(dx, dy);
           if (d < bd && free(cx + dx, cy + dy)) { best = [n1(cx + dx), n1(cy + dy)]; bd = d; }
         }
@@ -6041,20 +6701,36 @@
     return out.length ? out : [''];
   }
 
+  const noHead = /^[，。、；：？！”’」』》）】〉〕］｝,.;:?!\])}\p{M}]$/u;
+  // Unicode 兼容分解标为 <super> 或 <sub> 的字符。JS 不能直接查分解标签，范围与服务端的 Unicode 15.1 一致。
+  const raisedOrLowered = /[ª²³¹ºʰ-ʸˠ-ˤჼᴬ-ᴮᴰ-ᴺᴼ-ᵍᵏ-ᵪᵸᶛ-ᶿ⁰ⁱ⁴-₎ₐ-ₜ℠™ⱼⱽⵯ㆒-㆟ꚜꚝꝰꟲ-ꟴꟸꟹꭜ-ꭟꭩ\u{10781}-\u{10785}\u{10787}-\u{107b0}\u{107b2}-\u{107ba}\u{1e030}-\u{1e06d}\u{1f16a}-\u{1f16c}]/u;
+  const noTail = /[“‘「『《（【〈〔［｛([{]$/u;
+  const wordChar = /^[A-Za-z0-9.,'+\-*/^=_()[\]]$/u;
+
   function wrapLine(text, maxW, fs, family = FONT) {
     measure.font = `${fs}px ${family}`;
-    const tokens = String(text).replace(/\s+/g, ' ').match(/[A-Za-z0-9.,'+\-*/^=_()[\]]+|\s|./gu) || [];
-    const lines = [];
-    let cur = '';
-    for (const tk of tokens) {
-      if (tk === ' ' && !cur) continue;
-      const next = cur + tk;
-      if (!cur || measure.measureText(next).width <= maxW) { cur = next; continue; }
-      if (/^[，。、；：？！）》」』,.;:?!)]$/.test(tk)) { cur = next; continue; } // 标点不放行首
-      lines.push(cur.trimEnd());
-      cur = tk === ' ' ? '' : tk;
+    const atoms = [];
+    for (const ch of text) {
+      const last = atoms.length - 1;
+      if (last >= 0 && (noHead.test(ch) || raisedOrLowered.test(ch) || noTail.test(atoms[last]))) atoms[last] += ch;
+      else atoms.push(ch);
     }
-    if (cur.trim()) lines.push(cur.trimEnd());
+    const lines = [];
+    let line = '';
+    const add = (piece) => {
+      if (line && measure.measureText(line + piece).width > maxW) { lines.push(line); line = ''; }
+      line += piece;
+    };
+    for (let i = 0; i < atoms.length;) {
+      let end = i + 1;
+      // 英数串优先整串移动。超过整行时只在可分开的字之间断，哪怕一个字就比整行宽也能往前走。
+      while (end < atoms.length && wordChar.test(atoms[end - 1].slice(-1)) && wordChar.test(atoms[end][0])) end++;
+      const word = atoms.slice(i, end).join('');
+      if (end > i + 1 && measure.measureText(word).width > maxW) {
+        for (; i < end; i++) add(atoms[i]);
+      } else { add(word); i = end; }
+    }
+    if (line) lines.push(line);
     return lines.length ? lines : [''];
   }
 
@@ -6079,7 +6755,7 @@
     }
     S.replay = { ev, next: 0, active: [], shown: [], start: performance.now(), SPEED };
     closeCard();
-    aiRoot.style.display = 'none';
+    for (const root of aiRoots) root.style.display = 'none';
     texLayer.style.display = 'none';
     drawInk();
     toast('正在回放（2 倍速），点一下停止', 2500);
@@ -6120,7 +6796,7 @@
   function stopReplay() {
     if (!S.replay) return;
     S.replay = null;
-    aiRoot.style.display = '';
+    for (const root of aiRoots) root.style.display = '';
     texLayer.style.display = '';
     drawInk();
     drawLive();
@@ -6192,6 +6868,7 @@
       v: 1,
       strokes: page.strokes.map((s) => {
         const o = { id: s.id, t0: s.t0, w: s.w, pts: s.pts };
+        if (s.vw) o.vw = s.vw;
         if (s.c) o.c = s.c;
         if (s.erasedAt) o.erasedAt = s.erasedAt;
         if (s.faded) o.faded = true;
@@ -6222,21 +6899,184 @@
   // 每一项：{nb, i（排队时的页码，只给旧服务看）, key（页的键，按它存）, gen（书页：取这一页时这本书更新过几次）, body, page}
   const pendingSaves = new Map();
 
+  function pageFromQueue(job) {
+    const page = (job.recovered && job.page) || normalizePage(JSON.parse(job.body));
+    if (job.key) pageKeys.set(page, job.key);
+    if (typeof job.gen === 'number') pageGens.set(page, job.gen);
+    if (job.recovered) job.page = page; // 补存超过八秒才回话时，版本号、冲突处理也要跟上这份已显示的字
+    return page;
+  }
+
+  // 正常存盘不写平板。只记真正留过的快照：旧请求回话时不能删掉新写的字。
+  let unsavedDb = null;
+  const keptHere = new Map();
+  const replaying = new Set();
+  let recoveredPages = 0, recoveryTold = false;
+
+  function unsavedRequest(req) {
+    return new Promise((resolve, reject) => {
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  function disableUnsaved() {
+    try { if (unsavedDb) unsavedDb.close(); } catch (e) { /* 存储已经不可用 */ }
+    unsavedDb = null;
+    keptHere.clear();
+    updateStatus();
+  }
+
+  async function unsavedTransaction(mode, work) {
+    if (!unsavedDb) return;
+    try {
+      const tx = unsavedDb.transaction('pages', mode);
+      const done = new Promise((resolve, reject) => {
+        tx.oncomplete = resolve;
+        tx.onerror = tx.onabort = () => reject(tx.error);
+      });
+      const [result] = await Promise.all([work(tx.objectStore('pages')), done]);
+      return result;
+    } catch (e) { disableUnsaved(); }
+  }
+
+  function changeKept(row, remove, knownKey) {
+    const key = jobKey(row.nb, row.key, row.i, row.gen);
+    return unsavedTransaction('readwrite', async (pages) => {
+      // 同一地址换过数据，两本草稿本连页键也可能一样。原键已被另一份数据占着时，两份分开留。
+      let slot = knownKey;
+      if (slot === undefined) {
+        const otherSlot = row.dataId + '\0' + key;
+        const base = await unsavedRequest(pages.get(key));
+        if (base) slot = base.dataId === row.dataId ? key : otherSlot;
+        else slot = (await unsavedRequest(pages.getKey(otherSlot))) || key; // 原键的那份可能已补存，留在另一处的仍沿用原位
+      }
+      if (!remove) { await unsavedRequest(pages.put(row, slot)); return; }
+      // 用户正在答卡片、或另一标签页也在写时，只丢掉原来看到的那份。
+      const old = await unsavedRequest(pages.get(slot));
+      if (old && old.dataId === row.dataId && old.at === row.at && old.body === row.body) await unsavedRequest(pages.delete(slot));
+    });
+  }
+
+  function keepUnsaved(key, job) {
+    if (!unsavedDb || !job || keptHere.get(key)?.body === job.body) return;
+    const { nb, i, gen, body } = job;
+    const row = { dataId: S.cfg.dataId, nb, i, key: job.key, gen, body, at: Date.now() };
+    keptHere.set(key, row);
+    changeKept(row, false);
+  }
+
+  function keepPending() {
+    for (const [key, job] of pendingSaves) keepUnsaved(key, job);
+  }
+
+  function finishQueued(key, job, saved, cleanup) {
+    if (job.recovered && saved) recoveredPages++;
+    if (pendingSaves.get(key) !== job) return;
+    pendingSaves.delete(key);
+    const row = keptHere.get(key);
+    if (row) {
+      keptHere.delete(key);
+      const removing = changeKept(row, true);
+      if (job.recovered) cleanup.push(removing);
+    }
+  }
+
+  // 补存、冲突和另一份数据都可能在打开时提示，等上一句收起再显示。
+  function unsavedToast(...args) {
+    if ($('#toast').hidden) toast(...args);
+    else setTimeout(() => unsavedToast(...args), 250);
+  }
+
+  function tellRecovered() {
+    if (!recoveredPages || recoveryTold) return;
+    recoveryTold = true;
+    unsavedToast(`上次有 ${recoveredPages} 页的字没存上，已经补存了`, 6000);
+  }
+
+  function offerDiscard(rows) {
+    const n = rows.length;
+    unsavedToast(`这台平板上留着 ${n} 页在另一份草稿纸数据上写的字`, 12000, '丢掉', async () => {
+      if (await askLocal({ yes: '丢掉', no: '留着', text: `丢掉这 ${n} 页没存上的字？丢掉后找不回来。` })) {
+        for (const [slot, row] of rows) await changeKept(row, true, slot);
+      } else offerDiscard(rows);
+    });
+  }
+
+  async function restoreUnsaved() {
+    if (!S.cfg.dataId) return;
+    let timer, opening = true;
+    // 有的浏览器开库或读库也会挂住，首次打开的八秒把这些时间一起算进去。
+    const deadline = new Promise((resolve) => { timer = setTimeout(resolve, 8000); });
+    try {
+      const req = indexedDB.open('inkthink-unsaved', 1);
+      const opened = new Promise((resolve, reject) => {
+        req.onupgradeneeded = () => {
+          try { req.result.createObjectStore('pages'); } catch (e) { reject(e); }
+        };
+        req.onblocked = req.onerror = reject;
+        req.onsuccess = () => {
+          try {
+            if (opening) resolve(req.result);
+            else req.result.close();
+          } catch (e) { reject(e); }
+        };
+      });
+      unsavedDb = await Promise.race([opened, deadline]);
+      if (!unsavedDb) return;
+      unsavedDb.onversionchange = disableUnsaved;
+      const loading = unsavedTransaction('readonly', async (pages) => {
+        const [keys, values] = await Promise.all([unsavedRequest(pages.getAllKeys()), unsavedRequest(pages.getAll())]);
+        return keys.map((k, i) => [k, values[i]]);
+      });
+      const rows = await Promise.race([loading, deadline]);
+      if (!rows) { disableUnsaved(); return; }
+      const foreign = [];
+      for (const [slot, row] of rows) {
+        if (row.dataId !== S.cfg.dataId) { foreign.push([slot, row]); continue; }
+        const key = jobKey(row.nb, row.key, row.i, row.gen);
+        keptHere.set(key, row);
+        pendingSaves.set(key, { ...row, page: null, recovered: true });
+      }
+      if (pendingSaves.size) {
+        await Promise.race([flushSave(), deadline]);
+        tellRecovered();
+      }
+      if (foreign.length) offerDiscard(foreign);
+    } catch (e) { disableUnsaved(); }
+    finally { opening = false; clearTimeout(timer); }
+  }
+
+  function leavingSave() {
+    queueSave();
+    keepPending();
+    flushSave();
+  }
+
   // 这一页有改动：排进保存队列（同步，换页前调用）
   function queueSave() {
     if (S.dirty && S.page && S.nb) {
       const key = curKey(), gen = curGen();
-      pendingSaves.set(jobKey(S.nb.id, key, S.idx, gen), { nb: S.nb.id, i: S.idx, key, gen, body: JSON.stringify(serializePage()), page: S.page });
+      const k = jobKey(S.nb.id, key, S.idx, gen);
+      const job = { nb: S.nb.id, i: S.idx, key, gen, body: JSON.stringify(serializePage()), page: S.page };
+      pendingSaves.set(k, job);
+      if (!S.online) keepUnsaved(k, job);
       S.dirty = false;
     }
   }
 
-  async function flushSave() {
+  async function flushSave(reportNb) {
     clearTimeout(S.saveTimer);
     queueSave();
-    let failed = false, stale = '';
+    let failed = false, stale = '', saveError;
+    const cleanup = [];
+    const keepTimer = pendingSaves.size ? setTimeout(keepPending, 2000) : null;
     if (pendingSaves.size && !S.saveTryAt) S.saveTryAt = Date.now(); // 从这时起一直没存上（电脑睡了、网断了时请求会挂很久）：见 troubleText
     for (const [key, job] of Array.from(pendingSaves)) {
+      if (pendingSaves.get(key) !== job) continue;
+      if (replaying.has(key)) { failed = true; continue; }
+      // 首次打开已经等够八秒后可以接着写；同一页的新请求要等旧的补存回来，以免旧字后到。
+      if (job.recovered) replaying.add(key);
       try {
         const q = job.key ? '&key=' + encodeURIComponent(job.key) + (typeof job.gen === 'number' ? '&gen=' + job.gen : '') : '';
         const r = await api(`/api/page?nb=${encodeURIComponent(job.nb)}&i=${job.i}${q}`, {
@@ -6244,7 +7084,7 @@
         });
         let d = {};
         try { d = await r.json(); if (job.page && typeof d.rev === 'number') job.page.rev = d.rev; } catch (e) { /* 旧服务 */ }
-        if (pendingSaves.get(key) === job) pendingSaves.delete(key);
+        finishQueued(key, job, !d.deleted && !d.unchanged, cleanup); // unchanged：电脑上已经是这一份了（上次其实存上了），不算补存
         // 书页：服务说了实际存到的键和这本现在更新过几次（书在这一页取来以后更新过，键换成了新版里的）。这份页面数据记下新的，之后按新的存
         const k = typeof d.key === 'string' && d.key ? d.key : job.key;
         if (job.page && k && typeof d.gen === 'number') { pageKeys.set(job.page, k); pageGens.set(job.page, d.gen); }
@@ -6253,16 +7093,22 @@
         const newer = typeof d.gen === 'number' && nbGen(S.nb) !== undefined && d.gen !== nbGen(S.nb);
         if (d.deleted) { onPageGone(job, ''); stale = job.nb; } else if (typeof d.at === 'number' && S.nb && S.nb.id === job.nb && (d.at !== indexOfKey(k) || newer)) stale = job.nb;
       } catch (e) {
+        if (job.nb === reportNb) saveError = e; // 存到平板时，不能把电脑上的旧字当成刚存好的那一份
         if (e.status === 409) { // 这一页在别的设备上改过了：服务端已把这份另存，这边换成那边的版本
-          if (pendingSaves.get(key) === job) pendingSaves.delete(key);
+          if (job.recovered && job.page && job.page === S.page) queueSave();
+          finishQueued(key, job, false, cleanup);
           onConflict(job, e.message);
         } else if (e.status === 410 && e.data && e.data.pageGone) { // 这一页已经不在这本里了（删除的页里也没有）：服务没写进本子，另存在电脑上
-          if (pendingSaves.get(key) === job) pendingSaves.delete(key);
+          finishQueued(key, job, false, cleanup);
           onPageGone(job, e.message);
           stale = job.nb;
-        } else failed = true;
-      }
+        } else {
+          failed = true;
+          keepUnsaved(key, pendingSaves.get(key));
+        }
+      } finally { if (job.recovered) replaying.delete(key); }
     }
+    if (!pendingSaves.size) clearTimeout(keepTimer);
     if (stale) staleOrder(stale);
     if (failed) {
       updateStatus('保存失败，稍后重试');
@@ -6271,15 +7117,22 @@
       if (!pendingSaves.size) S.saveTryAt = 0;
       updateStatus(S.dirty ? '未保存' : '已保存');
     }
+    if (cleanup.length) await Promise.all(cleanup); // 重新打开时，等留底的删除事务落定再结束补存
+    tellRecovered();
+    return saveError;
   }
 
-  // 没有状态栏：只在出问题时在顶上写一句——连不上电脑，或有字一直没存上（没存上的只在这一页的内存里，刷新就没了）
+  // 只有能在平板上留字时才换提示，无痕模式、空间不够或旧服务仍提醒别刷新。
   function troubleText() {
     if (!S.cfg) return ''; // 还没连上过：打开时的提示另有
     const unsaved = S.dirty || pendingSaves.size > 0;
-    if (!S.online) return '连不上电脑' + (unsaved ? '：新写的字还没存上，先别刷新这一页' : '');
+    if (!S.online) {
+      if (!unsaved) return '连不上电脑';
+      return unsavedDb ? '连不上电脑：新写的字先留在这台平板上，连上后自动补存' : '连不上电脑：新写的字还没存上，先别刷新这一页';
+    }
     const stuck = pendingSaves.size > 0 && S.saveTryAt && Date.now() - S.saveTryAt > 8000;
-    return S.saveState === '保存失败，稍后重试' || stuck ? '新写的字还没存上，正在重试；先别刷新这一页' : '';
+    if (S.saveState !== '保存失败，稍后重试' && !stuck) return '';
+    return unsavedDb ? '新写的字还没存上，正在重试；已先留在这台平板上' : '新写的字还没存上，正在重试；先别刷新这一页';
   }
 
   // 存的时候发现这一页在别的设备上改过了：相邻页的缓存丢掉，当前页重新载入那边的版本。
@@ -6292,14 +7145,14 @@
         S.flowCache.delete(i);
         if (S.undos) S.undos.delete(job.nb + '#' + i);
       }
-      if (job.page === S.page) {
+      if (job.page && job.page === S.page) {
         if (S.undos) S.undos.delete(pageKey());
         S.dirty = false;
         S.undo = [];
         setTimeout(() => reopenPage(job.key), 0);
       }
     }
-    toast(msg + '（已换成那边的版本）', 9000);
+    (job.recovered ? unsavedToast : toast)(msg + '（已换成那边的版本）', 9000);
   }
 
   // 重新载入眼前这一页（存的时候发现它在别的设备上改过了）：按它的键找——先取一次这本现在的样子，页序在别处改过就换上，
@@ -6329,9 +7182,10 @@
   const ownDeleted = new Set(), goneTold = new Set();
   function onPageGone(job, msg) {
     if (job.key) goneTold.add(job.key);
-    if (msg) { toast(msg, 12000); return; }
+    const notify = job.recovered ? unsavedToast : toast;
+    if (msg) { notify(msg, 12000); return; }
     if (job.key && ownDeleted.has(job.key)) return;
-    toast(`第 ${job.i + 1} 页已在其他设备删除，刚写的字仍保留，可在侧边栏「显示已删的页」里还原`, 12000);
+    notify(`第 ${job.i + 1} 页已在其他设备删除，刚写的字仍保留，可在侧边栏「显示已删的页」里还原`, 12000);
   }
 
   // 这台手上的页序过时了（别的设备插了页、删了页、挪了页）：取一次这本现在的样子换上（syncOrder）。
@@ -6887,10 +7741,10 @@
 
   // 一本右边「⋯」点开的小菜单（2026-11-16 用户定）：写着字的几项——放进文件夹…（现有的选文件夹小列表）、改名…、删除这本…，
   // 当前这本有原 PDF 时多一项「存回 PDF」。各项做的事和确认框都照旧，只是入口从图标换成了这里。草稿本不改名、不删、
-  // 不进文件夹，只有存回 PDF 这一项可能有（实际上它没有原 PDF）；推送本子 2026-11-17 起和普通本子一样。当前这本的各项沿用原来图标的 id
+  // 不进文件夹，可以复制和存到平板；推送本子 2026-11-17 起和普通本子一样。当前这本的各项沿用原来图标的 id
   // 「上移」「下移」（2026-11-18）：在它所在的那一层里（最外层，或它在的文件夹里）和上一个、下一个换位置，文件夹算一个；
   // 到头了的那一项灰掉。点了菜单不收，在这本挪到的新位置旁边重新打开，可以接着点（拖不动时的另一种做法）
-  // 「复制这本…」（2026-11-18 用户提的）：紧跟在「改名…」后面；草稿本也有（它的「⋯」里只有这一项），推送本子没有（openCopy）
+  // 「复制这本…」（2026-11-18 用户提的）：紧跟在「改名…」后面；草稿本也有，推送本子没有（openCopy）；「存到平板…」每本都有
   function nbMenuItems(nb) {
     const cur = Boolean(S.nb && nb.id === S.nb.id), own = ownNb(nb), out = [];
     if (own) out.push(['folder', '移入文件夹…', 'actFolder', (anchor) => openFolderPick(nb, anchor)]);
@@ -6901,6 +7755,7 @@
     }
     if (own) out.push(['rename', '改名…', 'actRename', () => renameNotebook(nb)]);
     if (!pushNb(nb)) out.push(['copy', '复制这本…', 'actCopyNb', () => openCopy('nb', nb)]);
+    out.push(['pad', '存到平板…', 'actToPad', () => openPadAsk(nb)]);
     if (cur && S.nb.savePdf) out.push(['save', '存回 PDF', 'actSavePdf', () => savePdf()]);
     if (own) out.push(['delete', '删除这本…', 'actDelete', () => deleteNotebook(nb)]);
     return out;
@@ -7318,7 +8173,8 @@
   }
 
   async function openNotebook(id, idx, knownInfo) {
-    await flushSave();
+    const firstOpen = !S.nb;
+    if (!firstOpen) await flushSave(); // 首次打开前已经等过补存，不能再被挂着的请求挡住
     let info = knownInfo;
     try { if (!info) info = await (await api('/api/notebook?nb=' + encodeURIComponent(id))).json(); } catch (e) {
       toast('无法打开这本：' + e.message);
@@ -7338,13 +8194,14 @@
     setNbTitle();
     updateTargetRow(); // 「这本发往」那一行换成这一本的（只在本地的写只在本地）
     renderNbList();
-    await openPage(clamp(idx || 0, 0, info.pages - 1));
+    await openPage(clamp(idx || 0, 0, info.pages - 1), firstOpen);
   }
 
   // 按页面数据摆纸：存下来的高度、正文区和页边宽度、向左向上扩出的纸
   function layoutPage() {
     const G = geomOf(S.page, S.idx);
     Object.assign(S, { baseH: G.baseH, storedH: G.storedH, pageH: G.pageH, W: G.W, M: G.M, TW: G.TW, X0: G.X0, Y0: G.Y0 });
+    if (G.blank) repairMarkCaptions(S.page, G);
   }
 
   // 一页的纸（当前页和连续阅读的相邻页共用）：没转 / 转后的底图高度、存下来的高度、正文区和页边宽度、向左向上扩出的纸
@@ -7353,20 +8210,32 @@
     const baseH = Turn.heightAt(page.rot, baseH0), storedH = Math.max(baseH, page.h || 0), Wp = W + (page.xw || 0);
     const Mp = needsMargin(page, Wp) ? M : 0;
     const G = { baseH0, baseH, storedH, pageH: storedH, W: Wp, M: Mp, TW: Wp + Mp, X0: -(page.ox || 0), Y0: -(page.oy || 0), rot: page.rot || 0, blank: blankNb() };
+    if (G.blank) {
+      // 相邻页随每次重画取几何，但只有切成当前页才能落笔；缓存项随切页换掉，不必逐帧遍历全页笔迹。
+      const entry = S.flowCache.get(i);
+      let b = entry?.page === page ? entry.inkBox : undefined;
+      if (b === undefined) {
+        b = null;
+        for (const st of inkStrokes(page)) if (!st.erasedAt && st.pts.length) b = b ? unionBox(b, strokeBox(st)) : strokeBox(st);
+        if (entry?.page === page) entry.inkBox = b;
+      }
+      coverBlankInk(G, page, b);
+    }
     // 连续阅读的最后一页下面没有别的页：纸至少铺到屏幕底，和 fit() 里单页时的算法一样（「整页」适配时不铺）
     if (S.flow && S.fitMode !== 'page' && lastPage(i)) {
       const pad = S.collapsed ? 0 : 10;
-      G.pageH = Math.max(storedH, Math.floor(G.Y0 + (VH - 2 * pad) * (G.TW - G.X0) / (VW - 2 * pad)));
+      G.pageH = Math.max(G.storedH, Math.floor(G.Y0 + (VH - 2 * pad) * (G.TW - G.X0) / (VW - 2 * pad)));
     }
     return G;
   }
   const lastPage = (i) => Boolean(S.nb) && i === S.nb.pages - 1;
 
-  async function openPage(i) {
+  async function openPage(i, firstOpen = false) {
+    if (S.qLocal?.kind === 'readFix') S.qLocal.done(false);
     S.compare = false;
     stopReplay();
     if (S.page) rememberAnswers(S.idx, S.page); // 卡片的上一条、下一条跨页：这一页上有几条回答记下（answersAt）
-    await flushSave();
+    if (!firstOpen) await flushSave();
     if (S.flow && S.page && S.idx !== i) { // 连续阅读：离开的这页留着（数据、底图、撤销记录）
       S.flowCache.set(S.idx, { page: S.page, img: S.bgImg, url: S.bgUrl, undo: S.undo });
       S.undos.set(pageKey(), S.undo);
@@ -7380,6 +8249,7 @@
     S.undo = S.flow ? S.undos.get(pageKey()) || (cached && cached.undo) || [] : [];
     closeCard(); // 翻页：卡片收起
     S.page = null;
+    if (!S.online) updateStatus(); // 离开旧页后，等新页真正打开才有能存的纸
     if (S.bgUrl) { URL.revokeObjectURL(S.bgUrl); S.bgUrl = null; }
     S.bgImg = null;
     $('#pageNo').textContent = `${i + 1}/${S.nb.pages}`;
@@ -7394,7 +8264,15 @@
       S.bgUrl = cached.url;
     } else {
       const key = pageKey();
-      [page, img] = await Promise.all([fetchPage(S.nb, i), loadBgImage(S.nb, i)]); // fetchPage 记下这一页的键
+      const k = jobKey(S.nb.id, keyAt(S.nb, i), i, nbGen(S.nb));
+      if (pendingSaves.get(k)?.recovered) {
+        // 补存仍在路上，继续写要接在平板留下的那几笔之后。等底图期间也有可能已经存好或另存。
+        const nb = S.nb;
+        img = await loadBgImage(nb, i);
+        if (key !== pageKey()) return;
+        const job = pendingSaves.get(k);
+        page = job ? pageFromQueue(job) : await fetchPage(nb, i);
+      } else [page, img] = await Promise.all([fetchPage(S.nb, i), loadBgImage(S.nb, i)]); // fetchPage 记下这一页的键
       if (key !== pageKey()) return; // 用户已经翻走了
     }
     S.page = page;
@@ -8096,6 +8974,155 @@
     } catch (e) { toast('无法新建：' + e.message, 4000); }
   }
 
+  // ------------------------------------------------------------ 存到平板
+
+  function padName(nb) {
+    if (nb.id === 'scratch') return window.InkLang.t('草稿本');
+    if (pushNb(nb) && /^(Claude 推送|推送(?: · .+)?)$/.test(nb.title)) return window.InkLang.t(nb.title);
+    return nb.title;
+  }
+
+  function pickPadOption(button) {
+    for (const b of button.parentElement.querySelectorAll('.cp-opt')) {
+      b.classList.toggle('on', b === button);
+      b.setAttribute('aria-checked', String(b === button));
+    }
+  }
+
+  function openPadAsk(nb) {
+    const here = S.nb && S.nb.id === nb.id && S.page;
+    if (!S.online && !here) {
+      closePadAsk();
+      toast('连不上电脑，现在存不了这一本');
+      return;
+    }
+    S.padAsk = { nb, idx: S.idx, key: here ? curKey() : '', online: S.online };
+    $('#padAskTitle').textContent = `把《${padName(nb)}》存到平板`;
+    const whole = $('#padScope [data-scope=nb]'), one = $('#padScope [data-scope=page]');
+    one.textContent = `这一页（第 ${S.idx + 1} 页）`;
+    $('#padScope').hidden = !here;
+    whole.hidden = !S.online;
+    pickPadOption(S.online ? whole : one);
+    $('#padMode').hidden = !S.online;
+    pickPadOption($('#padMode [data-mode=all]'));
+    $('#padAskHint').textContent = S.online ? '存成一份 PDF。整本只含写过东西的页。'
+      : '连不上电脑：只能由平板把眼前这一页存成 PDF，只有纸和你写的字，不含 AI 的蓝字。';
+    $('#padAsk').hidden = false;
+  }
+
+  function closePadAsk() {
+    S.padAsk = null;
+    $('#padAsk').hidden = true;
+  }
+
+  function confirmPadAsk() {
+    const a = S.padAsk;
+    if (!a) return;
+    const scope = $('#padScope .on').dataset.scope, mode = $('#padMode .on').dataset.mode;
+    closePadAsk();
+    saveToPad(a, scope, mode);
+  }
+
+  function handPadPdf(blob, name) {
+    const a = document.createElement('a');
+    a.download = name;
+    a.href = URL.createObjectURL(blob);
+    try {
+      document.body.appendChild(a);
+      a.click();
+    } finally {
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000); // iPad 的预览可能要过一会儿才读取文件
+    }
+  }
+
+  // JPEG 原样放进 PDF，每段写进去时记下字节数，xref 才能直接指到各对象。
+  function jpegPagePdf(jpeg, width, height, pageW, pageH) {
+    const parts = [], offsets = [0], encoder = new TextEncoder();
+    let size = 0;
+    function put(data) {
+      const bytes = typeof data === 'string' ? encoder.encode(data) : data;
+      parts.push(bytes);
+      size += bytes.byteLength;
+    }
+    function object(body) {
+      offsets.push(size);
+      put(`${offsets.length - 1} 0 obj\n${body}`);
+    }
+    put('%PDF-1.4\n');
+    put(Uint8Array.of(37, 226, 227, 207, 211, 10)); // 二进制 PDF 的标记行
+    object('<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+    object('<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n');
+    object(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageW} ${pageH}] /Resources << /XObject << /Im 4 0 R >> >> /Contents 5 0 R >>\nendobj\n`);
+    object(`<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.byteLength} >>\nstream\n`);
+    put(jpeg);
+    put('\nendstream\nendobj\n');
+    const draw = encoder.encode(`q\n${pageW} 0 0 ${pageH} 0 0 cm\n/Im Do\nQ\n`);
+    object(`<< /Length ${draw.byteLength} >>\nstream\n`);
+    put(draw);
+    put('endstream\nendobj\n');
+    const xref = size;
+    put(`xref\n0 ${offsets.length}\n0000000000 65535 f \n`);
+    for (const pos of offsets.slice(1)) put(String(pos).padStart(10, '0') + ' 00000 n \n');
+    put(`trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+    return new Blob(parts, { type: 'application/pdf' });
+  }
+
+  async function offlinePadPdf() {
+    const w = paperW(), h = paperH(), scale = Math.min(2, 4096 / Math.max(w, h));
+    const cv = document.createElement('canvas');
+    cv.width = Math.max(1, Math.round(w * scale));
+    cv.height = Math.max(1, Math.round(h * scale));
+    try {
+      const ctx = cv.getContext('2d');
+      if (!ctx) throw new Error('无法生成页面图片');
+      ctx.scale(cv.width / w, cv.height / h);
+      ctx.translate(-S.X0, -S.Y0);
+      // 只用已经在平板上的底图。书页转过、向左或向上加过纸，都照当前页的画法。
+      paintPaper(ctx, { grid: true }, S.bgImg && S.bgImg.naturalWidth ? S.bgImg : null);
+      for (const st of inkStrokes()) if (!st.erasedAt) drawStroke(ctx, st, inkOf(st));
+      const jpeg = await new Promise(resolve => cv.toBlob(resolve, 'image/jpeg', 0.92));
+      if (!jpeg || jpeg.type !== 'image/jpeg') throw new Error('无法生成页面图片');
+      return jpegPagePdf(new Uint8Array(await jpeg.arrayBuffer()), cv.width, cv.height, Math.round(w * 100) / 100, Math.round(h * 100) / 100);
+    } finally {
+      cv.width = cv.height = 0; // 生成后就释放这张大画布，再存一次只需要 PDF
+    }
+  }
+
+  async function saveToPad(a, scope, mode) {
+    const online = S.online;
+    toast('正在生成 PDF…');
+    try {
+      const here = S.nb && S.nb.id === a.nb.id;
+      let blob;
+      if (!online) {
+        if (!here || !S.page || scope !== 'page' || a.key !== curKey()) throw new Error('连不上电脑，现在存不了这一本');
+        blob = await offlinePadPdf();
+      } else {
+        if (here) {
+          const err = await flushSave(a.nb.id);
+          if (err) throw err;
+          if (Array.from(pendingSaves.values()).some(job => job.nb === a.nb.id)) throw new Error('新写的字还没存好');
+        }
+        const q = new URLSearchParams({ nb: a.nb.id, scope, mode });
+        if (scope === 'page') {
+          q.set('i', a.idx);
+          if (a.key) q.set('key', a.key);
+        }
+        const r = await api('/api/pad-pdf?' + q);
+        blob = await r.blob();
+      }
+      const suffix = scope === 'page' ? ' ' + window.InkLang.t(`第${a.idx + 1}页`) : '';
+      const name = padName(a.nb).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_') + suffix + '.pdf';
+      handPadPdf(blob, name);
+      toast('PDF 已交给平板', 10000, '再存一次', () => {
+        try { handPadPdf(blob, name); } catch (e) { toast('无法存到平板：' + e.message, 5000); }
+      });
+    } catch (e) {
+      toast('无法存到平板：' + (e instanceof TypeError && online ? '连不上电脑' : e.message), 5000);
+    }
+  }
+
   // ------------------------------------------------------------ 复制这本、复制这一页（2026-11-18 用户提的：「还希望保留复制草稿纸的功能，
   // 这样可以更改批注或者留一份有标注一份没标注」；弹窗里定的「整本和单页都能复制，复制时选带什么」）
   // 一张卡片三选一：全部照样（默认）/ 不带 AI 的蓝字 / 只留黑笔；复制在电脑上做（server.py 的 copy_notebook、copy_page）。
@@ -8446,8 +9473,9 @@
 
   // 整本发给 AI：服务器把这本里有新笔迹的页（onlyNew）或写过字的页都画成图，一起投递；各页的 ✓/× 决定由服务器从存好的页面里带上
   // others：这一页以外有新写的页（点「AI」时已经问过电脑；没给就再问一次）
-  async function sendAll(onlyNew, others) {
-    if (!S.nb || S.sending || localBlocked() || targetGone(() => sendAll(onlyNew, others))) return;
+  async function sendAll(onlyNew, others, viewport) {
+    const sentPage = S.page, retry = () => S.page === sentPage && sendAll(onlyNew, others, viewport);
+    if (!S.nb || S.sending || localBlocked() || targetGone(retry)) return;
     const nbId = S.nb.id, key = curKey(), choice = currentOnce();
     S.sending = true;
     updateCheck();
@@ -8460,6 +9488,7 @@
       // key：眼前这一页的键——推送本子里几页一起交，按眼前这一页发往的对话算（2026-11-17）
       if (S.nb.id !== nbId || curKey() !== key || currentOnce() !== choice) return;
       const body = { nb: nbId, target: sendTargetArg(), once: choice?.session.sid, only_new: onlyNew, key: key || undefined, size: S.size }; // size：回答要多长（2026-11-17）
+      if (viewport) body.viewport = viewport;
       const res = await (await api('/api/send-all', { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } })).json();
       finishOnce(choice);
       startRound(res.id, nbId, res.target); // 「AI」按钮变成「已发送」
@@ -8467,7 +9496,7 @@
       catchUpSend(res.id);
     } catch (e) {
       if (e.data?.onceGone) finishOnce(choice);
-      if (!choice && e.status === 410 && (await refreshSessions(), targetGone(() => sendAll(onlyNew)))) return;
+      if (!choice && e.status === 410 && (await refreshSessions(), targetGone(retry))) return;
       sendFailed(e);
     } finally {
       earlyRoundEvents.length = 0;
@@ -8487,6 +9516,7 @@
     S.checking = true;
     try {
       const page = S.page, choice = currentOnce();
+      const viewport = only?.size ? undefined : { ...visiblePageWindow(), w: VW, h: VH };
       if (!S.sessions.length) {
         const refreshed = await refreshSessions();
         if (page !== S.page || choice !== currentOnce()) return;
@@ -8495,10 +9525,10 @@
       if (only?.size) return await send(only);
       const d = await newPages();
       if (page !== S.page || choice !== currentOnce()) return;
-      if (d.more) return await sendAll(true, d.others);
+      if (d.more) return await sendAll(true, d.others, viewport);
       // 擦掉的（连同「清除本页 AI 批注」清掉的）蓝字不算这一页上有东西
       if (!S.page.strokes.some((s) => !s.erasedAt) && !(S.page.ai || []).some((a) => !a.erasedAt)) { toast('这一页还没写字'); return; }
-      return await send();
+      return await send(undefined, viewport);
     } finally {
       S.checking = false;
     }
@@ -8602,7 +9632,7 @@
 
   // 小条上的字：谁在问、问的开头（或结果的开头），还排着几张
   function fillQBar(c) {
-    if (c.kind === 'local') { $('#qbarLead').textContent = c.head; $('#qbarText').textContent = ''; $('#qbarMore').textContent = ''; return; }
+    if (c === S.qLocal) { $('#qbarLead').textContent = c.head; $('#qbarText').textContent = ''; $('#qbarMore').textContent = ''; return; }
     const who = c.label || 'AI', more = S.cards.length - 1;
     $('#qbarLead').textContent = c.kind === 'confirm' ? `${who} 想确认字迹` : c.kind === 'result' ? `${who} 的结果：` : `${who} 问：`;
     $('#qbarText').textContent = c.kind === 'confirm' ? '' : clip(firstLine(c.kind === 'result' ? c.text : c.question), 20);
@@ -8630,7 +9660,7 @@
     S.qInk = null;
     S.confirmInputs = [];
     $('#qcard').dataset.kind = c.kind;
-    $('#qcLater').hidden = c.kind === 'local';
+    $('#qcLater').hidden = c === S.qLocal;
     const left = document.createElement('span'); // 底下左边：忽略、全部忽略
     left.className = 'qc-left';
     const all = qButton('', 'qcAll', ignoreAllQ);
@@ -8641,7 +9671,7 @@
       ign.className = 'qc-ign';
       left.appendChild(ign);
     }
-    if (c.kind !== 'local') left.appendChild(all);
+    if (c !== S.qLocal) left.appendChild(all);
     foot.appendChild(left);
     if (c.kind === 'local') { // 平板自己问的一句：先整句翻译，再分行显示
       head.textContent = c.head;
@@ -8650,7 +9680,12 @@
       const question = window.InkLang ? window.InkLang.t(c.text) : c.text;
       for (const line of question.split('\n')) { const d = document.createElement('div'); d.textContent = line; t.appendChild(d); }
       body.appendChild(t);
-      foot.append(qButton('取消', 'qcNo', () => c.done(false)), qButton(c.yes, 'qcYes', () => c.done(true), true));
+      foot.append(qButton(c.no || '取消', 'qcNo', () => c.done(false)), qButton(c.yes, 'qcYes', () => c.done(true), true));
+      return;
+    }
+    if (c.kind === 'readFix') {
+      head.textContent = '更正读法';
+      fillConfirm(c, body, foot);
       return;
     }
     if (c.kind === 'confirm') { head.textContent = `${who} 想确认字迹`; fillConfirm(c, body, foot); return; }
@@ -8878,13 +9913,15 @@
       go.addEventListener('click', () => openNotebook(c.nb, c.page));
       where.appendChild(go);
     }
-    body.appendChild(where);
+    const fixing = c.kind === 'readFix';
+    if (!fixing) body.appendChild(where);
     c.questions.forEach((q, k) => {
       const row = document.createElement('div');
       row.className = 'cq';
       const t = document.createElement('div');
       t.className = 'q';
       t.textContent = `${c.questions.length > 1 ? k + 1 + '. ' : ''}${q.question}`;
+      if (fixing) t.setAttribute('data-lang-keep', '');
       row.appendChild(t);
       if (q.img) {
         const img = document.createElement('img');
@@ -8892,19 +9929,23 @@
           img.style.width = `min(100%, ${Math.round(Math.min(q.iw, (200 * q.iw) / q.ih))}px)`;
           img.style.aspectRatio = `${q.iw} / ${q.ih}`;
         }
-        api(`/api/confirm-img?id=${c.id}&k=${k}`).then((r) => r.blob()).then((b) => { img.src = URL.createObjectURL(b); }).catch(() => img.remove());
+        if (fixing) img.src = q.img;
+        else api(`/api/confirm-img?id=${c.id}&k=${k}`).then((r) => r.blob()).then((b) => { img.src = URL.createObjectURL(b); }).catch(() => img.remove());
         row.appendChild(img);
       }
       const input = document.createElement('input');
-      input.placeholder = q.options.length ? '都不对就在这里写（可以用笔直接写）' : '在这里写（可以用笔直接写）';
       input.setAttribute('autocomplete', 'off');
-      if (q.options.length) {
+      row.appendChild(input);
+      const fillOptions = (values) => {
+        input.placeholder = values.length ? '都不对就在这里写（可以用笔直接写）' : '在这里写（可以用笔直接写）';
+        if (!values.length) return;
         const opts = document.createElement('div');
         opts.className = 'opts';
-        for (const o of q.options) {
+        for (const o of values) {
           const b = document.createElement('button');
           b.textContent = o;
           b.addEventListener('click', () => {
+            if (fixing) { c.done(o); return; }
             input.value = o;
             opts.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
             updateConfirmOk();
@@ -8914,20 +9955,39 @@
         input.addEventListener('input', () => {
           opts.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x.textContent === input.value));
         });
-        row.appendChild(opts);
+        input.before(opts);
+      };
+      fillOptions(q.options);
+      if (fixing) {
+        // 只补上候选，不重建输入框，以免丢掉用户已经写进来的字。
+        c.options.then((result) => {
+          if (S.qLocal !== c) return;
+          q.recognition = result.recognition;
+          fillOptions(result.options);
+          updateConfirmOk();
+          placeQ();
+        }).catch((e) => {
+          if (S.qLocal !== c) return;
+          // 缺候选时不能存更正，仍可就眼前的原图点「读对了」，和笔迹一起排队存盘。
+          toast(e instanceof TypeError ? '连不上电脑，暂时改不了读法' : e.message, 3000);
+        });
       }
+      const submit = () => fixing ? c.done(input.value) : answerConfirm();
       input.addEventListener('input', updateConfirmOk);
-      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') answerConfirm(); });
-      row.appendChild(input);
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) submit(); });
       S.confirmInputs.push(input);
       body.appendChild(row);
     });
-    foot.appendChild(qButton('回答', 'confirmOk', answerConfirm, true));
+    if (fixing) foot.append(qButton('不改', 'qcNo', () => c.done(false)),
+      qButton('读对了', 'qcRight', () => c.done(true)));
+    foot.appendChild(qButton(fixing ? '保存更正' : '回答', 'confirmOk',
+      fixing ? () => c.done(S.confirmInputs[0].value) : answerConfirm, true));
     updateConfirmOk();
   }
 
   function updateConfirmOk() {
     const any = (S.confirmInputs || []).some((i) => i.value.trim()), ok = $('#confirmOk');
+    if (ok && S.qLocal?.kind === 'readFix') { ok.disabled = !any || !S.qLocal.questions[0].recognition; return; }
     if (ok) ok.textContent = any ? '回答' : '看不清，跳过';
   }
 
@@ -8937,7 +9997,12 @@
     const answers = S.confirmInputs.map((i) => ({ text: i.value.trim() }));
     S.qBusy = true;
     try {
+      if (answers.some((a, i) => a.text && a.text === c.questions[i].guess)) await flushSave();
       await api('/api/confirm-answer', { method: 'POST', body: JSON.stringify({ id: c.id, answers }), headers: { 'Content-Type': 'application/json' } });
+      if (S.nb?.id === c.nb && S.idx === c.page && answers.some((a, i) => a.text && a.text === c.questions[i].guess)) {
+        await processPending();
+        await flushSave();
+      }
       if (!S.cards.some((x) => x.id !== c.id)) toast('已告诉 AI', 1500); // 后面还有卡片落下来时不说
     } catch (e) {
       toast(e.message, 3000);
@@ -8968,7 +10033,7 @@
   // 没带 anchor 的（以前的都是）、anchor 对不上这一页笔迹的：照旧存着，不显示。
   // 在「⋯」菜单里（全屏时在抽屉最下面）打开「AI 读到了什么」后，每条读法用小号灰色印刷体写在它那几笔的下面（下面挤着别的字就放到上面、
   // 再不行放右边），再点一次关掉；开关记在这台设备上。那几笔都擦掉了的不写；同一笔后来又交了新的读法，只写新的；读法跟着它那几笔走，
-  // 不跟着变了的组走（接着在旁边写的字不算进去）。小灰字画在批注层上：点不着，不挡写字、不挡点圈号；是 Claude 读到的原样，不翻译
+  // 不跟着变了的组走（接着在旁边写的字不算进去）。小灰字画在批注层上，手指轻点才打开更正卡片；读法原样显示。
   const READ_FS = 18, READ_LH = 22, READ_GAP = 5; // 字号、行高、离那几笔多远（页面单位）
   const READ_FAMILY = '-apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
 
@@ -8977,7 +10042,11 @@
     if (T.level) r.level = T.level;
     if (it.anchor) r.anchor = String(it.anchor);
     const ids = refIds(it, 'anchor', T); // 组编号（g3、g3:1）→ 那组的笔迹 id，只留这一页上有的
-    if (ids) r.ids = ids;
+    if (ids) {
+      r.ids = ids;
+      const ref = String(it.anchor).trim().toLowerCase().replace(/^(\d+)$/, 'g$1');
+      if (T.groups.get(ref)?.version) r.version = T.groups.get(ref).version;
+    }
     return r;
   }
 
@@ -8988,7 +10057,9 @@
     const covered = new Set(), keep = [];
     for (let k = list.length - 1; k >= 0; k--) { // 从新到旧
       const r = list[k], ids = r && Array.isArray(r.ids) && r.ids.length ? r.ids : null;
-      if (ids && ids.every((id) => covered.has(id))) continue;
+      if (r?.reviewOnly && !r.fix) { keep.push(r); continue; }
+      // 保留分过号的旧条目，后来即使重读或撤销，也不把这个号发给另一段。
+      if (!r?.pid && !r?.fix && ids && ids.every((id) => covered.has(id))) continue;
       keep.push(r);
       if (ids && String(r.text || '').trim()) for (const id of ids) covered.add(id);
     }
@@ -9002,9 +10073,26 @@
     const reads = page && Array.isArray(page.reads) ? page.reads : [];
     if (!reads.length) return [];
     const byId = new Map(inkStrokes(page).map((s) => [s.id, s])), claimed = new Set(), picked = [];
-    for (let k = reads.length - 1; k >= 0; k--) { // 后来的在前：同一笔后来又交了读法，旧的不写
+    const verified = new Set();
+    if (reads.some(r => r?.fix)) {
+      const reviewedGroup = new Map();
+      for (const g of computeGroups(inkStrokes(page))) {
+        for (const s of g.strokes) reviewedGroup.set(s.id, g);
+      }
+      for (const r of reads) {
+        const fix = r?.fix, group = fix && reviewedGroup.get(fix.live?.[0]);
+        if (!group || r.apart) continue;
+        const version = readVersion(group.strokes);
+        if (fix.version ? JSON.stringify(version) === JSON.stringify(fix.version)
+          : version.length === fix.live.length && version.every(v => fix.live.includes(v[0]))) verified.add(r);
+      }
+    }
+    // 先显示核对过且仍有效的读法；随后按原先的逆序排其余灰字。
+    const order = reads.map((_, i) => i).reverse();
+    if (verified.size) order.sort((i, j) => Number(verified.has(reads[j])) - Number(verified.has(reads[i])));
+    for (const k of order) {
       const r = reads[k];
-      if (!r || !Array.isArray(r.ids) || !r.ids.length || !String(r.text || '').trim()) continue;
+      if (!r || r.reviewOnly && !r.fix || !Array.isArray(r.ids) || !r.ids.length || !String(r.text || '').trim()) continue;
       const live = r.ids.map((id) => byId.get(id)).filter((s) => s && !s.erasedAt && s.pts.length);
       if (!live.length || live.some((s) => claimed.has(s.id))) continue;
       for (const s of live) claimed.add(s.id);
@@ -9016,7 +10104,8 @@
     const obs = roomObstacles(page), placed = [], out = [];
     measure.font = `${READ_FS}px ${READ_FAMILY}`;
     for (const p of picked.sort((a, b) => a.box[1] - b.box[1] || a.box[0] - b.box[0])) {
-      const B = p.box, lines = wrapText(p.r.text.trim(), clamp(B[2] - B[0], 200, 560), READ_FS, READ_FAMILY);
+      const suffix = verified.has(p.r) ? ' · ' + window.InkLang.t(p.r.fix.confirmed ? '已确认' : '已更正') : '';
+      const B = p.box, lines = wrapText(p.r.text.trim() + suffix, clamp(B[2] - B[0], 200, 560), READ_FS, READ_FAMILY);
       measure.font = `${READ_FS}px ${READ_FAMILY}`;
       const w = Math.ceil(Math.max(READ_FS, ...lines.map((l) => measure.measureText(l).width))) + 2, h = lines.length * READ_LH;
       let best = null;
@@ -9026,14 +10115,136 @@
         if (!n) break;
       }
       placed.push(best.b);
-      out.push({ x: n1(best.b[0]), y: n1(best.b[1]), w, h, lines, k: p.k });
+      out.push({ x: n1(best.b[0]), y: n1(best.b[1]), w, h, lines, k: p.k, hitScale: paperScale(p.r) });
     }
     return out;
   }
 
+  function keepsReadFix(page, entry) {
+    if (!entry.ids?.length || !page.reads?.some((r) => r?.fix)) return false;
+    const live = liveIds(page), ids = new Set(entry.ids.filter((id) => live.has(id)));
+    const prior = page.reads.slice().reverse().find((r) => r?.text && (!r.reviewOnly || r.fix) && r.ids?.some((id) => ids.has(id)));
+    if (prior?.fix?.version && !prior.apart) {
+      // 晚到的 AI 读法甚至可能只指一行；核对的是当前整组是否仍为用户看过的那一版。
+      const group = computeGroups(inkStrokes(page)).find(g => g.strokes.some(s => ids.has(s.id)));
+      return group && entry.ids.every(id => group.strokes.some(s => s.id === id))
+        && JSON.stringify(prior.fix.version) === JSON.stringify(readVersion(group.strokes));
+    }
+    // 单页和整本投递对已擦笔迹的 ids 记法不同。以更正时可见的几笔为准，拆开、补笔后照旧取新读法。
+    return Boolean(prior?.fix && !prior.apart && prior.fix.live.length === ids.size
+      && prior.fix.live.every((id) => ids.has(id)) && prior.ids.filter((id) => live.has(id)).length === ids.size);
+  }
+
+  function recordReview(r, text, version, details) {
+    if (r.fix && !r.pid) numberReviewed(S.page);
+    const old = r.fix?.version || r.version;
+    const members = version.map(v => v[0]);
+    const changed = old ? JSON.stringify(old) !== JSON.stringify(version)
+      : JSON.stringify((r.fix?.live || r.ids).slice().sort()) !== JSON.stringify(members);
+    if (r.pid && changed || members.some(id => !r.ids.includes(id))) {
+      // 原段已经作废；用户重新核对现在的字才另起一条。撤销后留着新号，旧读法重新按自己的版本判断。
+      r = { ...r, ids: members, reviewOnly: true, t: Date.now() };
+      delete r.pid;
+      delete r.fix;
+      delete r.cardId;
+      S.page.reads.push(r);
+    }
+    const fix = { ...details, version, live: version.map(v => v[0]), guess: r.text };
+    if (r.fix) fix.previous = r.fix;
+    r.fix = fix;
+    r.text = text;
+    numberReviewed(S.page);
+    pushUndo(readFixUndo(r));
+  }
+
+  function readFixUndo(r) {
+    return { t: 'readFix', pid: r.pid, fix: r.fix, text: r.text, req: r.req, anchor: r.anchor, ids: r.ids, time: r.t };
+  }
+
+  function restoreReadFix(a, redo) {
+    const r = S.page.reads.find((v) => v && (!a.pid || a.pid === v.pid) && v.req === a.req && v.anchor === a.anchor && v.t === a.time
+      && v.ids?.length === a.ids.length && a.ids.every((id) => v.ids.includes(id)));
+    if (!r || (r.fix?.id !== (redo ? a.fix.previous?.id : a.fix.id))) return;
+    r.text = redo ? a.text : a.fix.guess;
+    if (redo) r.fix = a.fix;
+    else if (a.fix.previous) r.fix = a.fix.previous;
+    else delete r.fix;
+  }
+
+  // 按画出来的屏幕位置找最近的一条；缩放和连续阅读都保留至少 44 像素的点按范围。
+  function readHit(cx, cy) {
+    if (!S.readsOn || S.replay || S.compare) return null;
+    let best = null, distance = Infinity;
+    for (const t of aiRoot.querySelectorAll('g.reads > .read')) {
+      const b = t.getBoundingClientRect();
+      if (!b.width || !b.height) continue;
+      const dx = Math.abs(cx - b.left - b.width / 2), dy = Math.abs(cy - b.top - b.height / 2);
+      const k = Number(t.dataset.hitScale) || 1;
+      if (dx > Math.max(22, k * b.width / 2) || dy > Math.max(22, k * b.height / 2)) continue;
+      const d = Math.hypot(Math.max(0, dx - b.width / 2), Math.max(0, dy - b.height / 2));
+      if (d < distance) { best = t; distance = d; }
+    }
+    return best;
+  }
+
+  function openReadFix(label, cx, cy) {
+    if (!S.readsOn || S.qLocal || S.replay || S.compare) return false;
+    const k = Number(label.dataset.k), neighbor = label.parentNode.dataset.page;
+    if (neighbor !== undefined) {
+      const n = flowStrip().find((item) => item.i === Number(neighbor));
+      if (!n || !activate(n.i, n.ent, n.D)) return false;
+      // 相邻页现在成了当前页，让那一页的蓝点、短批注和建议钮也先接这一下。
+      if (cx !== undefined && tapAiItem(cx, cy)) return true;
+    }
+    const page = S.page, r = page.reads[k];
+    if (!r) return false;
+    let strokes = inkStrokes().filter((s) => !s.erasedAt && r.ids.includes(s.id));
+    if (!strokes.length) return false;
+    // 整组读法被补写后，重新核对要让用户看到当前完整的组。单行锚点仍只给它原来的笔迹。
+    if (!String(r.anchor).includes(':')) {
+      const group = computeGroups(inkStrokes()).find(g => strokes.every(s => g.strokes.includes(s)));
+      if (group) strokes = group.strokes.filter(s => !s.erasedAt);
+    }
+    const shotVersion = readVersion(strokes);
+    const [x0, y0, x1, y1] = boxOf(strokes);
+    const mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+    const hw = Math.max(160, (x1 - x0) / 2 + 60), hh = Math.max(60, (y1 - y0) / 2 + 40);
+    const shot = renderForAI({ x0: mx - hw, y0: my - hh, x1: mx + hw, y1: my + hh }, [], [], [x0, y0, x1, y1]);
+    const q = { question: r.text, img: shot.crop, iw: shot.cropInfo.w, ih: shot.cropInfo.h, options: [] };
+    const c = { id: uid(), kind: 'readFix', nb: S.nb.id, page: S.idx, questions: [q], head: '更正读法' };
+    const args = { nb: c.nb, key: curKey(), req: r.req || '', anchor: r.anchor, text: r.text };
+    c.options = api('/api/read-options', { method: 'POST', body: JSON.stringify(args),
+      headers: { 'Content-Type': 'application/json' } }).then((res) => res.json());
+    c.done = (value) => {
+      if (S.qLocal !== c) return;
+      const text = typeof value === 'string' && value.trim();
+      if ((value === true || text && text !== q.question) && page === S.page && page.reads.includes(r) && r.text === q.question && !r.apart) {
+        if (value !== true && !q.recognition) return;
+        recordReview(r, value === true ? r.text : text, shotVersion, {
+          id: uid(), at: Date.now(), ...(value === true ? { confirmed: true } : { recognition: q.recognition })
+        });
+        drawReads();
+        markDirty();
+        flushSave();
+      }
+      S.qLocal = null;
+      renderQ();
+    };
+    closeCard();
+    S.qLocal = c;
+    renderQ();
+    return true;
+  }
+
   function paintReads(g, labels) {
     for (const L of labels) {
-      const t = el('g', { class: 'read', 'data-k': L.k }, g);
+      const t = el('g', { class: 'read', 'data-k': L.k, 'data-hit-scale': L.hitScale }, g);
+      t.setAttribute('role', 'button');
+      t.setAttribute('tabindex', '0');
+      t.setAttribute('aria-label', window.InkLang.t('更正读法') + ' ' + L.lines.join(''));
+      t.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openReadFix(t); }
+      });
       L.lines.forEach((ln, i) => {
         el('text', { x: f1(L.x), y: f1(L.y + i * READ_LH + (READ_LH - READ_FS) / 2 + READ_FS * 0.86), 'font-size': READ_FS }, t).textContent = ln;
       });
@@ -9068,6 +10279,7 @@
   // 开、关「AI 读到了什么」（「⋯」菜单和抽屉最下面的两个勾选框是同一个开关）
   function setReads(on) {
     S.readsOn = Boolean(on);
+    if (!S.readsOn && S.qLocal?.kind === 'readFix') S.qLocal.done(false);
     store.set('reads', S.readsOn);
     for (const id of ['#optReads', '#drReads']) $(id).checked = S.readsOn;
     drawReads();
@@ -9423,8 +10635,19 @@
       t.appendChild(b);
     }
     t.hidden = false;
+    placeToast();
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { t.hidden = true; }, ms || 2500);
+  }
+
+  // 出问题那一句（#trouble）开着时，提示排到它下面：那一句里有「把这一页存到平板」，不能被提示盖住（2026-11-24）。
+  // 平时提示的位置照样式表里的，不动
+  function placeToast() {
+    const t = $('#toast'), tr = $('#trouble');
+    t.style.top = '';
+    if (t.hidden || tr.hidden) return;
+    const a = tr.getBoundingClientRect(), b = t.getBoundingClientRect();
+    if (a.height && b.top < a.bottom + 8) t.style.top = Math.round(a.bottom + 8) + 'px';
   }
 
   // 记下保存状态（saveState）；出问题时顶上那一句跟着亮起、收起（见 troubleText）。这一轮到哪一步写在「AI」按钮上（见 updateCheck）
@@ -9432,8 +10655,12 @@
     if (saveState) S.saveState = saveState;
     const tr = $('#trouble'), msg = troubleText();
     const was = tr.hidden;
-    tr.textContent = msg;
+    $('#troubleMsg').textContent = msg;
+    $('#troublePad').hidden = S.online || !S.page || !S.nb;
+    tr.classList.toggle('with-pad', !$('#troublePad').hidden);
+    if (S.padAsk && S.padAsk.online !== S.online) openPadAsk(S.padAsk.nb);
     tr.hidden = !msg;
+    placeToast();
     if (was !== tr.hidden) placeQ(); // 出问题时那一句出来、收起：顶上的卡片跟着让开
   }
 
@@ -9520,6 +10747,12 @@
     for (const b of document.querySelectorAll('#copyAsk .cp-opt')) b.addEventListener('click', () => pickCopyMode(b.dataset.mode));
     $('#copyAskCancel').addEventListener('click', () => answerCopy(false));
     $('#copyAskOk').addEventListener('click', () => answerCopy(true));
+    for (const b of document.querySelectorAll('#padAsk .cp-opt')) b.addEventListener('click', () => pickPadOption(b));
+    $('#padCancel').addEventListener('click', closePadAsk);
+    $('#padOk').addEventListener('click', confirmPadAsk);
+    $('#troublePad').addEventListener('click', () => {
+      if (!S.online && S.page && S.nb) saveToPad({ nb: S.nb, idx: S.idx, key: curKey() }, 'page', 'noai');
+    });
     $('#actHidden').addEventListener('click', showHidden);
     $('#actNewNb').addEventListener('click', () => openNewNotebook(null));
     $('#actNewFolder').addEventListener('click', () => newFolder(null));
@@ -9673,7 +10906,7 @@
     };
     for (const [id, fn] of [
       ['#acFull', fullAct], ['#chipBackFull', backFull], ['#barBackFull', backFull], ['#acSpread', cardSpreadAct],
-      ['#acShorter', () => askRedo(cardItem(), 'brief')], ['#acLonger', () => askRedo(cardItem(), 'full')],
+      ...Array.from($('#acTiers').children, (b) => ['#' + b.id, () => chooseTier(cardItem(), b.dataset.want)]),
     ]) {
       const b = $(id);
       b.addEventListener('pointerdown', (e) => { b._palm = e.pointerType === 'touch' && (bigTouch(e) || penJustUsed() || Boolean(S.cardInk || S.cardErase)); });
@@ -9685,8 +10918,26 @@
         if (!palm && !b.disabled) fn();
       });
     }
+    // 随手写刚抬笔的一秒里，搭着的手掌也不能替用户选候选或取消。
+    const qcard = $('#qcard');
+    qcard.addEventListener('pointerup', (e) => {
+      if (S.qLocal?.kind !== 'readFix') return;
+      if (e.pointerType === 'pen') S.penAt = performance.now();
+      if (e.pointerType === 'touch' && bigTouch(e)) qcard._palm = true;
+    });
+    qcard.addEventListener('click', (e) => {
+      if (S.qLocal?.kind === 'readFix' && qcard._palm && e.detail) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
     document.addEventListener('pointerdown', (e) => {
-      if (S.qLocal && !$('#qcard').contains(e.target)) S.qLocal.done(false);
+      if (!S.qLocal) return;
+      if (S.qLocal.kind === 'readFix') {
+        qcard._palm = e.pointerType === 'touch' && (penJustUsed() || bigTouch(e));
+        if (qcard._palm) return;
+      }
+      if (!qcard.contains(e.target)) S.qLocal.done(false);
     }, true);
     document.addEventListener('pointerdown', (e) => {
       // 长回答的卡片开着，这一下落在卡片外：笔（电脑上是鼠标）落下就收起，那一笔照常写在纸上。
@@ -9719,10 +10970,15 @@
       if (!$('#drawer').hidden && !$('#drawer').contains(e.target)
         && e.target !== $('#drawerBtn') && e.target !== $('#nbTitle') && !$('#nbChip').contains(e.target)
         && !$('#targetPick').contains(e.target) && !$('#folderPick').contains(e.target) && !$('#nbMenu').contains(e.target)
-        && !(S.qLocal && $('#qcard').contains(e.target)) && !$('#nameAsk').contains(e.target) && !$('#copyAsk').contains(e.target) && !$('#toast').contains(e.target)) toggleDrawer(false);
+        && !(S.qLocal && $('#qcard').contains(e.target)) && !$('#nameAsk').contains(e.target) && !$('#copyAsk').contains(e.target) && !$('#padAsk').contains(e.target) && !$('#toast').contains(e.target)) toggleDrawer(false);
     });
     document.addEventListener('keydown', (e) => {
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+      if (S.padAsk) {
+        if (e.key === 'Escape') closePadAsk();
+        else if (e.key === 'Enter' && !e.target.closest('button')) { e.preventDefault(); confirmPadAsk(); }
+        return;
+      }
       if (!$('#copyAsk').hidden) { // 复制时带什么的卡片开着：Esc 取消、回车复制；别的键不管（不换笔、不交给 AI）
         if (e.key === 'Escape') answerCopy(false);
         else if (e.key === 'Enter') { e.preventDefault(); answerCopy(true); }
@@ -9756,11 +11012,11 @@
       }
     });
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') { resetInput(); flushSave(); return; }
+      if (document.visibilityState === 'hidden') { resetInput(); leavingSave(); return; }
       processPending();
       refreshBookInfo(); // 回到前台：原文件在电脑上改过了没有（以前要重新打开这本才提示）、还能不能撤回
     });
-    window.addEventListener('pagehide', flushSave);
+    window.addEventListener('pagehide', leavingSave);
   }
 
   async function init() {
@@ -9800,6 +11056,7 @@
     }
     $('#actUpload').hidden = !S.cfg.pdf;
     S.online = true;
+    await restoreUnsaved();
     await refreshSessions();
     const pos = store.get('pos', { nb: 'scratch', i: 0 });
     const list = await loadNotebooks(pos.nb);
@@ -9813,7 +11070,7 @@
   }
 
   // 方便自动化测试
-  window.__ink = { S, check, send, sendAll, computeGroups, openPage, openNotebook, replay, processPending, loadCards, tapAiItem, inkStrokes, flowStrip, toggleFlow, setVerdict, undo, renderAI,
+  window.__ink = { wrapText, S, check, send, sendAll, computeGroups, openPage, openNotebook, replay, processPending, loadCards, tapAiItem, inkStrokes, flowStrip, toggleFlow, setVerdict, undo, renderAI,
     openCard, closeCard, neighborOnScreen, loadNotebooks, cardItem, isDot, noteTextBox, roomObstacles, writeOnZones,
     ago, whenText, startText, formatBytes, toast, readLabels, setReads, openGuide, closeGuide, loadOffers, showStraight, isOpen, openBox, openRowBoxes };
 

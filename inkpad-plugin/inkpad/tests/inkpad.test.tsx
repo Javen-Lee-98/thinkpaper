@@ -1,5 +1,9 @@
 ﻿import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
+import { routeGateway, toWindows, toWsl, translateReply, translateText } from '../hooks/wsl'
+import TOOLS_SAMPLE from './tools_sample'
+import NATIVE_PROTOCOL from './protocol_native'
+import WSL_PROTOCOL from './protocol_wsl'
 
 type Call = { path: string; body?: Record<string, unknown> }
 type Entry = { name: string; kind: 'file' | 'dir'; mtimeMs: number }
@@ -10,7 +14,9 @@ type World = {
   tools: string[]
   schemas: Record<string, any>
   descs: Record<string, string>
+  specs: unknown[] // 注册时交出去的整个对象（名字、说明、参数），和样本逐字比
   up: boolean
+  processOutput?: string
   runs: string[][]
   files: Record<string, Entry[]>
   answered: number
@@ -39,9 +45,9 @@ const HELLO = {
 }
 
 // 站在引擎和中转服务的位置上：这些钩子在插件之下回答它的调用
-function world(on: On): World {
+function world(on: On, inspect?: (url: URL, headers: Record<string, string>) => number | void): World {
   const w: World = {
-    calls: [], queue: [], prompts: [], tools: [], schemas: {}, descs: {}, up: true, runs: [], files: {}, answered: 2, cwd: 'E:\\proj\\idea',
+    calls: [], queue: [], prompts: [], tools: [], schemas: {}, descs: {}, specs: [], up: true, runs: [], files: {}, answered: 2, cwd: 'E:\\proj\\idea',
     asked: 2, askReply: { answer: { choice: '另存' }, text: '我点了「另存」。' }, tabletUp: true,
     edited: 2, editReply: { done: true, mode: 'saveas', target: 'E:\\proj\\idea\\清单 v2.md', text: '已经另存了一份：E:\\proj\\idea\\清单 v2.md', chose: '另存' },
     editFail: '', remind: '', replyNotes: undefined,
@@ -49,11 +55,13 @@ function world(on: On): World {
   on('process.run', (_, e) => {
     w.runs.push([...e.argv])
     w.up = true
-    return { value: { exitCode: 0, stdout: 'started', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    return { value: { exitCode: 0, stdout: w.processOutput ?? 'started', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('http.fetch', (_, e) => {
     if (!w.up) throw new Error('connection refused')
     const url = new URL(e.url)
+    const refused = inspect?.(url, e.init?.headers ?? {})
+    if (refused) return { value: { status: refused, ok: false, headers: {}, text: '{}' } }
     const body = e.init?.body ? (JSON.parse(String(e.init.body)) as Record<string, unknown>) : undefined
     w.calls.push({ path: url.pathname, body })
     const json = (obj: unknown) => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify(obj) } })
@@ -104,6 +112,7 @@ function world(on: On): World {
     w.tools.push(e.name)
     w.schemas[e.name] = e.inputSchema
     w.descs[e.name] = String((e as { description?: unknown }).description ?? '')
+    w.specs.push(e)
     return { value: { tool: `mcp__inkpad__${e.name}` } }
   })
   on('command.register', () => ({ value: { command: 'ink' } }))
@@ -187,6 +196,22 @@ test('平板发来的内容进入这个对话，批注能写回去（VS Code 宿
   expect(item.tex.type).toBe('string')
   expect(item.shapes.items.properties.type.enum).toEqual(['line', 'curve', 'rect', 'ellipse', 'text', 'axes'])
   expect(w.calls.some(c => c.path === '/bridge/route')).toBe(false) // 投递直接交进对话，不再先问服务走哪条
+})
+
+// 批二 T2（2026-12-01）：插件注册的工具（名字、说明、参数）和样本 tools_sample.ts 逐字一样。
+// 小程序、Antigravity 那两家的样本在 inkthink/tests/fixtures/tool_text/，由 inkthink/tests/test_tool_text.py 比。改了字就同时更新样本。
+test('注册的工具和样本逐字一样', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on)
+  await $.session.start({ cwd: 'E:\proj\idea', surface: null, isInteractive: false })
+  await clock.settle()
+  expect(w.specs.length).toBe(8)
+  // 宿主交给测试的事件自己排了键的先后（name、description、inputSchema、isDeferred），这里按样本的先后取出来再逐字比；inputSchema 里面原样
+  const got = w.specs.map(x => {
+    const e = x as { name: unknown; isDeferred: unknown; description: unknown; inputSchema: unknown }
+    return { name: e.name, isDeferred: e.isDeferred, description: e.description, inputSchema: e.inputSchema }
+  })
+  expect(JSON.stringify(got)).toBe(JSON.stringify(TOOLS_SAMPLE))
 })
 
 test('读草稿纸投递的图片不用问，别处的照旧', async ($, on) => {
@@ -302,11 +327,12 @@ test('系统提示里放服务给的固定说明；服务没给时什么也不�
   await $.session.start({ cwd: 'E:\\proj\\idea', surface: null, isInteractive: false })
   await clock.settle()
   expect((await compose()).sections.find(s => s.id === 'inkpad:protocol')).toBeUndefined()
-  ;(HELLO as Record<string, unknown>).protocol = '## 手写草稿纸（inkpad）\n- 固定说明全文'
+  // 非 WSL 的全文也用作服务输入；Python 测试核对它与 claude_system.txt 的字节。
+  ;(HELLO as Record<string, unknown>).protocol = NATIVE_PROTOCOL
   try {
     await clock.advance(1600 * 4) // 每 4 次轮询刷新一次状态
     const now = (await compose()).sections.find(s => s.id === 'inkpad:protocol')
-    expect(now?.text).toBe('## 手写草稿纸（inkpad）\n- 固定说明全文')
+    expect(now?.text).toBe(NATIVE_PROTOCOL)
     expect(now?.scope).toBe('session')
   } finally {
     delete (HELLO as Record<string, unknown>).protocol
@@ -720,4 +746,193 @@ test('ink_show：推到这个对话所在文件夹自己的那本，回的话说
   w.tabletUp = false
   const later = await $.tool.call({ tool: 'mcp__inkpad__ink_show', path: 'E:\\proj\\idea\\a.png' })
   expect(later.result).toBe('已推到平板：「一周气温」（「推送 · idea」第 2 页），平板现在没打开草稿纸，打开后在「推送 · idea」那本里。用户圈画后会以【草稿纸】消息发回。')
+})
+
+const TOKEN_FILE = '/mnt/e/测试/bridge_token.txt'
+const TEST_TOKEN = 'a'.repeat(32)
+const ROUTE = 'eth0 00000000 010200C0 0003 0 0 20 00000000 0 0 0'
+
+// Windows 上跑插件测试时，宿主会先把 /proc 等绝对路径补上当前盘符。
+function mockLinuxPath(path: string) {
+  return path.replace(/^[a-z]:\\/i, '/').replace(/\\/g, '/')
+}
+
+function wslFiles(on: On, values: Record<string, string>) {
+  const paths: string[] = []
+  on('fs.read', (_, e) => {
+    const path = mockLinuxPath(e.path)
+    paths.push(path)
+    return { value: values[path] ?? '' }
+  })
+  on('env.get', (_, e) => ({ value: e.name === 'WSL_DISTRO_NAME' ? 'Ubuntu' : undefined }))
+  return paths
+}
+
+test('WSL 路径按盘符或发行版来回换，保留空格、中文和末尾斜杠', async () => {
+  for (const [linux, win] of [
+    ['/mnt/e/目录 A/图.png', 'E:\\目录 A\\图.png'], ['/mnt/E/目录/', 'E:\\目录\\'],
+    ['/mnt/e/', 'E:\\'], ['/home/目录 A/', '\\\\wsl.localhost\\Ubuntu\\home\\目录 A\\'],
+    ['/home/图.png', '\\\\wsl.localhost\\Ubuntu\\home\\图.png'], ['/', '\\\\wsl.localhost\\Ubuntu\\'],
+  ] as const) {
+    expect(toWindows(linux, 'Ubuntu')).toBe(win)
+    expect(toWindows(win, 'Ubuntu')).toBe(win)
+    expect(toWsl(win, 'Ubuntu')).toBe(linux.replace('/mnt/E/', '/mnt/e/'))
+    expect(toWsl(linux, 'Ubuntu')).toBe(linux)
+  }
+  expect(toWindows('/mnt/e', 'Ubuntu')).toBe('E:\\')
+  expect(toWsl('x:\\甲 乙', 'Ubuntu')).toBe('/mnt/x/甲 乙')
+  expect(toWsl('\\\\wsl$\\ubuntu\\home\\甲 乙', 'Ubuntu')).toBe('/home/甲 乙')
+  expect(toWsl('\\\\wsl$\\Other\\home', 'Ubuntu')).toBe('\\\\wsl$\\Other\\home')
+})
+
+test('WSL 回话逐层换完整路径，文字只换数据目录，保留标点和公式', async () => {
+  const dir = 'E:\\草稿 (1)\\data'
+  const image = dir + '\\submissions\\图.jpg'
+  const local = '/mnt/e/草稿 (1)/data/submissions/图.jpg'
+  const other = 'E:\\草稿 (1)\\data-old\\外.png'
+  for (const sep of ['，', '。', '；', '、', '）', '」', '】', '：', '"', '<', '|', '*', '?']) {
+    const rest = sep + '另见 ' + other + ' 和 \\frac{1}{2}'
+    expect(translateText('读 ' + image + rest, dir, 'Ubuntu')).toBe('读 ' + local + rest)
+  }
+  expect(translateReply({ files: [other, { target: 'C:\\a b\\图.pdf' }], text: '读 ' + image }, dir, 'Ubuntu'))
+    .toEqual({ files: ['/mnt/e/草稿 (1)/data-old/外.png', { target: '/mnt/c/a b/图.pdf' }], text: '读 ' + local })
+  const prose = other + '。公式是 \\frac{1}{2}'
+  expect(translateReply({ text: prose, notes: [image + '，见公式 \\frac{1}{2}'] }, dir, 'Ubuntu'))
+    .toEqual({ text: prose, notes: [local + '，见公式 \\frac{1}{2}'] })
+})
+
+test('WSL 默认路由取有效且 metric 最低的网关', async () => {
+  expect(routeGateway('Iface Destination Gateway Flags RefCnt Use Metric Mask\n' + ROUTE)).toBe('192.0.2.1')
+  expect(routeGateway(ROUTE + '\n' + ROUTE.replace('010200C0', '090200C0').replace(' 20 ', ' 10 '))).toBe('192.0.2.9')
+  expect(routeGateway(ROUTE.replace('0003', '0000'))).toBe('')
+  expect(routeGateway('')).toBe('')
+})
+
+for (const token_file of ['', TOKEN_FILE]) {
+  test(token_file ? '普通 Linux 填了令牌文件也按原样连接' : 'WSL 未填令牌文件仍按原样连接', { options: { token_file } }, async ($, on) => {
+    const clock = mock.clock(on)
+    const requests: boolean[] = []
+    const w = world(on, (url, headers) => {
+      requests.push(url.origin === 'http://127.0.0.1:8765' && !('X-Bridge-Token' in headers))
+    })
+    wslFiles(on, { '/proc/sys/kernel/osrelease': token_file ? '6.8-generic' : '6.6-microsoft-WSL2' })
+    await $.session.start({ cwd: '/home/项目', surface: null, isInteractive: false })
+    await clock.settle()
+    await $.tool.call({ tool: 'mcp__inkpad__ink_show', path: '图.png' })
+    expect(w.calls.find(c => c.path === '/bridge/hello')?.body?.cwd).toBe('/home/项目')
+    expect(w.calls.find(c => c.path === '/bridge/show')?.body?.path).toBe('/home/项目/图.png')
+    expect(requests.every(Boolean)).toBe(true)
+  })
+}
+
+test('WSL 请求走网关，403 重读令牌，投递图能读，提示和新文件路径随对话转换', { options: { token_file: TOKEN_FILE } }, async ($, on) => {
+  const clock = mock.clock(on)
+  const files = { '/proc/sys/kernel/osrelease': '6.6-Microsoft-WSL2', '/proc/net/route': ROUTE, [TOKEN_FILE]: 'b'.repeat(32) }
+  const reads = wslFiles(on, files)
+  const matched: boolean[] = []
+  const w = world(on, (url, headers) => {
+    const first = matched.length === 0
+    matched.push(url.origin === 'http://192.0.2.1:8765' && headers['X-Bridge-Token'] === (first ? 'b'.repeat(32) : TEST_TOKEN))
+    if (first) {
+      files[TOKEN_FILE] = '  ' + TEST_TOKEN + '\n'
+      return 403
+    }
+  })
+  on('prompt.compose', () => ({ sections: [] }))
+  on('fs.stat', (_, e) => ({ value: { kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false, realPath: mockLinuxPath(e.path) } }))
+  on('tool.check', () => ({ decision: 'ask' as const }))
+  on('tool.call', { tool: 'Write' }, () => ({ result: '已写入' }))
+  ;(HELLO as Record<string, unknown>).protocol = NATIVE_PROTOCOL
+  try {
+    await $.session.start({ cwd: '/home/项目', surface: null, isInteractive: false })
+    await clock.settle()
+    expect(reads).toEqual(['/proc/sys/kernel/osrelease', '/proc/net/route', TOKEN_FILE, TOKEN_FILE])
+    expect(w.calls.find(c => c.path === '/bridge/hello')?.body?.cwd).toBe('\\\\wsl.localhost\\Ubuntu\\home\\项目')
+    await $.tool.call({ tool: 'mcp__inkpad__ink_show', path: '图 A.png' })
+    expect(w.calls.find(c => c.path === '/bridge/show')?.body?.path).toBe('\\\\wsl.localhost\\Ubuntu\\home\\项目\\图 A.png')
+    await $.tool.call({ tool: 'mcp__inkpad__ink_import', path: '/mnt/e/文档.pdf' })
+    expect(w.calls.find(c => c.path === '/bridge/import')?.body?.path).toBe('E:\\文档.pdf')
+    await $.tool.call({ tool: 'mcp__inkpad__ink_edit', path: '/mnt/e/文档.md', mode: 'saveas' })
+    expect(w.calls.find(c => c.path === '/bridge/edit')?.body?.path).toBe('E:\\文档.md')
+    await $.tool.call({ tool: 'mcp__inkpad__ink_reply', items: [{ type: 'figure', path: '/mnt/e/图.png' }] })
+    expect(w.calls.find(c => c.path === '/bridge/reply')?.body?.items).toEqual([{ type: 'figure', path: 'E:\\图.png' }])
+    const image = '/mnt/e/ink/data/submissions/图.jpg'
+    const id = '20261102-010101-abcd'
+    w.queue.push({ id, text: '读 E:\\ink\\data\\submissions\\图.jpg。' })
+    await clock.advance(1600)
+    expect(w.prompts).toEqual(['读 ' + image + '。'])
+    expect((await $.tool.check({ tool: 'Read', input: { file_path: image } })).decision).toBe('allow')
+    expect((await $.tool.check({ tool: 'Read', input: { file_path: image.replace('/ink/', '/Ink/') } })).decision).toBe('ask')
+    await $.turn.start({ text: 'submission="' + id + '"', turnId: 't1' })
+    await $.tool.call({ tool: 'Read', file_path: image })
+    expect(w.calls.some(c => c.path === '/bridge/progress' && c.body?.stage === 'reading')).toBe(true)
+    const composed = await $.prompt.compose({ model: 'm', promptModel: 'm', surfaces: [], tools: [], outputStyle: null, traits: [] })
+    expect(composed.sections.find(s => s.id === 'inkpad:protocol')?.text).toBe(WSL_PROTOCOL)
+    await $.tool.call({ tool: 'Write', file_path: '/mnt/e/新图.png', content: '' })
+    await $.tool.call({ tool: 'Write', file_path: '/mnt/e/proj/idea/inkthink/data/略.png', content: '' })
+    await $.turn.complete({ answer: '好了', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+    await clock.settle()
+    expect(w.calls.find(c => c.path === '/bridge/offer')?.body?.files).toEqual([{ path: 'E:\\新图.png', mtimeMs: 0 }])
+    expect(matched.length).toBeGreaterThan(2)
+    expect(matched.every(Boolean)).toBe(true)
+  } finally {
+    delete (HELLO as Record<string, unknown>).protocol
+  }
+})
+
+test('WSL 断线重新取网关', { options: { token_file: TOKEN_FILE } }, async ($, on) => {
+  const clock = mock.clock(on)
+  const files = { '/proc/sys/kernel/osrelease': 'microsoft', '/proc/net/route': ROUTE, [TOKEN_FILE]: TEST_TOKEN }
+  wslFiles(on, files)
+  const hosts: string[] = []
+  const w = world(on, url => {
+    hosts.push(url.hostname)
+    if (hosts.length === 1) {
+      files['/proc/net/route'] = ROUTE.replace('010200C0', '020200C0')
+      throw new Error('连接中断')
+    }
+  })
+  await $.session.start({ cwd: '/home/me', surface: null, isInteractive: false })
+  await clock.settle()
+  expect(hosts.slice(0, 2)).toEqual(['192.0.2.1', '192.0.2.2'])
+  expect(w.calls.some(c => c.path === '/bridge/hello')).toBe(true)
+})
+
+test('WSL 读不到内核文件时用 uname 确认发行环境', { options: { token_file: TOKEN_FILE } }, async ($, on) => {
+  const clock = mock.clock(on)
+  wslFiles(on, { '/proc/net/route': ROUTE, [TOKEN_FILE]: TEST_TOKEN })
+  const w = world(on)
+  w.processOutput = '6.6-microsoft-standard-WSL2'
+  await $.session.start({ cwd: '/home/me', surface: null, isInteractive: false })
+  await clock.settle()
+  expect(w.runs).toEqual([['uname', '-r']])
+  expect(w.calls.find(c => c.path === '/bridge/hello')?.body?.cwd).toBe('\\\\wsl.localhost\\Ubuntu\\home\\me')
+})
+
+for (const via of ['192.0.2.9', '']) {
+  test(via ? 'WSL 路由表空时用 ip route' : 'WSL 两处都查不到网关时用配置地址', { options: { token_file: TOKEN_FILE } }, async ($, on) => {
+    const clock = mock.clock(on)
+    wslFiles(on, { '/proc/sys/kernel/osrelease': 'microsoft', [TOKEN_FILE]: TEST_TOKEN })
+    const origins: string[] = []
+    const w = world(on, url => { origins.push(url.origin) })
+    w.processOutput = via ? 'default via ' + via + ' dev eth0' : ''
+    await $.session.start({ cwd: '/home/me', surface: null, isInteractive: false })
+    await clock.settle()
+    expect(w.runs).toEqual([['ip', '-4', 'route', 'show', 'default']])
+    expect(origins[0]).toBe('http://' + (via || '127.0.0.1') + ':8765')
+  })
+}
+
+test('WSL 自填服务地址，服务停了只连接', { options: { token_file: TOKEN_FILE, server_url: 'http://192.0.2.8:8791' } }, async ($, on) => {
+  const clock = mock.clock(on)
+  wslFiles(on, { '/proc/sys/kernel/osrelease': 'microsoft', [TOKEN_FILE]: TEST_TOKEN })
+  const origins: string[] = []
+  const w = world(on, url => { origins.push(url.origin) })
+  await $.session.start({ cwd: '/home/me', surface: null, isInteractive: false })
+  await clock.settle()
+  expect(origins).toEqual(['http://192.0.2.8:8791', 'http://192.0.2.8:8791'])
+  w.up = false
+  const r = await $.command.run({ command: 'ink', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  expect(r.text).toContain('请先在 Windows 上启动服务')
+  expect(w.runs).toEqual([])
 })

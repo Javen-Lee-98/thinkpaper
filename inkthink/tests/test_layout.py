@@ -268,6 +268,50 @@ def old_remap_pdf(self, mapping, n_new):
     self.pages = pages
 
 
+class BusyFileTest(unittest.TestCase):
+    """页序文件正被别的线程开着（Windows 报 PermissionError）时，读和换都等一等再试，不是直接失败。"""
+
+    def test_save_and_load_retry_when_the_file_is_busy(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "layout.json"
+            lay = layout.Layout(path, "pad", 1)
+            real_replace, calls = layout.os.replace, []
+
+            def busy_replace(a, b):
+                calls.append("replace")
+                if len(calls) <= 3:
+                    raise PermissionError(13, "Access is denied")
+                return real_replace(a, b)
+
+            with mock.patch.object(layout.os, "replace", busy_replace):
+                lay.save()
+            self.assertEqual(len(calls), 4)
+            self.assertTrue(path.exists())
+
+            real_read, reads = Path.read_text, []
+
+            def busy_read(self, *a, **k):
+                if self == path:
+                    reads.append("read")
+                    if len(reads) <= 2:
+                        raise PermissionError(13, "Access is denied")
+                return real_read(self, *a, **k)
+
+            with mock.patch.object(Path, "read_text", busy_read):
+                again = layout.Layout(path, "pad", 1)
+            self.assertEqual((len(reads), [e["key"] for e in again.pages]), (3, [e["key"] for e in lay.pages]))
+
+    def test_gives_up_after_a_while(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            lay = layout.Layout(Path(tmp) / "layout.json", "pad", 1)
+            with mock.patch.object(layout.os, "replace", side_effect=PermissionError(13, "Access is denied")), \
+                    mock.patch.object(layout.time, "sleep"):
+                with self.assertRaises(PermissionError):
+                    lay.save()
+
+
 class NotMovedUnchangedTest(unittest.TestCase):
     """没挪过页序的书（原文件的页在这本里还是原文件的先后）更新后，和 2026-11-17 以前排的一模一样：
     随机生成几千本（插空白纸、挪空白纸、删页）和几千种对齐表（加页、删页、改页；也有打乱先后的），新旧两种写法逐个比。"""

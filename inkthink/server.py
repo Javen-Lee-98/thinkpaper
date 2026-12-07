@@ -17,6 +17,8 @@ import faulthandler
 import gzip
 import hashlib
 from html import escape as escape_html
+from io import BytesIO
+import ipaddress
 import json
 import os
 import re
@@ -35,18 +37,25 @@ import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import islice
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
+from PIL import Image
 
 import backup
 import folders
 from keep import Keeper, KeepError, next_name
+import label_room
 import layout
 import pages
+import paragraphs
 import pdfsave
+from prep_reco import PreparedRecognition
 import prompt
 import inksheet
-import ocr
+import red_runs
+import relations
+import stitch
 import sketchlay
 import vocab
 import recognize
@@ -721,6 +730,11 @@ class App:
         self.cfg = load_config(Path(args.config) if args.config else ROOT / "config.json")
         self.host = args.host or self.cfg.get("host") or "0.0.0.0"
         self.port = int(args.port or self.cfg.get("port") or 8765)
+        self.data_id = self._data_id()
+        self.bridge_token = self._bridge_token()
+        self._wsl_nets = []
+        self._wsl_checked = None
+        self._wsl_lock = threading.Lock()
         self.code = self._access_code()
         self.pdf_lock = pages.FITZ_LOCK  # PyMuPDF 只能一个线程一个线程地用
         pages.FIG_DIR = self.data / "figures"  # Claude 放上来的图（figure）
@@ -735,6 +749,8 @@ class App:
         self.send_lock = threading.RLock()  # 单页选收件人到实际入队之间，不让另一次交页或换发往插进来
         self._rounds = {}  # 投递编号 -> 已经记过的进展
         self.page_lock = threading.Lock()
+        self.prep_reco = PreparedRecognition()
+        self.correction_lock = threading.Lock()  # 存页时也记更正，不能在存页锁里倒过来等文件锁。
         self.dev_seen = {}  # 设备 id -> (最近一次请求的时刻, IP)，只在内存里  # 存页面：比版本号和写文件之间不让别的请求插进来
         self._docs = {}
         self._hidden_cache = {}
@@ -753,6 +769,74 @@ class App:
         # 改电脑上的文件之前留底（覆盖前、另存前、存回 PDF 前、撤回前另留的），整个服务一个；不进每日备份（backup.DIRS 里没有它）
         self.keeper = Keeper(self.data / "keep")
         self.edit_lock = threading.RLock()  # 留底、另存、撤回一次只办一件：同一张卡片的回答不会办两次
+
+    def _data_id(self):
+        # 平板按这份数据认本子：同一个地址换了数据目录，旧笔迹不能补进来。
+        path = self.data / "data_id.txt"
+        try:
+            value = read_whole(path).strip()
+        except (FileNotFoundError, UnicodeDecodeError):
+            value = ""
+        if not re.fullmatch(r"[0-9a-fA-F]{16}", value):
+            value = secrets.token_hex(8)
+            write_whole(path, value)
+        return value
+
+    def _bridge_token(self):
+        path = self.data / "bridge_token.txt"
+        try:
+            value = read_whole(path).strip()
+        except (FileNotFoundError, UnicodeDecodeError):
+            value = ""
+        if not re.fullmatch(r"[0-9a-fA-F]{32}", value):
+            value = secrets.token_hex(16)
+            write_whole(path, value)
+        return value
+
+    def _check_document_source(self, src):
+        # 令牌本身也是 .txt，不能被「推一页」或「导入文档」当作正文送上平板。
+        try:
+            if src.samefile(self.data / "bridge_token.txt"):
+                raise ValueError("本机令牌文件不能当作文档")
+        except FileNotFoundError:
+            pass
+
+    @staticmethod
+    def _query_wsl_networks():
+        if sys.platform != "win32":
+            return []
+        script = ("Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop | "
+                  "Where-Object { $_.InterfaceAlias -like '*WSL*' } | "
+                  "Select-Object IPAddress, PrefixLength | ConvertTo-Json -Compress")
+        try:
+            result = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                                    capture_output=True, timeout=5, check=True,
+                                    creationflags=subprocess.CREATE_NO_WINDOW)
+            rows = json.loads(result.stdout)
+            if isinstance(rows, dict):
+                rows = [rows]
+            networks = [ipaddress.ip_network(f"{r['IPAddress']}/{r['PrefixLength']}", strict=False) for r in rows]
+            return [net for net in networks if net.version == 4]
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            return []
+
+    def wsl_networks(self, address):
+        # WSL 重启可能换网段。遇到陌生地址可以提前重查，但多个对话同时来只查一次。
+        with self._wsl_lock:
+            age = time.monotonic() - self._wsl_checked if self._wsl_checked is not None else float("inf")
+            if age >= 60 or (age > 10 and not any(address in net for net in self._wsl_nets)):
+                self._wsl_nets = self._query_wsl_networks()
+                self._wsl_checked = time.monotonic()
+            return self._wsl_nets
+
+    def allows_wsl(self, peer, token):
+        if not token.isascii() or not secrets.compare_digest(token, self.bridge_token):
+            return False
+        try:
+            address = ipaddress.ip_address(peer)
+        except ValueError:  # 带区域号的 IPv6（fe80::1%12）之类：不是 WSL 虚拟网的 IPv4，不放行
+            return False
+        return any(address in net for net in self.wsl_networks(address))
 
     # -- 设备：扫码打开时用访问码配对，之后用只属于这台设备的令牌；令牌只存哈希
 
@@ -873,7 +957,7 @@ class App:
             self._docs[key] = fitz.open(stream=path.read_bytes(), filetype="pdf")
         return self._docs[key]
 
-    def book_page_jpeg(self, name, i):
+    def book_page_jpeg(self, name, i, *, cache=True):
         path = self.book_path(name)
         key = hashlib.sha1(f"{name}|{path.stat().st_mtime}|{i}|{RENDER_PX}".encode()).hexdigest()[:20]
         cached = self.data / "cache" / f"{key}.jpg"
@@ -883,7 +967,8 @@ class App:
             page = self._doc(name)[i]
             zoom = RENDER_PX / page.rect.width
             data = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False).tobytes("jpg", jpg_quality=88)
-        cached.write_bytes(data)
+        if cache:
+            cached.write_bytes(data)
         return data
 
     def book_text(self, name, i):
@@ -906,18 +991,18 @@ class App:
     BOARD_ID = re.compile(r"^[0-9a-f]{8}$")
 
     def boards(self, strict=False):
-        """登记着的各个文件夹的推送本子（按建立的先后）。文件不在、坏了是空的。
-        strict：读了要接着改写登记的地方用——文件在却读不出来（一时打不开、坏了）就报错，不当成空的
-        （当成空的再写回去，登记着的别的推送本子就没了）。"""
+        """登记着的各个文件夹的推送本子（按建立的先后）。文件不在、坏了（读不出、内容不是列表）是空的。
+        strict：读了要接着改写登记的地方用——文件在却读不出列表就报错，不当成空的写回去（登记着的别的推送本子就没了）。"""
         f = self.data / "notebooks" / "boards.json"
         try:
             items = json.loads(read_whole(f)) if f.exists() else []
         except (OSError, ValueError):
-            if strict:
-                raise ValueError("推送本子的登记一时读不出来，这次没动它；稍后再试")
-            return []
-        return [b for b in items if isinstance(b, dict) and isinstance(b.get("id"), str) and self.BOARD_ID.match(b["id"])] \
-            if isinstance(items, list) else []
+            items = None
+        if isinstance(items, list):
+            return [b for b in items if isinstance(b, dict) and isinstance(b.get("id"), str) and self.BOARD_ID.match(b["id"])]
+        if strict:
+            raise ValueError("推送本子的登记一时读不出来，这次没动它；稍后再试")
+        return []
 
     def _save_boards(self, items):
         f = self.data / "notebooks" / "boards.json"
@@ -1099,6 +1184,7 @@ class App:
         src = Path(src)
         if not src.is_file():
             raise ValueError(f"找不到文件：{src}")
+        self._check_document_source(src)
         if fitz is None:
             raise ValueError("没有安装 PyMuPDF，不能推送页面")
         ext = src.suffix.lower()
@@ -1291,6 +1377,7 @@ class App:
         src = Path(src) if src else self.original_of(name)  # 没记原文件、原文件不在了：用导入时另存的原件
         if not src or not src.is_file():
             raise ValueError("找不到这本的原文件（只有从电脑上的文件导入的才能更新）")
+        self._check_document_source(src)
         kept_copy = src.parent.resolve() == (self.books / "_原件").resolve()
         other_file = not info or Path(info["src"]).resolve() != src.resolve()
         named_after_source = not info or Path(info["src"]).stem == Path(name).stem
@@ -1596,6 +1683,7 @@ class App:
         src = Path(src)
         if not src.is_file():
             raise ValueError(f"找不到文件：{src}")
+        self._check_document_source(src)
         if src.suffix.lower() not in IMPORT_EXT:
             raise ValueError(f"不支持的文件类型：{src.suffix}（仅支持 {IMPORT_KINDS}）")
         same = self.book_of_source(src) if register and not as_new else None
@@ -1679,7 +1767,7 @@ class App:
                         break
                 if dest is None:
                     dest = f'p{len(idx["pages"]):04d}'
-                    item = {"type": "write", "id": uuid.uuid4().hex, "full": True, "origin": origin, "text": a["text"]}
+                    item = {"type": "write", "id": uuid.uuid4().hex, "full": True, "origin": origin, "text": pages.answer_text(a)}
                     entry = {"items": [item], "author": author, "t": int(time.time() * 1000), "fullId": item["id"], "fullKey": dest}
                     pending = self._key_file(board, dest, ".pending.json")
                     write_whole(pending, json.dumps([entry], ensure_ascii=False))
@@ -1730,7 +1818,7 @@ class App:
                 it["local"] = True
         return items
 
-    def _nb_dir(self, nb):
+    def _nb_dir(self, nb, *, create=True):
         if nb == "scratch":
             d = self.data / "notebooks" / nb
         elif self.kind_of(nb) == "board":
@@ -1744,13 +1832,13 @@ class App:
             name = nb[5:]
             self.book_path(name)
             d = self.data / "notebooks" / ("book-" + hashlib.sha1(name.encode()).hexdigest()[:12])
-            d.mkdir(parents=True, exist_ok=True)
-            meta = d / "meta.json"
-            if not meta.exists():
-                meta.write_text(json.dumps({"book": name}, ensure_ascii=False), "utf-8")
         else:
             raise KeyError(f"没有这个本子：{nb}")
-        d.mkdir(parents=True, exist_ok=True)
+        if create:
+            d.mkdir(parents=True, exist_ok=True)
+            meta = d / "meta.json"
+            if nb.startswith("book:") and not meta.exists():
+                meta.write_text(json.dumps({"book": nb[5:]}, ensure_ascii=False), "utf-8")
         return d
 
     # -- 自己新建的空白本子（随笔、想法、读书笔记……）
@@ -1992,8 +2080,8 @@ class App:
 
     # -- 本子设置（本子目录下 settings.json）：目前只有新建本子的纸张方向
 
-    def setting(self, nb, key, default=None):
-        f = self._nb_dir(nb) / "settings.json"
+    def setting(self, nb, key, default=None, *, create=True):
+        f = self._nb_dir(nb, create=create) / "settings.json"
         return (json.loads(read_whole(f)) if f.exists() else {}).get(key, default)
 
     def is_local(self, nb):
@@ -2213,8 +2301,8 @@ class App:
 
     # -- 页面顺序：显示的第几页是什么（见 layout.py）
 
-    def layout_of(self, nb):
-        kind, d = self.kind_of(nb), self._nb_dir(nb)
+    def layout_of(self, nb, *, create=True):
+        kind, d = self.kind_of(nb), self._nb_dir(nb, create=create)
         if kind == "book":
             with self.pdf_lock:
                 n = len(self._doc(nb[5:]))
@@ -2458,6 +2546,24 @@ class App:
     def load_page(self, nb, i):
         return self.page_with_key(nb, i)[1]
 
+    def number_submitted_reads(self, nb, key, page):
+        missing = [r for r in page.get("reads") or [] if isinstance(r, dict) and isinstance(r.get("fix"), dict) and not r.get("pid")]
+        if not missing:
+            return
+        # 只有显式交稿才补旧更正的段号。重新拿锁读当前文件，避免覆写这期间又存的笔迹。
+        with self.page_lock:
+            path = self._key_file(nb, key)
+            if path.exists():
+                current = json.loads(path.read_text("utf-8"))
+                if paragraphs.number_reviews(current.get("reads") or []):
+                    write_whole(path, json.dumps(current, ensure_ascii=False))
+                # 交稿快照只能引用真正分到那条读法上的号；两次读盘之间撤销或改动的留给下次。
+                assigned = {r["fix"]["id"]: r["pid"] for r in current.get("reads") or [] if isinstance(r, dict)
+                            and isinstance(r.get("fix"), dict) and r["fix"].get("id") and r.get("pid")}
+                for r in missing:
+                    if r["fix"].get("id") in assigned:
+                        r["pid"] = assigned[r["fix"]["id"]]
+
     def page_with_key(self, nb, i):
         """第 i 页的键和页面数据（JSON 文本）：页序只读一次，键和数据一定是同一页的（平板据此记住手上这一页是哪一页，存的时候按键存）。"""
         key = self.page_key(nb, i)
@@ -2524,15 +2630,18 @@ class App:
                         raise PageGone(f"这一页已不存在，刚写的字已另存在电脑上：data/conflicts/{keep.name}")
             else:
                 f = self._page_file(nb, i)
-            cur = {}
-            if f.exists():
-                try:
-                    cur = json.loads(f.read_text("utf-8"))
-                except ValueError:
-                    cur = {}
+            before = f.read_text("utf-8") if f.exists() else None
+            try:
+                cur = json.loads(before) if before else {}
+            except ValueError:
+                cur = {}
             cur_rev, cur_by = int(cur.get("rev") or 0), cur.get("by") or ""
             base = page.get("rev")
             if isinstance(base, int) and base != cur_rev and cur_by != client:
+                if content_of(page) == content_of(cur):
+                    # 同一份内容又来了一次：上一次其实存上了，只是平板没等到回话（页面被切走、关掉了），重开后拿着留的那份来补存。
+                    # 不算别的设备改过，也不用再写；版本号不动。
+                    return {"rev": cur_rev, "at": None if deleted else at, "deleted": deleted, "key": key, "gen": gen_now, "unchanged": True}
                 keep = self._keep_aside(f, body)
                 where = self.page_label(nb, at) if at is not None else f"《{self.nb_title(nb)}》里删掉的一页"
                 print(f"[冲突] {where} 在别的设备上改过了；这份另存为 {keep.name}")
@@ -2551,11 +2660,32 @@ class App:
                         if exists:
                             a["moved"] = dest
                             a.pop("spread", None)
+            # 正在路上的旧存页可能还没收到确认事件。撤销过的读法也带回 cardId，不能把它又确认一次。
+            cards = [r for r in cur.get("reads") or [] if isinstance(r, dict) and r.get("cardId")
+                     and (r.get("fix") or {}).get("id") == r["cardId"]]
+            if cards:
+                paragraphs.apply_card_reviews(page, cards)
             page["rev"], page["by"] = cur_rev + 1, client
             tmp = f.with_suffix(".tmp")
             tmp.write_text(json.dumps(page, ensure_ascii=False, separators=(",", ":")), "utf-8")
+            known = {r["fix"]["id"] for r in cur.get("reads") or [] if isinstance(r, dict)
+                     and isinstance(r.get("fix"), dict) and r["fix"].get("id")}
+            changes = [r for r in page.get("reads") or [] if isinstance(r, dict) and isinstance(r.get("fix"), dict)
+                       and r["fix"].get("id") and r["fix"]["id"] not in known]
             os.replace(tmp, f)
+            if changes:
+                try:
+                    self.add_corrections({"nb": nb, "questions": [r["fix"] for r in changes]}, changes)
+                except Exception:
+                    # 两份要一起存好才算成功。还原页面版本，让平板照原来的存页路径重试。
+                    if before is None:
+                        f.unlink()
+                    else:
+                        write_whole(f, before)
+                    raise
             self.schedule_paper(nb)
+            if not deleted:
+                self.prep_reco.saved(f, cur.get("strokes") or [], page["strokes"])
             if deleted:
                 print(f"[存页] 《{self.nb_title(nb)}》里删掉的一页（{key}）上又写了字：存进了那一页，还原后能看到")
             result = {"rev": page["rev"], "at": None if deleted else at, "deleted": deleted, "key": key, "gen": gen_now}
@@ -2633,6 +2763,52 @@ class App:
             print(f"[纸] 《{self.nb_title(nb)}》的原稿、往来稿没导出：{e}")
             return None
 
+    def pad_pdf(self, nb, scope, i=None, key=None, mode="all"):
+        """给平板拿走的 PDF（存到平板，2026-11-24）：锁内按同一份页序取笔迹和底图；锁外生成，不留下底图缓存、往来稿或本子文件。
+        画法和往来稿一样（pages.export_pdf）：纸面照平板上看到的样子——收着的长回答是圈号，摊在纸上的照样摊着——
+        保留全部时每页的长回答全文另跟一页。"""
+        if mode not in COPY_MODES:
+            raise ValueError("复制选项无效，请重新选择")
+        if not nb or scope not in ("nb", "page"):
+            raise ValueError("请选择本子和要存的页")
+        items = []
+        with self.file_lock, self.page_lock:
+            if nb not in self.nb_ids():
+                raise KeyError(f"没有这个本子：{nb}")
+            lay = self.layout_of(nb, create=False)
+            blank = self.blank_nb(nb)
+            indices = range(len(lay.pages))
+            if scope == "page":
+                if key:
+                    if not layout.KEY_RE.fullmatch(key):
+                        raise ValueError("页面信息已过期，请刷新重试")
+                    i = lay.index_of(key)
+                    if i is None:
+                        raise ValueError(PAGE_DELETED)
+                elif i is None or not str(i).isascii() or not str(i).isdecimal():
+                    raise ValueError("页码无效")
+                i = int(i)
+                if i not in indices:
+                    raise ValueError(f"没有第 {i + 1} 页")
+                indices = [i]
+            for idx in indices:
+                entry = lay.entry(idx)
+                src = lay.path.parent / (layout.file_stem(entry["key"]) + ".json")
+                page = copy_page_data(json.loads(src.read_text("utf-8")) if src.exists() else {}, mode)
+                if not pages.has_ink(page) and not page["ai"]:
+                    if scope == "nb":
+                        continue
+                    if blank:
+                        raise ValueError("这一页还没有写东西")
+                base_h, bg = self.page_base(nb, idx, page, lay=lay, cache=False)
+                items.append((page, base_h, bg, idx + 1))
+        if not items:
+            raise ValueError("这本还没有写过东西的页")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "thinkpaper.pdf"
+            pages.export_pdf(items, out, ai=mode == "all", blank=blank)
+            return out.read_bytes()
+
     def export_stale_papers(self):
         """服务启动时：上次导出之后改过的本子补导一遍（比本子目录里页面文件和往来.pdf 的修改时间）。"""
         if not self.paper_dir:
@@ -2640,7 +2816,9 @@ class App:
         for it in self.notebooks():
             nb = it["id"]
             try:
-                files = [f for f in self._nb_dir(nb).glob("*.json") if f.name not in ("seen.json", "settings.json")]
+                # 只看页面文件：记「哪条更正说过了」「确认过的词」的两种文件变了，纸没变，不用补导
+                files = [f for f in self._nb_dir(nb).glob("*.json")
+                         if f.name not in ("seen.json", "settings.json", "confirmed-terms.json") and not f.name.endswith(".read-sent.json")]
                 newest = max((f.stat().st_mtime for f in files), default=0)
                 out = self.paper_folder(nb) / "往来.pdf"
                 if newest and (not out.exists() or out.stat().st_mtime < newest):
@@ -2857,7 +3035,7 @@ class App:
         sub_id = now.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
         d = self.data / "submissions" / sub_id
         d.mkdir(parents=True)
-        # 这一页的图：消息里列的就是它，Claude 给的 box 也按它的像素算。以前平板另画的整页概览（overview）不再要，旧页面发来了也不存
+        # 保留平板原截图；拼接总览按同一范围、比例另画。
         (d / "crop.jpg").write_bytes(base64.b64decode(cr))
         nb, i = str(req.get("nb") or "scratch"), int(req.get("page") or 0)
         meta = {k: v for k, v in req.items() if k not in ("images", "reader_context")}
@@ -2865,31 +3043,156 @@ class App:
                     created=now.isoformat(timespec="seconds"), role=self.page_role(nb, i, reader or meta.get("target")))
         page = json.loads(self.load_page(nb, i))
         groups = meta.get("groups") or []
+        if not snapshot:
+            self.number_submitted_reads(nb, meta["page_key"], page)
         only = meta.get("only") and not snapshot
+        if "label_missing" in meta:
+            # 过期页面或重发请求可能带旧编号；只认这一轮实际提交的组。
+            missing = meta["label_missing"]
+            ids = {s for s in missing if isinstance(s, str) and re.fullmatch(r"g[0-9]+", s)} if isinstance(missing, list) else set()
+            meta["label_missing"] = [g["id"] for g in groups if g.get("id") in ids and (not only or g.get("inSel"))]
         for g in groups:
             g.pop("aside", None)  # 只对本次未圈中的红笔生效，不认平板带来的标记。
+            g.pop("ocr", None)  # 重发旧请求时也只保存 Windows 读法。
+            g.pop("reco_join", None)
+            g.pop("reco_join_more", None)
+            g.pop("reco_fraction", None)
+            g.pop("run_of", None)  # 一句红笔、单独的红色记号由服务按这一页现算（red_runs），不认平板带来的
+            g.pop("lone_mark", None)
+            g.pop("bare_old", None)
+            g.pop("bare", None)  # 只是记号、没有字的红笔由服务按形状和位置现算（relations.describe），不认平板带来的
+        meta.pop(red_runs.EVIDENCE_KEY, None)  # 证据只由服务按这一刻的页面现算（下面），不认请求里带来的
+        meta.pop("kind", None)  # 单页交的记录不带整本那两个键：请求带来的也扔掉，免得以后被当成整本记录读（2026-12-03）
+        meta.pop("pages", None)
+        # 平板交来的分组和服务器上存的这一页对不上（还在的笔有的不在任何对得上的组里，pages.sent_groups 丢了那组）时，
+        # 排出来的版面缺了东西（2026-12-03 独立审查查出），下面存证据、跟着算都要看它。
+        # 平板多出服务器上没有的组、撤销了还没存的擦除、一笔报在两组里、组里的笔挪过，也算对不上（批三后半 A，见 tablet_match）。
+        mine = pages.sent_groups(groups, page)
+        whole, versions = tablet_match(groups, page, mine)
+        # 一句红笔：同一句里有一组回答过，别的组也算回答过（老规矩，2026-11-27），答它的那次交稿存了证据的还要那时同一行、
+        # 笔没改过（2026-12-03）。要在挑认字、挑字帖之前。这一次的分组对不上时，现在的组靠不住（第 ③ 条、来源答全都核不了），
+        # 存了证据的那几次不让跟着算，没证据的旧记录照老规矩（第二轮审查后加）。
+        sent, evidence = self.sent_records(meta["page_key"])
+        if not whole:
+            recorded = evidence
+
+            def evidence(sub_id):
+                return None if recorded(sub_id) is None else {}
+        red_runs.extend_answered(groups, page, sent, evidence)
+        for g in groups:
             if only and not g.get("inSel") and prompt.asking(g):
                 g["aside"] = True
         if only:
             meta.pop("verdicts", None)
+        meta.pop("zooms", None)
+        meta.pop("stitch", None)
+        meta.pop("window", None)
+        viewport = meta.pop("viewport", None)
+        crop = label_room.image_crop(meta)
+        click = None
+        if not (snapshot or only) and viewport and all(isinstance(crop.get(k), (int, float)) for k in ("x0", "y0", "x1", "y1")):
+            click = stitch.click_window(viewport, [crop[k] for k in ("x0", "y0", "x1", "y1")])
+        meta.pop("relations", None)
+        meta.pop("paragraphs", None)
+        meta.pop("unread", None)
+        meta.pop("unread_more", None)
+        crop_scale = (meta.get("crop") or {}).get("scale", 1)
+        zoom_needed = not snapshot and isinstance(crop_scale, (int, float)) and 0 < crop_scale < .75
+
+        reco_stats = {}
+        layout = None if snapshot else relations.page_layout(groups, mine)
+        # 交稿那一刻的证据，以后的回答认「一句红笔跟着算答过」只认它（2026-12-03 用户点了头）。快照也存：回答可以答快照。
+        # 分组对不上（上面的 whole）时存读不出的记号，以后不让任何组跟着这一次算（2026-12-03 独立审查查出）。
+        meta[red_runs.EVIDENCE_KEY] = self.red_evidence(groups, mine, layout) if whole else {"v": 1, "failed": True}
 
         def run_reco():
             start = time.perf_counter()
-            self.attach_reco(nb, i, groups, only=lambda g: g.get("inSel") or prompt.asking(g), page=page)
+            self.attach_reco(nb, i, groups, only=lambda g: g.get("inSel") or prompt.asking(g), page=page,
+                             join_limit=0 if snapshot else inksheet.MAX_JOINS, key=meta["page_key"], stats=reco_stats,
+                             layout=layout)
             return time.perf_counter() - start
 
         t0 = time.perf_counter()
-        with ThreadPoolExecutor(max_workers=1) as pool:
+        with ThreadPoolExecutor(max_workers=2) as pool:
             reco = pool.submit(run_reco)
+            matched = mine.copy()
+            for g in groups:
+                sent = g.pop("version", None)
+                if sent and (snapshot or not page.get("reads")):
+                    # 只需给将来的回读留版本时，直接用画图的平板那一份。
+                    g["version"] = sent
+                elif g["id"] in mine:
+                    saved = versions[g["id"]] if g["id"] in versions else paragraphs.version(mine[g["id"]])
+                    if sent is not None and sent != saved:
+                        matched.pop(g["id"], None)
+                    g["version"] = sent if sent is not None else saved
+                elif sent:
+                    g["version"] = sent
+            plan = None
+            verdicts = meta.get("verdicts") or []
+            blank = self.blank_nb(nb)
+            since, first = 0, True
+            if blank or page.get("reads"):
+                since, first = self.page_baselines(nb, reader or meta.get("target")).get(meta["page_key"], (0, True))
+            rows = [] if snapshot else paragraphs.table(page, groups, matched, crop, only, since, layout=layout)
+            if rows:
+                meta["paragraphs"] = rows
+            omit = {r["group"] for r in rows if not r["keep"]}
+            frames = {r["group"]: dict(id=r["pid"], bbox=r["bbox"]) for r in rows if r["pid"]}
+            if blank:
+                detail = [r["group"] for r in rows if r["pid"] and r["keep"]]
+                plan = stitch.plan(page, groups, mine, crop, since if first is False else None, only, verdicts, click, omit, detail)
+            drawings = None
+            if plan:
+                meta["stitch"] = plan
+                base_h, bg = self.page_base(nb, i, page)
+                drawings = pool.submit(stitch.render, plan, d, crop, page, groups, mine, base_h, bg, verdicts, frames)
+            elif click:
+                meta["window"] = click
+                base_h, bg = self.page_base(nb, i, page)
+                drawings = pool.submit(stitch.render_window, click, d, page, groups, base_h, bg, verdicts, self.blank_nb(nb))
+            elif zoom_needed:
+                drawings = pool.submit(self.attach_zooms, meta, page, d)
+            if frames and not plan:
+                labels = [g for g in groups if g["id"] not in frames and (not only or g.get("inSel"))]
+                labels += list(frames.values()) + [v for v in verdicts if v.get("bbox")]
+                base = b64_of(imgs.get("base"))
+                if base:
+                    with Image.open(BytesIO(base64.b64decode(base))) as src:
+                        image = src.convert("RGB")
+                    meta["label_missing"] = pages.paint_submission_labels(image, page, labels, crop)
+                    image.save(d / "crop.jpg", quality=92)
+                else:
+                    base_h, bg = self.page_base(nb, i, page)
+                    with Image.open(d / "crop.jpg") as src:
+                        size = src.size
+                    clip = [crop[k] for k in ("x0", "y0", "x1", "y1")]
+                    meta["label_missing"] = pages.render_page(page, str(d / "crop.jpg"), base_h, bg, labels,
+                        crop["scale"], clip, blank=blank, pixel_size=size)
             sheet_start = time.perf_counter()
-            picked = inksheet.pick(groups, page)
-            self.attach_lines(groups, dict(picked))
-            self.attach_sheet(groups, picked, d / "sheet.png")
+            picked = inksheet.pick(groups, page, mine)
+            if omit:
+                picked = [(gid, ss) for gid, ss in picked if gid not in omit]
+            options = {"sheet_ids": set(plan["sheet"])} if plan else {}
+            meta["sheets"], meta["sheet_omitted"] = self.attach_sheet(picked, d / "sheet.png", **options)
+            shown = {gid for s in meta["sheets"] for gid in s["groups"]}
             sheet_time = time.perf_counter() - sheet_start
             reco_time = reco.result()
+            red_runs.lone_marks(groups)  # 单独的红勾、一短道线不算问题（2026-11-27 用户定）；要用本机认的字，所以在认完以后
+            if not snapshot:  # 黑字也交读法（2026-11-27 用户定）：列出还没有读法的组，AI 这次一起交
+                unread, more = unread_groups(groups, rows, mine, only)
+                if unread:
+                    meta["unread"], meta["unread_more"] = unread, more
+            self.attach_lines(groups, dict(picked), shown)
+            if drawings:
+                result = drawings.result()
+                if not plan and not click:
+                    meta["zooms"] = result
         elapsed = time.perf_counter() - t0
+        meta["reco_prepared"] = reco_stats.get("prepared", [])
         if elapsed > 1:
-            print(f"[认字] 并行总计 {elapsed:.1f} 秒（Windows 识别 {reco_time:.1f} 秒，字帖和 PP-OCR {sheet_time:.1f} 秒）")
+            print(f"[认字] Windows 识别 {reco_time:.1f} 秒，存着的读法用了 {len(meta['reco_prepared'])} 组、"
+                  f"现认 {reco_stats.get('live', 0)} 组，字帖 {sheet_time:.1f} 秒")
         meta.pop("cards", None)  # 卡片由服务端按存好的这一页挑，不认平板发来的
         me, who_cache = reader or meta.get("target") or "", {}
         if not snapshot and not only:  # 整页交时，每张长回答卡片的红字随卡片图一起交。
@@ -2899,8 +3202,15 @@ class App:
         shown = pages.ai_shown(page)
         self.mark_others(meta, page, me, who_cache, shown)
         self.mark_note_reds(page, meta.get("groups") or [])  # 红笔写在纸上的短批注上：书写过程里写明是哪条（2026-11-18）
+        if mine and meta.get("include_process", True):
+            found = {}
+            meta["relations"] = relations.describe(groups, mine, relations.blue_targets(page), found, printed=not self.blank_nb(nb))
+            if found.get("bare"):  # 这个对话以前见过的旧记号不再点进那一句（见 mark_bare）
+                seen, first_time = self.page_baselines(nb, reader or meta.get("target")).get(meta["page_key"], (0, True))
+                mark_bare(groups, found, None if first_time else seen)
         book_text = self.page_text(nb, i)
-        meta["corrections"] = self.corrections_for(meta.get("groups") or [], (book_text,))
+        meta["read_fixes"] = [] if snapshot else self.pending_read_fixes(nb, meta["page_key"], page, groups, only)
+        meta["corrections"] = self.corrections_for(groups, (book_text,), nb=nb)
         meta["vocab"] = self.vocab_for(nb, reader or meta.get("target") or "", book_text)
         if not snapshot:  # 之前采纳了、Claude 还没回报改成了没有的修改：这次消息里列出来（B 组⑤）
             meta["owed"] = self.owed_for(meta.get("target") or "", skip={v.get("ref") for v in meta.get("verdicts") or [] if isinstance(v, dict)})
@@ -2925,8 +3235,9 @@ class App:
     def submission_message(self, meta, d, reader, book_text):
         nb, i = meta["nb"], meta["page"]
         paths = {"crop": str(d / "crop.jpg")}
-        if (d / "sheet.png").is_file():
-            paths["sheet"] = str(d / "sheet.png")
+        files = (inksheet.sheet_path(d / "sheet.png", k) for k in range(1, inksheet.MAX_SHEETS + 1))
+        paths["sheets"] = [str(p) for p in files if p.is_file()]
+        paths["zooms"] = [str(d / z["file"]) for z in meta.get("zooms", [])]
         e = self.page_entry(nb, i) if nb.startswith("book:") else {}
         src = (str(self.book_path(nb[5:])), e["pdf"] + 1) if "pdf" in e else None
         return prompt.build_message(meta, paths, self.page_label(nb, i, reader), book_text,
@@ -2979,7 +3290,8 @@ class App:
         by（2026-11-17）：给了收消息的对话 me、那张卡片（原来的回答或短批注）是别的对话写的：怎么称呼那个对话（消息里不说成「你之前的回答」）。"""
         out, cache = [], {} if cache is None else cache
         for it, marks in pages.cards_to_send(page):
-            img = d / f"{prefix}card-{it.get('n') or len(out) + 1}.png"
+            suffix = "-" + it["tier"] if any(c["id"] == it.get("id") for c in out) else ""
+            img = d / f"{prefix}card-{it.get('n') or len(out) + 1}{suffix}.png"
             try:
                 pages.render_card(it, marks, str(img))
             except Exception as e:  # noqa: BLE001 - 画不出来就不附这张卡片（红字留着，下次再交）
@@ -2999,6 +3311,47 @@ class App:
         if d.parent != (self.data / "submissions").resolve() or not (d / "meta.json").exists():
             raise KeyError(f"没有这次投递：{sub_id}")
         return json.loads((d / "meta.json").read_text("utf-8"))
+
+    def sent_records(self, page_key):
+        """给 red_runs.extend_answered 的 (sent, evidence)：某一次交稿交上去的这一页的笔迹 id（red_runs.sent_ids），和那一次存的
+        这一页的证据（red_runs.record_evidence）。同一次交稿只读一次记录，两样从同一次读取里取（2026-12-03 独立审查查出：分两次读，
+        第二次读出错时会走成老规矩）。读不出的：笔号给 None（不往外推），证据给 {}（不认，绝不退回老规矩）。"""
+        cache, failed = {}, object()
+
+        def load(req):
+            key = str(req)
+            if key not in cache:
+                try:
+                    cache[key] = self.load_submission(key)
+                except Exception:
+                    cache[key] = failed
+            return cache[key]
+
+        def sent(req):
+            meta = load(req)
+            return None if meta is failed else red_runs.sent_ids(meta, page_key)
+
+        def evidence(req):
+            meta = load(req)
+            return {} if meta is failed else red_runs.record_evidence(meta, page_key)
+        return sent, evidence
+
+    def sent_strokes(self, page_key):
+        """sent_records 的笔号那一半（测试、工具对照用；交稿走 sent_records，一次交稿只读一次）。"""
+        return App.sent_records(self, page_key)[0]
+
+    def sent_evidence(self, page_key):
+        """sent_records 的证据那一半（测试、工具对照用；交稿走 sent_records，一次交稿只读一次）。"""
+        return App.sent_records(self, page_key)[1]
+
+    @staticmethod
+    def red_evidence(groups, strokes, layout=None):
+        """交稿那一刻这一页红笔的证据（red_runs.layout_evidence）。算的时候出错，存一个读不出的记号：这一次以后不让任何组跟着算，
+        不退回老规矩（「没有证据」只留给这一批上线以前的记录）。"""
+        try:
+            return red_runs.layout_evidence(groups, strokes, layout)
+        except Exception:
+            return {"v": 1, "failed": True}
 
     def latest_submission_for(self, sid):
         subs = sorted((self.data / "submissions").iterdir(), reverse=True)
@@ -3107,21 +3460,26 @@ class App:
 
     @staticmethod
     def answer_cover(page):
-        """每一笔有哪些没被划掉的蓝字指着；和平板 answeredIds 一样同时看 on、on2。"""
+        """每一笔有哪些没被划掉的蓝字指着；和平板 answeredIds 一样同时看 on、on2（坏样子跳过，见 red_runs.answer_ids）。"""
         cover = {}
         for a in page.get("ai") or []:
             if isinstance(a, dict) and not a.get("dismissed"):
-                for x in list(a.get("on") or []) + list(a.get("on2") or []):
+                for x in red_runs.answer_ids(a):
                     cover.setdefault(x, []).append(a)
         return cover
 
     def answered_elsewhere(self, groups, cover, me, cache):
-        """回答过的红笔里，每一笔都被其他对话的蓝字指着才标明作者；只有 faded 或作者不明时只写「回答过」。"""
+        """回答过的红笔里，每一笔都被其他对话的蓝字指着才标明作者；只有 faded 或作者不明时只写「回答过」。
+        跟着同一句里另一组算回答过的（run_of，red_runs.extend_answered）按那一组的笔看是谁答的。"""
+        by_id = {g.get("id"): g for g in groups if isinstance(g, dict)}
         for g in groups:
-            if not (isinstance(g, dict) and g.get("red") and g.get("answered") and isinstance(g.get("ids"), list) and g["ids"]):
+            if not (isinstance(g, dict) and g.get("red") and g.get("answered")):
+                continue
+            ids = (by_id.get(g.get("run_of")) or {}).get("ids") if g.get("run_of") else g.get("ids")
+            if not (isinstance(ids, list) and ids):
                 continue
             kinds = set()
-            for x in g["ids"]:
+            for x in ids:
                 items = cover.get(x)
                 if not items:
                     kinds.add(None)
@@ -3153,7 +3511,7 @@ class App:
                     by.append(None)
                     continue
                 other = self.who_wrote(it, me, cache)[0] == "other"
-                segs = [self.who_wrote(m, me, cache)[0] == "other" for m in pages.more_of(it)] if it.get("type") == "write" else []
+                segs = [self.who_wrote(m, me, cache)[0] == "other" for m in pages.card_replies(it)] if it.get("type") == "write" else []
                 by.append({"other": other, "more": segs} if other or any(segs) else None)
             if any(by):
                 meta["prev_by"] = by
@@ -3207,41 +3565,124 @@ class App:
                 out[i] = n
         return out
 
-    def attach_reco(self, nb, i, groups, only=None, page=None):
+    def attach_zooms(self, meta, page, directory):
+        nb, i, groups = meta["nb"], meta["page"], meta.get("groups") or []
+        # 只有这个对话确实看过这页，才用它看到的最后一笔作界线；别的对话看过不算。
+        since, first = self.page_baselines(nb, meta.get("target")).get(meta["page_key"], (0, True))
+        mine = pages.sent_groups(groups, page)
+
+        def fresh(g):
+            return first is False and (g.get("t0") or 0) > since
+
+        def old_mark(g):
+            # 早先画的红色下划线、长线常常一直标着「还要回答」（没有蓝字指着它）。在一页真实的纸上，这样几条线散在各处，
+            # 把放大的范围拉成了大半页（2026-11-25 只读地验过）。这个对话看过的旧记号不再拉放大图；新画的、第一次交的照算。
+            return first is False and not fresh(g) and inksheet.mark_only(mine.get(g["id"]) or [])
+
+        omit = {r["group"] for r in meta.get("paragraphs", []) if not r["keep"]}
+        important = [g for g in groups if g["id"] not in omit and (fresh(g) or (prompt.asking(g) and not old_mark(g)))]
+        if not important:
+            return []
+        ranked = inksheet.priority(important, mine)
+        if not ranked:
+            return []
+        base_h, bg = self.page_base(nb, i, page)
+        blank = self.blank_nb(nb)
+        paper = pages.paper_rect(page, base_h, blank=blank)
+        visible = [g for g in groups if g["id"] in mine]
+        boxes = {g["id"]: g["bbox"] for g in visible}
+        manifest = []
+        blocks = inksheet.zoom_blocks(ranked, boxes, paper, meta["crop"]["scale"])
+        views = [(clip, scale, None) for clip, scale in islice(blocks, 2)]
+        with pages.shared_views(page, base_h, bg, blank, views, submission_ink=False) as shared:
+            for k, (clip, scale, _) in enumerate(views):
+                labels = [g for g in visible if pages.box_dist(g["bbox"], clip) == 0 and (not meta.get("only") or g.get("inSel"))]
+                marks = [v for v in meta.get("verdicts") or [] if v.get("bbox") and pages.box_dist(v["bbox"], clip) == 0]
+                name = "zoom-2.png" if manifest else "zoom.png"
+                missing = pages.render_page(page, str(directory / name), base_h, bg, labels + marks, scale, clip,
+                                            blank=blank, zoom=True, prepared=shared[k])
+                manifest.append({"file": name, "clip": clip, "scale": scale, "groups": [g["id"] for g in labels], "label_missing": missing})
+        return manifest
+
+    def attach_reco(self, nb, i, groups, only=None, page=None, join_limit=0, *, key=None, stats=None, layout=None):
         """给笔迹分组加上本机手写识别的候选（g["reco"]）。
 
         groups 是平板发来的（或服务端算的）分组；和服务器上存的这一页对得上的才认（pages.sent_groups）。
-        认之前判断中文还是英文，判出的语种放进 g["reco_lang"]（recognize.choose）。
+        判出的语种放进 g["reco_lang"]（recognize.choose）。返回实际送去合认的串数，几页一起交时共用名额。
         """
         if not recognize.AVAILABLE or not groups:
-            return
-        if page is None:
-            page = json.loads(self.load_page(nb, i))
-        mine = pages.sent_groups([g for g in groups if not only or only(g)], page)
-        reco = recognize.recognize_lang(list(mine.items()))
+            return 0
+        with self.prep_reco.foreground(self._key_file(nb, key or self.page_key(nb, i))):
+            if page is None:
+                page = json.loads(self.load_page(nb, i))
+            selected = [g for g in groups if not only or only(g)]
+            candidates = inksheet.priority(selected, pages.sent_groups(selected, page), text_only=True)
+            chains = []
+            if join_limit:
+                if layout is None:
+                    layout = relations.page_layout(groups, pages.sent_groups(groups, page))
+                chains = inksheet.join_chains(groups, candidates[:recognize.MAX_GROUPS], join_limit, layout=layout)
+            joined = [(tuple(ids), strokes) for ids, strokes in chains]
+            reco = self.prep_reco.recognize(candidates, joined, stats)
         for g in groups:
             if g.get("id") in reco:
                 g["reco"], g["reco_lang"] = reco[g["id"]]["text"], reco[g["id"]]["lang"]
+        by_id = {g["id"]: g for g in groups}
+        blocks = {row["ref"]: row for row in layout["rows"]} if chains else {}
+        for ids, _ in chains:
+            result = reco.get(tuple(ids))
+            host = by_id[blocks[ids[-1]]["gid"]]
+            if not result:
+                continue
+            joined = {**result, "with": ids[:-1]}
+            if any(":" in ref for ref in ids):
+                members = [blocks[ref] for ref in ids]
+                box = members[0]["box"]
+                for row in members[1:]:
+                    box = pages.union(box, row["box"])
+                joined.update(n=sum(len(row["strokes"]) for row in members), bbox=list(map(round, box)))
+                if any(inksheet.line_layout(row["strokes"])[1] for row in members):
+                    joined["fraction"] = True
+                if ":" in ids[-1]:
+                    joined["self"] = ids[-1]
+            elif all(gid in reco for gid in ids) and result["text"][0] == "".join(reco[gid]["text"][0] for gid in ids):
+                continue
+            if "reco_join" in host:
+                host.setdefault("reco_join_more", []).append(joined)
+            else:
+                host["reco_join"] = joined
+        return len(chains)
 
-    def line_anchors(self, loc, items):
+    @staticmethod
+    def line_refs(items):
+        return {v for it in items for v in [it.get(k) for k in ("anchor", "from", "to")] + list(it.get("anchors") or [])
+                if isinstance(v, str) and LINE_ANCHOR.fullmatch(v)}
+
+    def group_lines(self, loc, anchors):
+        gx = loc.get("gx") or {}
+        gids = {a.split(":")[0] for a in anchors}
+        gids = [g for g in gids if (gx.get(g) or {}).get("ids")]
+        if not gids or not loc.get("nb") or loc.get("page") is None:
+            return {}
+        # 读不出这一页就照旧报错（改之前也是）：要是当整组，一行的字会被记成整组的读法（M7 独立审查第 1 条）
+        page = json.loads(self.load_page(loc["nb"], loc["page"]))
+        if (page.get("rot") or 0) != (loc.get("rot") or 0):
+            return {}
+        by_id = {s.get("id"): s for s in page.get("strokes") or []}
+        return {g: inksheet.lines([by_id[i] for i in gx[g]["ids"] if i in by_id and not by_id[i].get("erasedAt")])
+                for g in gids}
+
+    def line_anchors(self, loc, items, lines_by_group=None):
         """「g3:1」这类锚点：一组笔迹写了几行（比如列表的编号和上一行连着写成一组），只指其中第 k 行。
         按存好的笔迹分行（inksheet.lines，和投递时数的一样），把那一行作为一个小组加进这次回写的分组；
         对不上（行号超了、页面转过）就当整组。返回 (groups, gx) 的新副本，平板按它定位、跟着擦除收起。"""
-        want = set()
-        for it in items:
-            for v in [it.get(k) for k in ("anchor", "from", "to")] + list(it.get("anchors") or []):
-                if isinstance(v, str) and LINE_ANCHOR.fullmatch(v):
-                    want.add(v)
+        want = self.line_refs(items)
         groups, gx = dict(loc.get("groups") or {}), dict(loc.get("gx") or {})
-        if not want:
-            return groups, gx
-        page = json.loads(self.load_page(loc["nb"], loc["page"]))
-        by_id = {s.get("id"): s for s in page.get("strokes") or []}
-        same_rot = (page.get("rot") or 0) == (loc.get("rot") or 0)
+        if lines_by_group is None:
+            lines_by_group = self.group_lines(loc, want)
         for a in want:
             gid, k = a.split(":")
-            ss = [by_id[i] for i in (gx.get(gid) or {}).get("ids") or [] if i in by_id and not by_id[i].get("erasedAt")]
-            lines = inksheet.lines(ss) if same_rot else []
+            lines = lines_by_group.get(gid, ())
             if 1 <= int(k) <= len(lines):
                 ln = lines[int(k) - 1]
                 bs = [pages.stroke_box(s) for s in ln]
@@ -3251,24 +3692,33 @@ class App:
                 groups[a], gx[a] = groups[gid], gx.get(gid) or {}
         return groups, gx
 
-    def attach_lines(self, groups, strokes):
-        """只按笔画分行，不画图。写了几行的组可以用 g3:1 这样的锚点。"""
+    def attach_lines(self, groups, strokes, shown=None):
+        """没上字帖的组也可能有读法；检查它的分式，但行号仍按原来上字帖的范围给。"""
+        joined = {ref.split(":")[0] for g in groups
+                  for join in (g.get("reco_join"), *g.get("reco_join_more", ())) if join
+                  for ref in [join.get("self", g["id"]), *join["with"]]}
         for g in groups:
-            n = len(inksheet.lines(strokes.get(g.get("id"), [])))
-            if n > 1:
-                g["lines"] = n
+            gid = g.get("id")
+            label_rows = shown is None or gid in shown
+            if not (label_rows or gid in joined or g.get("reco")):
+                continue
+            rows, fraction = inksheet.line_layout(strokes.get(gid, []))
+            if fraction:
+                g["reco_fraction"] = True
+            if label_rows and len(rows) > 1:
+                g["lines"] = len(rows)
 
-    def attach_sheet(self, groups, picked, path):
-        """把选中的组排成一张字帖；本机装了 PP-OCR 时，再把读法加进书写过程。"""
-        cells = [(gid, im) for gid, im in ((gid, inksheet.cell(ss)) for gid, ss in picked) if im is not None]
-        if not cells:
-            return
-        inksheet.sheet(cells).save(path)
-        got = ocr.recognize(picked)
-        for g in groups:
-            if g.get("id") in got:
-                g["ocr"] = got[g["id"]]
-        return str(path)
+    def attach_sheet(self, picked, path, sheet_ids=None):
+        """拼接时只给局部图漏掉的组补字帖。"""
+        manifest, shown = [], set()
+        candidates = picked if sheet_ids is None else [(gid, ss) for gid, ss in picked if gid in sheet_ids]
+        limit = inksheet.MAX_SHEETS if sheet_ids is None else 1
+        for k, (ids, im) in enumerate(inksheet.sheet_pages(candidates, limit), 1):
+            dest = inksheet.sheet_path(path, k)
+            im.save(dest)
+            manifest.append({"file": dest.name, "groups": ids})
+            shown.update(ids)
+        return manifest, len(shown) < len(candidates)
 
     # -- 认字的帮手：更正表（记住你的字）和领域词表
 
@@ -3278,35 +3728,101 @@ class App:
         for qq, a in zip(c.get("questions") or [], answers):
             guess, text = str(qq.get("guess") or "").strip(), str(a.get("text") or "").strip()
             if guess and text and guess != text:
-                rows.append({"guess": guess[:80], "text": text[:80], "nb": c.get("nb"), "t": int(time.time())})
+                at = qq.get("at")
+                # 最长 80 字：灰字上更正的是一整组的读法，可能是很长的一行；表里的例子每次都会附进消息
+                rows.append({"guess": guess[:80], "text": text[:80], "nb": c.get("nb"), "t": at // 1000 if isinstance(at, int) else int(time.time()),
+                             "recognition": [s for s in qq.get("recognition") or [] if isinstance(s, str) and s]})
         if not rows:
             return 0
-        with self.file_lock:
+        with self.correction_lock:
             f = self.data / "corrections.json"
-            old = json.loads(f.read_text("utf-8")) if f.exists() else []
-            new = {(r["guess"], r["text"]) for r in rows}
-            old = [r for r in old if (r.get("guess"), r.get("text")) not in new] + rows
-            f.write_text(json.dumps(old[-500:], ensure_ascii=False, indent=0), "utf-8")
+            old = json.loads(read_whole(f)) if f.exists() else []
+            for row in rows:
+                key = (row["nb"], row["guess"], row["text"])
+                same = [r for r in old if (r.get("nb"), r["guess"], r["text"]) == key]
+                earlier = [s for r in same for s in r.get("recognition") or []]
+                row["recognition"] = list(dict.fromkeys(row["recognition"] + earlier))
+                old = [r for r in old if r not in same] + [row]
+            write_whole(f, json.dumps(old[-500:], ensure_ascii=False, indent=0))
         return len(rows)
 
-    def corrections_for(self, groups, texts=(), n=5, least=3):
-        """挑这次附上的更正：和这一页的识别结果、原文共有的字越多越靠前；相关的不够 least 条时用最近的补上。"""
+    def pending_read_fixes(self, nb, key, page, groups, only=False):
+        reads = page.get("reads") or []
+        if not any(isinstance(r, dict) and isinstance(r.get("fix"), dict) for r in reads):
+            return []
+        receipt = self._key_file(nb, key, ".read-sent.json")
+        sent = set(json.loads(receipt.read_text("utf-8"))) if receipt.exists() else set()
+        live = pages.live_ids(page)
+        covered, fixes = set(), []
+        # 和平板一样从新到旧按笔迹挑；组号用本次投递的，旧组号可能已经指到别的字。
+        visible = pages.sent_groups(groups, page)
+        for r in reversed(reads):
+            if not isinstance(r, dict) or not r.get("text"):
+                continue
+            if r.get("reviewOnly") and not r.get("fix"):
+                continue
+            ids = live.intersection(r.get("ids") or [])
+            if not ids or ids & covered:
+                continue
+            covered.update(ids)
+            fix = r.get("fix")
+            while isinstance(fix, dict) and fix.get("confirmed"):
+                fix = fix.get("previous")
+            if not isinstance(fix, dict) or not fix.get("id") or not fix.get("guess") or r.get("apart") or fix["id"] in sent:
+                continue
+            anchors, found = [], set()
+            for g in groups:
+                stroke_ids = {s["id"] for s in visible.get(g["id"], [])}
+                if ids & stroke_ids and (not only or g.get("inSel")):
+                    anchors.append(g["id"] if stroke_ids <= ids else g["id"] + "（其中的笔迹）")
+                    found.update(ids & stroke_ids)
+            if found == ids:
+                fixes.append({"id": fix["id"], "anchor": "、".join(anchors), "guess": fix["guess"], "text": r["text"]})
+        return fixes
+
+    def mark_read_fixes_sent(self, nb, key, fixes):
+        if fixes:
+            f = self._key_file(nb, key, ".read-sent.json")
+            seen = set(json.loads(f.read_text("utf-8"))) if f.exists() else set()
+            seen.update(fix["id"] for fix in fixes)
+            write_whole(f, json.dumps(sorted(seen)))
+
+    def correction_rows(self):
         f = self.data / "corrections.json"
         try:
-            rows = json.loads(f.read_text("utf-8")) if f.exists() else []
+            return json.loads(read_whole(f)) if f.exists() else []
         except ValueError:
             return []
+
+    def corrections_for(self, groups, texts=(), n=5, least=3, nb=None):
+        rows = self.correction_rows()
+        readings = set()
         pool = set("".join(t for t in texts if t))
         for g in groups:
-            pool.update("".join(g.get("reco") or []) + str(g.get("ocr") or ""))
-        scored = sorted(((len(set(r["guess"] + r["text"]) & pool), r.get("t", 0), k) for k, r in enumerate(rows)), reverse=True)
-        chosen = [k for sc, _, k in scored if sc > 0][:n]
-        for _, _, k in sorted(((r.get("t", 0), 0, k) for k, r in enumerate(rows)), reverse=True):
-            if len(chosen) >= least:
+            readings.update(recognition_values(g))
+        pool.update("".join(readings))
+        # 灰字也能在「只在本地」的本子里改。它的例子不能随另一本的投递发出去。
+        private = set()
+        for source in {r.get("nb") for r in rows if r.get("nb")}:
+            try:
+                if self.setting(self.current_nb(source), "local", False, create=False):
+                    private.add(source)
+            except KeyError:
+                private.add(source)  # 原本已不在，也无法核对它的设置。
+        ranked = []
+        for k, r in enumerate(rows):
+            if r.get("nb") in private:
+                continue
+            exact = bool(readings.intersection(r.get("recognition") or []))
+            common = len(set(r["guess"] + r["text"]) & pool)
+            ranked.append((bool(exact or common), nb is not None and r.get("nb") == nb, exact, common, r.get("t", 0), k))
+        chosen = {}
+        for matched, *_, k in sorted(ranked, reverse=True):
+            if len(chosen) >= n or (not matched and len(chosen) >= least):
                 break
-            if k not in chosen:
-                chosen.append(k)
-        return [{"guess": rows[k]["guess"], "text": rows[k]["text"]} for k in chosen]
+            r = rows[k]
+            chosen[(r["guess"], r["text"])] = {"guess": r["guess"], "text": r["text"]}
+        return list(chosen.values())
 
     def doc_terms(self, nb):
         """本子原文（PDF 全文）里的术语，按原文件的修改时间缓存。不是书的本子没有。"""
@@ -3334,7 +3850,11 @@ class App:
         except Exception:  # noqa: BLE001 - 只是认字的帮手
             doc = vocab.Counter()
         cwd = (self.bridge.sessions.get(sid) or {}).get("cwd") or ""
-        return vocab.pick(doc, vocab.project_terms(cwd), page_text)
+        words = vocab.confirmed_terms(r["text"] for r in self.correction_rows() if r.get("nb") == nb)
+        f = self._nb_dir(nb) / "confirmed-terms.json"
+        if f.exists():
+            words.update(json.loads(f.read_text("utf-8")))
+        return vocab.pick(doc, vocab.project_terms(cwd), page_text, confirmed=words)
 
     def new_sub_dir(self):
         sub_id = datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
@@ -3370,26 +3890,34 @@ class App:
             gx = ent.get("gx") or {}
             # reds：这一页这次新写的红笔（要交读法的那几组）；live：这一页没全擦掉的组。旧的整本检测没记这两样：按 gx 推
             loc = {"id": meta["id"], "nb": meta["nb"], "page": ent["page"], "key": ent.get("key"), "groups": ent["groups"],
+                   "recognition": ent.get("recognition") or {},
                    "crop": ent["crop"], "sel": None, "level": meta.get("level"), "rot": ent.get("rot"), "gx": gx,
                    "vx": ent.get("vx") or {},
                    "reds": ent["reds"] if "reds" in ent else [g for g, x in gx.items() if x.get("red") and x.get("sel")],
-                   "live": ent["live"] if "live" in ent else list(gx), "marks": ent.get("marks") or []}
+                   "live": ent["live"] if "live" in ent else list(gx), "marks": ent.get("marks") or [],
+                   "unread": ent.get("unread") or []}
         else:
             groups, gx, reds, live, marks = meta.get("groups") or [], {}, [], [], []
+            recognition = {}
             if isinstance(groups, list):
-                gx = {g["id"]: {"ids": g["ids"], "red": bool(g.get("red")), "sel": bool(g.get("inSel"))}
+                recognition = {g["id"]: g for g in groups if "id" in g and (g.get("reco"))}
+                gx = {g["id"]: {"ids": g["ids"], "red": bool(g.get("red")), "sel": bool(g.get("inSel")),
+                                **({"version": g["version"]} if g.get("version") else {})}
                       for g in groups if "id" in g and g.get("ids")}
                 # 整页交上来的：还要回答的红笔问题（之前几轮回答过的不算）要交读法；全擦掉的组不算
                 live = [g["id"] for g in groups if "id" in g and (g.get("n") or 1) > (g.get("erased") or 0)]
-                marks = [g["id"] for g in groups if g.get("id") in live and mark_like(g)]  # 只是划线的：不用交读法
+                # 只是划线的：不用交读法。bare：按形状认出的长线、波浪线（长线不送去认字，mark_like 认不出，2026-11-29）
+                marks = [g["id"] for g in groups if g.get("id") in live and (mark_like(g) or g.get("bare"))]
                 reds = [g["id"] for g in groups if g.get("id") in live and prompt.asking(g) and g["id"] not in marks]
                 groups = {g["id"]: g["bbox"] for g in groups if "id" in g and "bbox" in g}
             loc = {"id": meta["id"], "nb": meta["nb"], "page": meta["page"], "key": meta.get("page_key"), "groups": groups,
+                   "recognition": recognition,
                    "crop": meta.get("crop"), "sel": meta.get("sel"), "level": meta.get("level"), "rot": meta.get("rot"), "gx": gx,
                    "vx": {v["id"]: v["ref"] for v in meta.get("verdicts") or [] if isinstance(v, dict) and v.get("id") and v.get("ref")},
-                   "reds": reds, "live": live, "marks": marks}
+                   "reds": reds, "live": live, "marks": marks, "unread": meta.get("unread") or []}
             if isinstance(meta.get("redo"), dict):  # 卡片上的「再短点」「展开讲」请的重写（2026-11-17）：bridge_reply 据此把回应接到那张卡片下面
                 loc["redo"] = meta["redo"]
+        loc["initialTier"] = "full" if meta.get("size") == "full" else "clear"
         loc["nb"] = self.current_nb(loc["nb"])  # 投递之后书可能换成了新版、跟着改了名
         # 投递之后用户可能插了页、删了页：按页的键找它现在是第几页
         if not loc["key"]:
@@ -3428,22 +3956,23 @@ class App:
             return hit[0]["id"]
         raise KeyError(f"没有叫「{want}」的本子；现有：{'、'.join(n['title'] for n in items) or '（没有）'}")
 
-    def page_base(self, nb, i, page=None):
+    def page_base(self, nb, i, page=None, *, lay=None, cache=True):
         """返回（底图高度，底图字节或 None）；插入的空白纸没有底图。给了页面 JSON 时，高度按页面的转角（rot）换算。"""
         turn = (lambda h: pages.turned_h(page, h)) if page else (lambda h: h)
-        e = self.page_entry(nb, i)
+        lay = lay or self.layout_of(nb, create=cache)
+        e = lay.entry(int(i))
         if "pdf" in e:
             with self.pdf_lock:
                 r = self._doc(nb[5:])[e["pdf"]].rect
-            return turn(round(PAGE_W * r.height / r.width, 1)), self.book_page_jpeg(nb[5:], e["pdf"])
+            return turn(round(PAGE_W * r.height / r.width, 1)), self.book_page_jpeg(nb[5:], e["pdf"], cache=cache)
         if "board" in e:
             p = self.board_index(nb)["pages"][e["board"]]
             return turn(p["h"]), None if p.get("fullOrigin") else self.board_image(e["board"], nb)
-        lay, pdf_h = self.layout_of(nb), []
+        pdf_h = []
         if nb.startswith("book:"):
             with self.pdf_lock:
                 pdf_h = [round(PAGE_W * p.rect.height / p.rect.width, 1) for p in self._doc(nb[5:])]
-        return turn(blank_height(lay, int(i), self.setting(nb, "paper", "portrait"), pdf_h)), None
+        return turn(blank_height(lay, int(i), self.setting(nb, "paper", "portrait", create=cache), pdf_h)), None
 
     def _seen_file(self, nb):
         return self._nb_dir(nb) / "seen.json"
@@ -3482,7 +4011,8 @@ class App:
                 s[key] = max(s.get(key, 0), t)
             write_whole(self._seen_file(nb), json.dumps({"by": by}))
 
-    def scan(self, nb, page_nos=None, only_new=False, region=None, target=None, origin="claude", only_keys=None, size=None):
+    def scan(self, nb, page_nos=None, only_new=False, region=None, target=None, origin="claude", only_keys=None, size=None,
+             viewport=None, viewport_key=None):
         """把一本里写过字的页（或指定的页）画成图，写成一条消息。返回（投递编号, 消息, 页数）。
         only_keys：只取这些键的页（推送本子里几页一起交时，只带上和眼前这一页发往同一个对话的页，见 push_group_keys）。
         size：平板点「AI」几页一起交时「AI」旁边那个开关选的档（2026-11-17），消息里带一句（prompt.size_line）。"""
@@ -3515,7 +4045,8 @@ class App:
             t_seen, _ = baselines.get(lay.entry(i)["key"], (0, True))
             groups = self.new_groups(page, t_seen)
             if (only_new and not page_nos and not any(g["inSel"] for g in groups)
-                    and not self.unsent_verdicts(nb, lay.entry(i)["key"], page) and not fresh_cards):
+                    and not self.unsent_verdicts(nb, lay.entry(i)["key"], page) and not fresh_cards
+                    and not (origin == "tablet" and self.pending_read_fixes(nb, lay.entry(i)["key"], page, groups))):
                 skipped_old += 1
                 continue
             picked.append((i, page, groups))
@@ -3524,8 +4055,10 @@ class App:
         sub_id, d = self.new_sub_dir()
         entries, infos, stamps, sent, msent, lsent = {}, [], {}, {}, {}, {}
         blank = self.blank_nb(nb)  # 空白本子：图里整页是纸、没有右边那一栏，范围包住这一页上所有的东西（pages.blank_rect）
+        all_sheets = []
+        joins_left = inksheet.MAX_JOINS
+        unread_left = READ_MORE
         for i, page, groups in picked:
-            self.attach_reco(nb, i, groups, page=page)
             base_h, bg = self.page_base(nb, i, page)
             for g in groups:
                 g["on"] = pages.group_on(page, g["bbox"], base_h, bg is not None)
@@ -3544,11 +4077,25 @@ class App:
                 clip = [x0, y0, right, bottom]
                 scale = pages.fit_scale(right - x0, bottom - y0)
             img = d / f"p{i + 1:03d}.png"
-            labelled = [g for g in groups if g["n"] > g["erased"]] + verdicts  # s 编号也标在图里
-            # 图里的像素 (px, py) = 页面坐标 ((px / scale + x0), (py / scale + y0))：下面记进 crop，Claude 回的 box 按它换回去
-            pages.render_page(page, str(img), base_h, bg, labelled, scale, clip, blank=blank)
+            # 整页逐组尝试；只截一段时，只统计这一段里应当出现的编号。
+            labelled = [g for g in groups + verdicts if not region or pages.box_dist(g["bbox"], clip) == 0]
             key = lay.entry(i)["key"]
             vis = dict(pages.group_strokes(pages.ink(page)))
+            layout = relations.page_layout(groups, vis) if origin == "tablet" else None
+            for g in groups:
+                if g["id"] in vis:
+                    g["version"] = paragraphs.version(vis[g["id"]])
+            rows = []
+            if origin == "tablet":
+                self.number_submitted_reads(nb, key, page)
+                rows = paragraphs.table(page, groups, vis, dict(zip(("x0", "y0", "x1", "y1"), clip)),
+                                        False, baselines.get(key, (0, True))[0], layout=layout)
+            omit = {r["group"] for r in rows if not r["keep"]}
+            frames = {r["group"]: dict(id=r["pid"], bbox=r["bbox"]) for r in rows if r["pid"]}
+            if frames:
+                labelled = [frames.get(g["id"], g) for g in labelled]
+            # 图里的像素 (px, py) = 页面坐标 ((px / scale + x0), (py / scale + y0))：下面记进 crop，Claude 回的 box 按它换回去
+            missing = pages.render_page(page, str(img), base_h, bg, labelled, scale, clip, blank=blank)
             self.attach_lines(groups, vis)
             # 和单页交一样：还在的每一笔都答过，整组才标「回答过」。仍有问题的页才配字帖。
             cover = self.answer_cover(page)
@@ -3557,28 +4104,58 @@ class App:
                 if g["red"] and strokes:
                     g["ids"] = [s["id"] for s in strokes]
                     g["answered"] = all(s.get("faded") or s["id"] in cover for s in strokes)
+            red_runs.extend_answered(groups, page, *self.sent_records(key_i))
             if target:  # 不知道是哪个对话来取的（没带 sid）：分不出「别的对话」，只标回答过
                 self.answered_elsewhere(groups, cover, target, who_cache)
-            open_red =any(prompt.asking(g) and g["id"] in vis for g in groups)
-            sheet = None
+            open_red = any(prompt.asking(g) and g["id"] in vis for g in groups)
+            sheets, omitted = [], False
+            reco_stats = {}
             if origin == "tablet" and open_red:
-                sheet = self.attach_sheet(groups, inksheet.pick(groups, page), d / f"p{i + 1:03d}-sheet.png")
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    reco = pool.submit(self.attach_reco, nb, i, groups, page=page, join_limit=joins_left,
+                                       key=key, stats=reco_stats, layout=layout)
+                    selected = [g for g in groups if g["id"] not in omit and (g["inSel"] or prompt.asking(g))]
+                    sheets, omitted = self.attach_sheet(inksheet.priority(selected, vis), d / f"p{i + 1:03d}-sheet.png")
+                    joins_left -= reco.result()
+                all_sheets.extend(sheets)
+            elif origin == "tablet":
+                joins_left -= self.attach_reco(nb, i, groups, page=page, join_limit=joins_left,
+                                               key=key, stats=reco_stats, layout=layout)
+            else:
+                self.attach_reco(nb, i, groups, page=page, key=key, stats=reco_stats)
+            red_runs.lone_marks(groups)  # 单独的红勾、一短道线不算问题：和单页交一样（2026-11-27）
+            unread, unread_more = [], 0
+            if origin == "tablet":  # 黑字也交读法（2026-11-27 用户定）：平板一起交的几页，最多 READ_MORE 组是几页合起来的
+                unread, unread_more = unread_groups(groups, rows, vis, False, unread_left)
+                unread_left -= len(unread)
             self.mark_note_reds(page, groups, vis)  # 红笔写在纸上的短批注上：书写过程里写明是哪条（2026-11-18）
-            gx = {g["id"]:{"ids": [s["id"] for s in vis[g["id"]]], "red": g["red"], "sel": g["inSel"]} for g in groups if g["id"] in vis}
+            gx = {g["id"]:{"ids": [s["id"] for s in vis[g["id"]]], "red": g["red"], "sel": g["inSel"],
+                           "version": g["version"]} for g in groups if g["id"] in vis}
             # 只是划线、圈、箭头的组不用交读法（mark_like；2026-11-17 用户定：几页一起交时也免，和单页交一样）。
-            # 有字帖的页也参考 PP-OCR；没认过字的组照旧要
-            bare = [g["id"] for g in groups if g["n"] > g["erased"] and mark_like(g)]
+            found = {}
+            described = relations.describe(groups, vis, relations.blue_targets(page), found, printed=not blank)
+            seen, first_time = baselines.get(key, (0, True))
+            mark_bare(groups, found, None if first_time else seen)  # 按形状认出的长线、波浪线也免交读法（2026-11-29）
+            bare = [g["id"] for g in groups if g["n"] > g["erased"] and (mark_like(g) or g.get("bare"))]
             entries[str(i + 1)] = {"page": i, "key": key, "groups": {g["id"]: g["bbox"] for g in groups}, "gx": gx,
+                                   # 交稿那一刻的证据（2026-12-03，见单页交那一处）；AI 自己取的整本检测也存，回答可以答它。
+                                   red_runs.EVIDENCE_KEY: self.red_evidence(groups, vis, layout),
+                                   "reco_prepared": reco_stats.get("prepared", []),
+                                   # 卡片可能过很久才问，按投递时的 Windows 读法补候选，不在后来改过的纸上重新认。
+                                   "recognition": {g["id"]: {k: g[k] for k in ("reco", "reco_lang", "reco_join", "reco_join_more",
+                                                                                "n", "erased", "reco_fraction") if k in g}
+                                                   for g in groups if g.get("reco") or g.get("reco_join") or g.get("reco_join_more")},
                                    "crop": {"x0": x0, "y0": y0, "scale": scale}, "rot": page.get("rot") or 0,
                                    "vx": {v["id"]: v["ref"] for v in verdicts},
                                    # 要交读法的是起算时刻之后写过或擦改过、还有笔迹的红笔问题。
                                    "reds": [g["id"] for g in groups if prompt.asking(g) and g["inSel"] and g["id"] in vis and g["id"] not in bare],
-                                   "live": [g["id"] for g in groups if g["n"] > g["erased"]], "marks": bare}
+                                   "live": [g["id"] for g in groups if g["n"] > g["erased"]], "marks": bare,
+                                   **({"unread": unread} if unread else {})}
             # 别的对话写的蓝字（2026-11-17）：长回答、小蓝点的列表里标出来，修改建议标出是别的对话提的，这一页另说一句（others）
             who = (lambda x: self.who_wrote(x, target, who_cache)[0] == "other") if target else (lambda x: False)
             answers = []
             for a in pages.answers_of(page):
-                ans = dict({"n": a.get("n"), "q": a.get("q"), "text": a.get("text"), "more": pages.more_of(a)},
+                ans = dict({"n": a.get("n"), "q": a.get("q"), "text": pages.answer_text(a), "more": pages.card_replies(a)},
                            **({"note": True} if pages.from_note(a) else {}), **({"open": True} if pages.open_of(a) else {}))
                 segs = [who(m) for m in ans["more"]]
                 if who(a) or any(segs):
@@ -3588,11 +4165,30 @@ class App:
                 if who(next((a for a in page.get("ai") or [] if isinstance(a, dict) and a.get("id") == v["ref"]), None)):
                     v["other"] = True
             info = {"no": i + 1, "image": str(img), "label": self.page_label(nb, i, target), "scale": scale, "h": h, "y0": y0,
-                    "groups": groups, "now": pages.last_touch(page), "first": baselines.get(key, (0, True))[1],
+                    "groups": groups, "label_missing": missing, "now": pages.last_touch(page), "first": baselines.get(key, (0, True))[1],
                     "clip": clip if region else None, "base_h": base_h, "role": self.page_role(nb, i, target),
-                    "verdicts": verdicts, "answers": answers, "sheet": sheet}
+                    "verdicts": verdicts, "answers": answers, "sheets": [str(d / s["file"]) for s in sheets],
+                    "sheet_omitted": omitted}
+            info["relations"] = described
+            if rows:
+                info["paragraphs"] = entries[str(i + 1)]["paragraphs"] = rows
+            if unread or unread_more:
+                info["unread"], info["unread_more"] = unread, unread_more
+            if origin == "tablet" and key == viewport_key:
+                window = stitch.click_window(viewport, clip)
+                if window:
+                    stitch.render_window(window, d, page, groups, base_h, bg, verdicts, blank)
+                    info["window"] = entries[str(i + 1)]["window"] = window
+            if origin == "tablet":
+                info["read_fixes"] = self.pending_read_fixes(nb, key, page, groups)
+                entries[str(i + 1)]["read_fixes"] = info["read_fixes"]
+            # 整本消息没有单页的 prev_notes。把图中公式的源码一起交过去，仍按该页的截取范围选。
+            formulas = [a for a in pages.ai_shown(page) if a.get("type") == "formula" and (a.get("tex") or a.get("text"))
+                        and (box := pages.ai_box(a)) and pages.box_dist(box, clip) == 0][-prompt.PREV_MAX:]
+            if formulas:
+                info["formulas"] = [{"text": a.get("tex") or a["text"], "other": who(a)} for a in formulas]
             others = self.others_on(page, target, {s["id"]: gid for gid, ss in vis.items() for s in ss},
-                                    {a.get("id") for a in pages.answers_of(page) + pages.dot_items(page)}, who_cache) if target else None
+                                    {a.get("id") for a in pages.answers_of(page) + pages.dot_items(page) + formulas}, who_cache) if target else None
             if others:
                 info["others"] = others
             if verdicts:
@@ -3600,7 +4196,7 @@ class App:
             cards = self.card_images(page, d, prefix=f"p{i + 1:03d}-", me=target or "", cache=who_cache)  # 长回答卡片上的红字：每张卡片一张图
             if cards:
                 info["cards"] = cards
-                msent[i] = {c["id"]: c["marks"] for c in cards if c.get("id")}
+                msent[i] = pages.card_mark_ids(cards)
             if "pdf" in lay.entry(i):
                 info["pdf"] = str(self.book_path(nb[5:]))
                 info["pdf_page"] = lay.entry(i)["pdf"] + 1
@@ -3626,12 +4222,12 @@ class App:
         memory = {}
         if infos:
             texts = [self.page_text(nb, i) for i, _, _ in picked]
-            memory["corrections"] = self.corrections_for((g for _, _, groups in picked for g in groups), texts)
+            memory["corrections"] = self.corrections_for((g for _, _, groups in picked for g in groups), texts, nb=nb)
             memory["vocab"] = self.vocab_for(nb, target or "", "\n".join(texts))
         text = prompt.build_scan_message(title, infos, sub_id, origin=origin, only_new=only_new,
                                          skipped_old=skipped_old, truncated=truncated, owed=owed, size=size, memory=memory)
         meta = {"id": sub_id, "kind": "scan", "nb": nb, "target": target,
-                "created": datetime.now().isoformat(timespec="seconds"), "pages": entries}
+                "created": datetime.now().isoformat(timespec="seconds"), "pages": entries, "sheets": all_sheets}
         if origin == "tablet" and size in ("brief", "clear", "full"):
             meta["size"] = size
         (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), "utf-8")
@@ -3667,13 +4263,11 @@ class App:
                 continue
             page = json.loads(f.read_text("utf-8"))
             t_seen, _ = baselines.get(e["key"], (0, True))
-            if pages.has_ink(page) and (any(g["inSel"] for g in self.new_groups(page, t_seen))
-                                        or self.unsent_verdicts(nb, e["key"], page)):
-                out.append(i)
-            elif self.unsent_card_marks(nb, e["key"], page):  # 纸上没写新字，只在长回答的卡片上写了红字：也算有新东西
-                out.append(i)
-            else:
+            groups = self.new_groups(page, t_seen) if pages.has_ink(page) else []
+            if not (any(g["inSel"] for g in groups) or (groups and self.unsent_verdicts(nb, e["key"], page))
+                    or self.unsent_card_marks(nb, e["key"], page) or self.pending_read_fixes(nb, e["key"], page, groups)):
                 continue
+            out.append(i)
             if keys is not None:
                 keys.append(e["key"])
         return out
@@ -3734,7 +4328,7 @@ class App:
             skipped = a.get("sent") or a.get("id") in skip  # skip：已发、平板还没合进页面的
             if a.get("type") not in VOTE_TYPES or skipped or a.get("dismissed") or a.get("verdict") not in ("yes", "no") or not a.get("box"):
                 continue
-            b, on = a["box"], set(a.get("on") or [])
+            b, on = a["box"], set(pages.id_list(a.get("on")))  # 坏回应不挡交稿（2026-12-03）
             z = [b[0] - 40, b[1] - 40, b[2] + 40, b[3] + 40]
             near = sorted({gid[s["id"]] for s in live if s["id"] in gid and s["id"] not in on and s.get("t0", 0) > (a.get("t") or 0)
                            and pages.box_dist(pages.stroke_box(s), z) == 0}, key=lambda x: int(x[1:]))
@@ -3765,10 +4359,10 @@ class App:
 
     READS_KEEP = 300  # reads_seen 最多记这么多次投递（按页），旧的丢掉
 
-    def reads_owed(self, loc, items):
-        """这次投递（整本的按页）还缺哪几组的读法：红笔那几组（loc["reds"]）和到这次为止回应到的那几组（anchor、from、to、anchors
-        指着的、这一页上没全擦掉的组），减去到这次为止交过 read 的。几次 ink_reply 合起来算（Claude 可以先写批注、后交读法）。
-        返回组号（按编号排）；没指明投递的（写到平板当前页）不查。"""
+    def reads_owed(self, loc, items, lines_by_group=None):
+        """这次投递（整本的按页）还缺哪几组的读法：红笔那几组（loc["reds"]）、到这次为止回应到的那几组（anchor、from、to、anchors
+        指着的、这一页上没全擦掉的组）和消息里列出的还没有读法的组（loc["unread"]），减去到这次为止交过 read 的。几次 ink_reply 合起来算（Claude 可以先写批注、后交读法）。
+        返回组号，已交过部分行的组列出缺的行；按组号、行号的数字排。没指明投递的（写到平板当前页）不查。"""
         live = set(loc.get("live") or ())
         if not live or str(loc.get("id") or "").startswith("direct-"):
             return []
@@ -3776,22 +4370,42 @@ class App:
         def base(v):
             g = str(v).strip().lower().split(":")[0]
             return "g" + g if g.isdigit() else g
+
+        anchors = [it["anchor"] for it in items if it["type"] == "read" and it.get("anchor")]
+        partial = {a for a in anchors if isinstance(a, str) and LINE_ANCHOR.fullmatch(a)}
+        if lines_by_group is None:
+            lines_by_group = self.group_lines(loc, partial)
         with self.reads_lock:
-            rec = self.reads_seen.pop((loc["id"], loc.get("key")), None) or {"read": set(), "hit": set()}
+            rec = self.reads_seen.pop((loc["id"], loc.get("key")), None) or {"read": set(), "hit": set(), "lines": {}}
             self.reads_seen[(loc["id"], loc.get("key"))] = rec  # 放回最后：最近用到的留着
             while len(self.reads_seen) > self.READS_KEEP:
                 del self.reads_seen[next(iter(self.reads_seen))]
+            for a in anchors:
+                gid = base(a)
+                if a in partial:
+                    k = int(a.split(":")[1])
+                    n = len(lines_by_group.get(gid, ()))
+                    if 1 <= k <= n:
+                        _, seen = rec["lines"].get(gid, (0, set()))
+                        seen.add(k)
+                        rec["lines"][gid] = n, seen
+                        continue
+                rec["read"].add(gid)
             for it in items:
-                if it["type"] == "read":
-                    if it.get("anchor"):
-                        rec["read"].add(base(it["anchor"]))
-                elif it["type"] != "result":
+                if it["type"] not in ("read", "result"):
                     refs = [it.get(k) for k in ("anchor", "from", "to")] + list(it.get("anchors") or [])
                     rec["hit"].update(b for b in (base(v) for v in refs if v) if b in live)
-            want = [g for g in loc.get("reds") or [] if g in live] + sorted(rec["hit"] - set(loc.get("reds") or ()))
+            want = live & (rec["hit"] | set(loc.get("reds") or ()) | set(loc.get("unread") or ()))
             num = lambda g: int(g[1:]) if g[1:].isdigit() else 0  # noqa: E731
             marks = set(loc.get("marks") or ())  # 只是划线的组：红笔也好、回应时指到它也好，都不点名要读法
-            return sorted({g for g in want if g not in rec["read"] and g not in marks}, key=num)
+            missing = []
+            for gid in sorted(want - rec["read"] - marks, key=num):
+                if gid in rec["lines"]:
+                    count, seen = rec["lines"][gid]
+                    missing.extend(f"{gid}:{k}" for k in range(1, count + 1) if k not in seen)
+                else:
+                    missing.append(gid)
+            return missing
 
     OWED_TELLS = 3  # 采纳了、还没回报的修改，在之后的消息里最多提醒这么多次（每次交稿都提会一直挂在消息里；平板上那条也一直标着没改）
 
@@ -3875,8 +4489,9 @@ class App:
 
     # -- 确认卡片：Claude 拿不准的字迹截一小块图，问用户
 
-    def confirm_snippet(self, cid, k, nb, i, bbox):
-        page = json.loads(self.load_page(nb, i))
+    def confirm_snippet(self, cid, k, nb, i, bbox, page=None):
+        if page is None:
+            page = json.loads(self.load_page(nb, i))
         base_h, bg = self.page_base(nb, i, page)
         h = max(base_h, page.get("h") or 0)
         cx, cy = (bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2
@@ -4815,16 +5430,102 @@ NOTE_MAX = 60
 
 
 # 只是划线、圈、箭头的红笔组不用交读法（2026-11-16 用户定「划线免交」）：没有字可转写，交上来也只是一句「（划线）」。
-# 认法保守：没全擦掉的笔画不超过 3 笔，而且本机认过字（有 reco 这一项）、头一个认法和 PP-OCR 里都没有像样的字
+# 认法保守：没全擦掉的笔画不超过 3 笔，而且本机认过字（有 reco 这一项）、Windows 首选读法里没有像样的字
 # ——去掉标点、符号、空白，再去掉划线和圈常被认成的那几个（一二三、〇、0、O、l、1、口……），什么都不剩。没认过字的组不免（分不出）
 MARK_GLYPHS = set("一二三亠丨丿乙丶〇口日冂凵匚0OoIl1")
+
+
+def _stroke_count(v):
+    """平板报的这组笔数、擦掉的笔数：非负整数才认（True、False 不算）。"""
+    return v if type(v) is int and v >= 0 else None
+
+
+def tablet_match(groups, page, mine):
+    """平板交来的分组（groups）和服务器上存的这一页（page）对得上没有；mine 是 pages.sent_groups 的结果。
+    返回（对得上, {组号: 服务器上这组的版本}），版本是顺手算的，下面认读法时不再算一遍。对得上要四条都成：
+    ① 服务器上还在的笔都在对得上的组里（老规矩），平板报了还有没擦的笔的组也都对上了，组号两两不重；
+    ② 对上的组，服务器上这组还在的笔数等于平板报的笔数 n 减擦掉的笔数 erased（erased 比 n 大的也算对不上）；
+    ③ 一笔只在一个组里；
+    ④ 带了版本（version）的组，版本和服务器上这组的一样（没对上的组是空的那一份 []，平板整组擦掉时交的就是它）。
+    ①② 里平板报的那一半要 n、erased 都是非负整数（平板交的都带），不是的那一组只照老规矩核。
+    收紧只会让「对得上」变少（批三后半 A，2026-12-03：平板交稿前先存页，存页等回话的那一下里又写、又擦、又撤销，或者存页失败时，
+    服务器上的页比平板旧，老规矩查不出平板多出的组、撤销了还没存的擦除）。整组平移不到 4 个单位可能查不出
+    （外框取整以后差 3 以内都放过，3 到 4 之间看外框的小数部分；版本不随平移变；独立审查跑出来的，12-04）。"""
+    used = [s.get("id") for ss in mine.values() for s in ss]
+    live = {s.get("id") for s in pages.ink(page) if s.get("pts") and not s.get("erasedAt")}
+    versions = {}
+    if len(used) != len(set(used)) or set(used) != live:
+        return False, versions
+    seen = set()
+    for g in groups:
+        gid, n, erased = g.get("id"), _stroke_count(g.get("n")), _stroke_count(g.get("erased"))
+        try:
+            here = mine.get(gid)
+            if gid in seen:  # 两组同一个组号：后一组借前一组的笔过了①②（交来的请求坏了，独立审查查出）
+                return False, versions
+            seen.add(gid)
+        except TypeError:  # 组号不是字符串、数（交来的请求坏了）
+            return False, versions
+        if n is not None and erased is not None and n - erased != len(here or ()):
+            return False, versions
+        if g.get("version") is not None:
+            try:
+                saved = paragraphs.version(here or ())
+            except (TypeError, ValueError, KeyError, IndexError, OverflowError):  # 存着的页里的点坏了（坐标大到溢出）
+                return False, versions
+            if here is not None:
+                versions[gid] = saved
+            if g["version"] != saved:
+                return False, versions
+    return True, versions
 
 
 def mark_like(g):
     if not isinstance(g, dict) or not isinstance(g.get("reco"), list) or (g.get("n") or 1) - (g.get("erased") or 0) > 3:
         return False
-    seen = (str(g["reco"][0]) if g["reco"] else "") + str(g.get("ocr") or "")
+    seen = str(g["reco"][0]) if g["reco"] else ""
     return not [c for c in seen if unicodedata.category(c)[0] not in "PSZC" and c not in MARK_GLYPHS]
+
+
+def mark_bare(groups, found, seen=None):
+    """红笔组里只是记号、没有字的（长线、波浪线、圈、箭头、贴着几行的竖线和括号；relations.describe 按形状和位置认的）标 bare：
+    不用交读法（2026-11-16 用户定「划线免交」，以前只靠 Windows 认出的字判，长线不送去认，一直漏着），
+    书写过程末尾带一句「它指多大范围按内容定」（2026-11-29 用户定，见 docs/PRODUCT.md 第 2 节同日那一条）。
+    写在蓝字批注上的不标：它指的是那条批注，书写过程里已经写明。
+    seen：这个对话上次看到这一页时的最后一笔（没看过给 None）。那以前画的另标 bare_old：读法照免，但不再点进那一句——
+    早先的红线常常一直标着「还要回答」（没有蓝字指着它），在他存着的页上量过，不分新旧的话 13 处里 7 处是每次都重复点的旧线。"""
+    bare = found.get("bare") or ()
+    for g in groups:
+        if isinstance(g, dict):
+            g.pop("bare_old", None)
+            if g.get("red") and g.get("id") in bare and not g.get("note_on"):
+                g["bare"] = True
+                if seen is not None and (g.get("t0") or 0) <= seen:
+                    g["bare_old"] = True
+
+
+READ_MORE = 30  # 一次最多列这么多「还没有读法的组」（2026-11-27 用户定「黑字也交读法」；30 是我定的，暂定）
+
+
+def unread_groups(groups, rows, strokes, only=False, limit=None):
+    """这一页上还没有读法的黑字组（2026-11-27 用户定「黑字也交读法」，见 docs/PRODUCT.md 第 2 节同日那一条）：
+    还在、对得上存好的笔迹（strokes 里有）、已读段落表（rows）里没有它（没读过，或读过以后笔迹改过）、不是只划线圈画的记号。
+    红笔不列：还要回答的本来就要交读法；回答过的（含一句红笔跟着算答过的、单独的红勾短线）用户定了不要读法。
+    套索圈选（only）时只算圈中的。先列新写的，最多 limit 组（默认 READ_MORE）。返回 (组号, 另有几组)。"""
+    have = {r["group"] for r in rows}
+    out = []
+    for g in groups:
+        gid = g.get("id") if isinstance(g, dict) else None
+        if not gid or gid not in strokes or gid in have or (g.get("n") or 1) <= (g.get("erased") or 0):
+            continue
+        if g.get("red") or (only and not g.get("inSel")):
+            continue
+        if mark_like(g) or inksheet.mark_only(strokes[gid]):
+            continue
+        out.append(g)
+    out.sort(key=lambda g: -(g.get("t0") or 0))
+    limit = max(0, READ_MORE if limit is None else limit)
+    return [g["id"] for g in out[:limit]], len(out) - min(len(out), limit)
 
 
 def note_len(text):
@@ -4986,7 +5687,7 @@ def attach_cards(page, items):
         n = it["card"]
         if n is None:
             raise ValueError("write 的 card 要填长回答卡片的圈号（消息里「圈号 n 的卡片」的 n，正整数）")
-        hit = [a for a in page.get("ai") or [] if isinstance(a, dict) and a.get("type") == "write" and a.get("n") == n and pages.badge_at(a)]
+        hit = [a for a in page.get("ai") or [] if isinstance(a, dict) and a.get("n") == n and pages.has_answer_card(a)]
         if not hit:
             raise ValueError(f"这一页上没有圈号 {n} 的长回答，接不上；card 填消息里「圈号 n 的卡片」的 n（整本消息另带 page）")
         if hit[-1].get("erasedAt") or hit[-1].get("dismissed"):
@@ -5109,7 +5810,7 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and path == "/favicon.ico":
                 return self.send_bytes(b"", "image/x-icon", 204)
             if path.startswith("/bridge/"):
-                if not self.is_local:  # 只给本机上的 inkpad 插件用
+                if not self.is_local and not self.app.allows_wsl(self.client_address[0], self.headers.get("X-Bridge-Token", "")):
                     return self.send_json({"error": "只能从本机访问"}, 403)
                 fn = BRIDGE.get((method, path))
                 if fn:
@@ -5311,8 +6012,13 @@ fetch('/bridge/devices').then(r => r.json()).then(d => {{
 
 # -- 平板用的接口（需要访问码）
 
+def content_of(page):
+    """一页里用户和 AI 的内容，不算版本号和最后是谁写的：两份这样比下来一样，就是同一份。"""
+    return {k: v for k, v in page.items() if k not in ("rev", "by")}
+
+
 def api_config(h, q):
-    h.send_json({"pdf": fitz is not None})
+    h.send_json({"pdf": fitz is not None, "dataId": h.app.data_id})
 
 
 def api_pair(h, q):
@@ -5403,6 +6109,8 @@ def api_put_page(h, q):
     res = h.app.put_page(q.get("nb", "scratch"), int(q.get("i", 0)), h.read_body(limit=40 * 1024 * 1024),
                          client=h.headers.get("X-Client", "")[:40], key=key, gen=_gen_arg(q) if key else None)
     out = {"ok": True, "rev": res["rev"]}
+    if res.get("unchanged"):
+        out["unchanged"] = True  # 电脑上已经是这一份了，没有再写（见 put_page）
     if key:
         out["at"] = res["at"]
         out["key"] = res["key"]
@@ -5523,6 +6231,12 @@ def api_page_restore(h, q):
     h.send_json({"page": i, "notebook": app.notebook_info(nb)})
 
 
+def api_pad_pdf(h, q):
+    data = h.app.pad_pdf(q.get("nb"), q.get("scope"), q.get("i"), q.get("key"), q.get("mode") or "all")
+    h.send_bytes(data, "application/pdf", headers={"Content-Disposition": 'attachment; filename="thinkpaper.pdf"',
+                                                  "Cache-Control": "no-store"})
+
+
 def api_thumb(h, q):
     if fitz is None:
         raise KeyError("没有安装 PyMuPDF")
@@ -5627,10 +6341,11 @@ def api_send(h, q):
                     replaced += 1
             app.progress(sub_id, "sent", target)
             app.mark_submission_seen(meta, target)
+            app.mark_read_fixes_sent(nb, key, meta.get("read_fixes"))
     label = s["label"]
     print(f"[投递] → {label} · {sub_id}")
     # 连同交上去的长回答卡片上的红字：{长回答 id: [红字 id]}，平板记下这一轮（圈号上的红点没了）
-    cards = {c["id"]: c["marks"] for c in meta.get("cards") or [] if c.get("id")}
+    cards = pages.card_mark_ids(meta.get("cards") or [])
     h.send_json({"id": sub_id, "target": target, "label": label, "cards": cards, "replaced": replaced})
 
 
@@ -5679,37 +6394,51 @@ def api_send_all(h, q):
     key = req.get("key") if isinstance(req.get("key"), str) and layout.KEY_RE.match(req["key"]) else None
     s = app.send_target(nb, str(req.get("target") or ""), key, once=str(req.get("once") or ""))
     target = s["sid"]
-    sub_id, _, count = app.scan(nb, only_new=bool(req.get("only_new")), target=target, origin="tablet",
-                                only_keys=app.push_group_keys(nb, key), size=req.get("size"))
-    if not count:
-        shutil.rmtree(app.data / "submissions" / sub_id, ignore_errors=True)
-        raise ValueError("这本里没有新写的页" if req.get("only_new") else "这本里还没有写过字")
-    b.enqueue(target, sub_id)
+    with app.send_lock:
+        sub_id, _, count = app.scan(nb, only_new=bool(req.get("only_new")), target=target, origin="tablet",
+                                    only_keys=app.push_group_keys(nb, key), size=req.get("size"),
+                                    viewport=req.get("viewport"), viewport_key=key)
+        if not count:
+            shutil.rmtree(app.data / "submissions" / sub_id, ignore_errors=True)
+            raise ValueError("这本里没有新写的页" if req.get("only_new") else "这本里还没有写过字")
+        b.enqueue(target, sub_id)
+        for ent in app.load_submission(sub_id)["pages"].values():
+            app.mark_read_fixes_sent(nb, ent["key"], ent.get("read_fixes"))
     app.progress(sub_id, "sent", target)
     label = s["label"]
     print(f"[整本] → {label} · {count} 页 · {sub_id}")
     h.send_json({"id": sub_id, "target": target, "label": label, "pages": count})
 
 
+def tier_note(app, nb, page, a):
+    lay = a.get("lay") or {}
+    return (app.blank_nb(nb) and a.get("type") in ("note", "question")
+            and isinstance(lay, dict) and isinstance(lay.get("lines"), list) and bool(lay["lines"])
+            and not pages.ai_gone(a, pages.live_ids(page)))
+
+
+def note_question(page, a):
+    # 组号会随套索和重新交稿而变，读法按所指红笔的笔迹编号找。
+    red = {s.get("id") for s in pages.ink(page) if s.get("c") == "r"} & set(pages.id_list(a.get("on")))
+    return " ".join(r["text"] for r in page.get("reads") or [] if isinstance(r, dict)
+                    and isinstance(r.get("text"), str) and not r.get("apart") and red.intersection(pages.id_list(r.get("ids"))))
+
+
 def api_redo(h, q):
-    """卡片上的「再短点」「展开讲」（2026-11-17 用户定「事后一键」，细节暂定）：请写这条长回答的那个对话按新的长短重写，
-    回应接在这张卡片下面（write 带 card；bridge_reply 按这次投递记着的 redo 补上 card、记下是哪个钮）。
-    body：{nb, page, key（这一页的键）, id（那条长回答）, want（brief 再短点 / full 展开讲）, target（平板上刚选的对话，同 api_send）}。
-    交给谁：这条记着的作者（author.sid）还连着就交给它，不改这本发往谁；它不在了、没记作者，按这本现在发往的对话（send_target：
-    没选过、原来的不在了照旧抛 TargetUnset / TargetGone，平板先问发往哪个对话）。只在本地的本子不发（ensure_shareable）。
-    只有文字（是哪个钮、圈号几、原来的回答），不画图。返回 {id, target, label}。"""
+    """只交文字，请仍在线的原作者补写指定档；作者离线时沿用这本的对话选择。"""
     app, b = h.app, h.app.bridge
     req = h.read_json()
     nb = str(req.get("nb") or "scratch")
     app.ensure_shareable(nb)
     want = req.get("want")
-    if want not in ("brief", "full"):
-        raise ValueError("want 要是 brief（再短点）或 full（展开讲）")
+    if want not in pages.TIERS:
+        raise ValueError("want 要是 brief、clear 或 full")
     i = app.page_now(nb, req.get("page") or 0, req.get("key") if isinstance(req.get("key"), str) and req.get("key") else None)
     key = app.page_key(nb, i)  # 只取这一次：后面记进投递里的就是读出这条回答的那一页（中途别的设备插了页也不会记成别的页）
     page = json.loads(app.load_page(nb, i))
     a = next((x for x in page.get("ai") or [] if isinstance(x, dict) and x.get("id") == req.get("id")), None)
-    if not a or not is_badge(a) or a.get("dismissed") or not str(a.get("text") or "").strip():
+    note = bool(a and tier_note(app, nb, page, a))
+    if not a or not (is_badge(a) or note) or a.get("erasedAt") or a.get("dismissed") or not str(a.get("text") or "").strip():
         raise ValueError("这一页上没有这条回答了（可能已擦掉），无法重写")
     author = a.get("author") if isinstance(a.get("author"), dict) else {}
     alive = {s["sid"]: s for s in b.alive()}
@@ -5718,15 +6447,23 @@ def api_redo(h, q):
     sub_id, d = app.new_sub_dir()
     k, who = app.who_wrote(a, target, {})
     r = {"n": a.get("n"), "want": want, "q": a.get("q"), "text": a.get("text"), "label": app.page_label(nb, i, target),
-         "more": [{"q": m.get("q"), "text": m.get("text"), "redo": m.get("redo")} for m in pages.more_of(a)], "by": app.who_name(who, target) if k == "other" else ""}
+         "tiers": pages.answer_tiers(a)[1], "more": pages.card_replies(a), "by": app.who_name(who, target) if k == "other" else ""}
     meta = {"id": sub_id, "kind": "redo", "nb": nb, "page": i, "page_key": key, "target": target,
             "created": datetime.now().isoformat(timespec="seconds"), "groups": [], "crop": {"x0": 0, "y0": 0, "scale": 1}, "sel": None,
             "redo": {"id": a.get("id"), "n": a.get("n"), "want": want}}
+    if note or a.get("initialTier") == "brief":
+        meta["redo"]["note"] = True
+        r.update(note=note, q=a.get("q") or note_question(page, a))
+    for field in ("startRev", "askAt"):
+        if isinstance(req.get(field), int):
+            meta["redo"][field] = req[field]
+    meta["redo"].setdefault("startRev", a.get("tierRev", 0))
     (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), "utf-8")
     (d / "message.txt").write_text(prompt.build_redo_message(r, sub_id), "utf-8")
     b.enqueue(target, sub_id)
     app.progress(sub_id, "sent", target)
-    print(f"[重写] 圈号 {a.get('n')}（{'再短点' if want == 'brief' else '展开讲'}）→ {s['label']} · {sub_id}")
+    source = "短批注" if note else f"圈号 {a.get('n')}"
+    print(f"[重写] {source}（{prompt.REDO_WANT[want][0]}）→ {s['label']} · {sub_id}")
     h.send_json({"id": sub_id, "target": target, "label": s["label"]})
 
 
@@ -5742,7 +6479,7 @@ def confirm_public(c, app=None):
         except Exception:  # noqa: BLE001 - 本子没了、改了名：照问的时候的
             pass
     return {"id": c["id"], "label": c["label"], "nb": c["nb"], "page": page, "where": where, "t": c.get("t", 0),
-            "questions": [{k: v for k, v in qq.items() if k != "img"} | {"img": bool(qq.get("img"))}
+            "questions": [{k: v for k, v in qq.items() if k not in ("img", "version")} | {"img": bool(qq.get("img"))}
                           for qq in c["questions"]]}
 
 
@@ -5808,9 +6545,51 @@ def answer_confirm(app, cid, raw, quiet=False):
         a = raw[k] if k < len(raw) and isinstance(raw[k], dict) else {}
         text = str(a.get("text") or "").strip()[:500]
         answers.append({"text": text} if text else {"skip": True})
-    c["answers"] = answers
-    app.add_corrections(c, answers)  # 我更正了的读法：记进更正表
+    with app.file_lock:
+        if c["answers"] is not None:
+            raise KeyError("这张确认卡片已经回答过或过期了")
+        app.add_corrections(c, answers)
+        # 改过的读法已经在更正表；读对了、或没有猜读的答案也要给这本的词表留下。
+        words = vocab.confirmed_terms(a["text"] for qq, a in zip(c["questions"], answers)
+                                      if a.get("text") and (not qq.get("guess") or a["text"] == qq["guess"]))
+        if words:
+            f = app._nb_dir(c["nb"]) / "confirmed-terms.json"
+            if f.exists():
+                words.update(json.loads(read_whole(f)))
+            write_whole(f, json.dumps(words, ensure_ascii=False))
+        # 页可能没有打开。先记用户核对过的读法，再按页键通知手里还有旧版本的平板。
+        items = []
+        cards = []
+        gx = {}
+        at = int(time.time() * 1000)
+        for k, (qq, answer) in enumerate(zip(c["questions"], answers)):
+            if not qq.get("version") or not qq.get("guess") or answer.get("text") != qq["guess"]:
+                continue
+            ref = qq["anchor"]
+            gx[ref] = dict(ids=[v[0] for v in qq["version"]], version=qq["version"])
+            checked = dict(id=f"{cid}-{k}", confirmed=True, at=at)
+            fix = dict(checked, version=qq["version"], live=gx[ref]["ids"], guess=qq["guess"])
+            cards.append(dict(cardId=checked["id"], fix=fix, reviewOnly=True, req=c.get("submission") or cid, t=at,
+                              anchor=ref, ids=fix["live"], version=fix["version"], text=answer["text"]))
+            items.append(dict(type="read", anchor=ref, text=answer["text"],
+                              confirmation=checked))
+        if items:
+            with app.page_lock:
+                path = app._key_file(c["nb"], c["key"])
+                if path.exists():
+                    page = json.loads(path.read_text("utf-8"))
+                    paragraphs.apply_card_reviews(page, cards)
+                    write_whole(path, json.dumps(page, ensure_ascii=False))
+                    assigned = {r["cardId"]: r["pid"] for r in page["reads"] if r.get("cardId") and r.get("pid")}
+                    for item in items:
+                        item["pid"] = assigned.get(item["confirmation"]["id"])
+            app.add_pending(c["nb"], c["key"], dict(req=c.get("submission") or cid, t=at, items=items, gx=gx,
+                groups={qq["anchor"]: qq["bbox"] for qq in c["questions"] if qq.get("anchor") in gx}))
+        c["answers"] = answers
     c["done"].set()
+    if items:
+        b.emit("ai", nb=c["nb"], page=c["page"], key=c["key"], shown=False, what="readConfirmed",
+               label=c["where"], req=c.get("submission") or cid)
     b.emit("confirmed", id=c["id"])
     b.persist()
     if c["late"] and not quiet:  # Claude 那边已经不等了：作为一条新消息送进对话
@@ -6204,8 +6983,17 @@ def bridge_reply(h, q):
     items = [it for _, it in kept]
     if not items:
         raise ValueError("result 的 anchor 要填消息里「修改建议的决定」列出的 s 编号")
+    for it in items:
+        if it["type"] == "write" and "card" not in it:
+            it["initialTier"] = meta.get("initialTier", "clear")
     rd = meta.get("redo") if isinstance(meta.get("redo"), dict) else None
-    if rd and card_no(rd.get("n")):  # 「再短点」「展开讲」请的重写（2026-11-17）：write 都接在那张卡片下面（没带 card 的补上），记下是哪个钮
+    if rd and (rd.get("note") or card_no(rd.get("n"))):  # 目标档和原卡片取自投递，不能靠模型自己记住。
+        if rd.get("note"):
+            page = json.loads(app.load_page(meta["nb"], meta["page"]))
+            dest = next((a for a in page.get("ai") or [] if isinstance(a, dict) and a.get("id") == rd["id"]), None)
+            if (not dest or dest.get("erasedAt") or dest.get("dismissed")
+                    or not (tier_note(app, meta["nb"], page, dest) or is_badge(dest))):
+                raise ValueError("这一页上没有这条回答了（可能已擦掉），无法重写")
         for it in items:
             # 「再短点」的回应本来就短，AI 可能写成 note / question：也当成重写的那一段接在卡片下面（不然落成纸上另一条批注，
             # 卡片上的「已交」一直等不到）（2026-11-18，审查后加）
@@ -6213,11 +7001,17 @@ def bridge_reply(h, q):
                 it["type"] = "write"
                 for k in ("anchor", "box"):
                     it.pop(k, None)
-            if it["type"] == "write":
-                it.setdefault("card", rd["n"])
-                if it["card"] == rd["n"] and rd.get("want") in ("brief", "full"):
-                    it["redo"] = rd["want"]
-                    it.pop("q", None)  # 不是回应红字：卡片上那一段写「按『再短点』重写」，不写「红字：……」
+            if it["type"] != "write" or ("card" in it and it["card"] != rd["n"]):
+                continue
+            if rd.get("note"):
+                it.pop("card", None)
+                it["cid"] = rd["id"]  # 简短档的圈号可以尚未分配，也可能在等回包时已经收回。
+            else:
+                it["card"] = rd["n"]
+            if rd.get("want") in pages.TIERS:
+                it["redo"] = rd["want"]
+                it.update({k: rd[k] for k in ("startRev", "askAt") if k in rd})
+                it.pop("q", None)
     if any(it["type"] == "write" and "card" in it for it in items):  # 回应卡片上的红字：那张卡片得在这一页上、没擦掉
         attach_cards(json.loads(app.load_page(meta["nb"], meta["page"])), items)
     if rd and rd.get("id"):  # 重写要接回原来那一条：交出去以后原来那条被擦了、这个圈号给了别的回答，就不接（2026-11-18，审查后加）
@@ -6231,7 +7025,8 @@ def bridge_reply(h, q):
     eid = app.edit_of_round(meta["nb"], meta["id"]) if results else None
     for it in results if eid else ():  # 这几条是哪一次改文件改的：平板上撤回那一次时，「已改」写成「已撤回」
         it["edit"] = eid
-    groups, gx = app.line_anchors(meta, items)
+    lines_by_group = app.group_lines(meta, app.line_refs(items))
+    groups, gx = app.line_anchors(meta, items, lines_by_group)
     entry = {"req": meta["id"], "level": meta.get("level"), "items": items, "groups": groups, "gx": gx,
              "crop": meta.get("crop"), "sel": meta.get("sel"), "rot": meta.get("rot"), "t": int(time.time() * 1000)}
     author = app.author_of(req.get("sid"))  # 这一次写回的是谁（2026-11-17）：平板落下时抄到每一条上，存进页面数据
@@ -6241,7 +7036,7 @@ def bridge_reply(h, q):
     app.echo_full_reply(meta["nb"], meta["key"], entry, (req["items"][k - 1] for k, _ in kept))
     if results:  # 回报了的不再在之后的消息里提醒（B 组⑤）
         app.settle_owed([it["ref"] for it in results])
-    missing = app.reads_owed(meta, items)  # 红笔那几组、回应到的那几组还缺读法的：点名，不拦（B 组④）
+    missing = app.reads_owed(meta, items, lines_by_group)  # 红笔那几组、回应到的那几组还缺读法的：点名，不拦（B 组④）
     if missing:
         notes.append(prompt.REPLY_MISSING_READS.format(ids="、".join(missing)))
     label = app.page_label(meta["nb"], meta["page"])
@@ -6368,6 +7163,61 @@ def bridge_scan(h, q):
     h.send_json({"id": sub_id, "text": text, "pages": count, "nb": nb})
 
 
+def api_read_options(h, q):
+    # 用请求体传当前读法，以免手写内容进入网址。按稳定页键找，旧页面无需迁移。
+    q = h.read_json()
+    try:
+        meta = h.app.load_submission(q.get("req", ""))
+    except KeyError:
+        meta = {}
+    group = {}
+    anchor = q.get("anchor", "").lower()
+    if anchor.isdigit():
+        anchor = "g" + anchor
+    if meta and h.app.current_nb(meta.get("nb", "")) == q.get("nb"):
+        if meta.get("kind") == "scan":
+            ent = next((e for e in meta["pages"].values() if e.get("key") == q.get("key")), {})
+            group = dict(ent.get("recognition", {}).get(anchor, {}), bbox=ent.get("groups", {}).get(anchor))
+        elif meta.get("page_key") == q.get("key"):
+            group = next((g for g in meta.get("groups") or [] if g.get("id") == anchor), {})
+    seen = {prompt.reading_key(q.get("text", ""))}
+    options = []
+    for value in prompt.group_readings(group):
+        key = prompt.reading_key(value)
+        if key and key not in seen:
+            options.append(value.strip())
+            seen.add(key)
+    h.send_json({"options": options[:3], "recognition": recognition_values(group)})
+
+
+def recognition_values(group):
+    return list(dict.fromkeys(s.strip() for s in (group.get("reco") or [])
+                              if isinstance(s, str) and s.strip()))
+
+
+def confirm_options(guess, supplied, group):
+    # 用户会直接点这些字。先留模型给的选项和猜读，再用同一组的首选补空位。
+    options = {}
+    for value in supplied or []:
+        text = str(value).strip()[:80]
+        if text:
+            options.setdefault(prompt.reading_key(text), text)
+            if len(options) == 3:
+                break
+    if guess:
+        key = prompt.reading_key(guess)
+        if key in options:
+            options[key] = guess
+        else:
+            options = {key: guess, **options}
+    if group and len(options) < 3:
+        readings = prompt.group_readings(group)
+        if readings:
+            text = readings[0].strip()[:80]
+            options.setdefault(prompt.reading_key(text), text)
+    return list(options.values())[:3]
+
+
 def bridge_confirm(h, q):
     """Claude 拿不准某处字迹：在平板上弹一张确认卡片（附那一块的截图和候选）。"""
     app, b = h.app, h.app.bridge
@@ -6380,6 +7230,8 @@ def bridge_confirm(h, q):
     app.ensure_shareable(loc.get("nb"), "这一页所在的那本")
     cid = uuid.uuid4().hex[:10]
     questions = []
+    page = json.loads(app.load_page(loc["nb"], loc["page"]))
+    current = dict(pages.group_strokes(pages.ink(page)))
     for k, x in enumerate(raw):
         bbox = None
         ref = str(x.get("anchor") or "").strip().lower()
@@ -6392,20 +7244,25 @@ def bridge_confirm(h, q):
             bx = [float(v) for v in x["box"]]
             bbox = [cr["x0"] + min(bx[0], bx[2]) / cr["scale"], cr["y0"] + min(bx[1], bx[3]) / cr["scale"],
                     cr["x0"] + max(bx[0], bx[2]) / cr["scale"], cr["y0"] + max(bx[1], bx[3]) / cr["scale"]]
-        opts = [str(o).strip()[:80] for o in (x.get("options") or []) if str(o).strip()][:6]
         guess = str(x.get("guess") or "").strip()[:80]
-        if guess and guess not in opts:
-            opts.insert(0, guess)
+        reading = loc["recognition"].get(ref) if ref in loc["groups"] else None
+        opts = confirm_options(guess, x.get("options"), dict(reading, bbox=bbox) if reading else None)
         qq = {"question": str(x.get("question") or "").strip()[:200] or "这里写的是？", "guess": guess,
               "options": opts, "anchor": ref if ref in loc["groups"] else None, "bbox": bbox, "img": None}
+        qq["recognition"] = recognition_values(reading or {})
+        source = loc["gx"].get(ref) or {}
+        if bbox and source.get("ids"):
+            matched = pages.sent_groups([dict(id=ref, ids=source["ids"], bbox=bbox)], page).get(ref)
+            if matched and any({s["id"] for s in ss} == {s["id"] for s in matched} for ss in current.values()):
+                qq["version"] = paragraphs.version(matched)
         if bbox and fitz is not None:
-            qq["img"] = str(app.confirm_snippet(cid, k, loc["nb"], loc["page"], bbox))
+            qq["img"] = str(app.confirm_snippet(cid, k, loc["nb"], loc["page"], bbox, page))
             qq["iw"], qq["ih"] = png_size(qq["img"])  # 平板按这个大小先留好位置，图载入时卡片不跳高
         questions.append(qq)
     label = b.sessions.get(sid, {}).get("label", "")
     # key：那一页的键。卡片可能挂很久（重启后还在）：这期间插页、删页、挪页，平板上的页号和晚到的回答都按它找那一页
     c = {"id": cid, "sid": sid, "label": label, "nb": loc["nb"], "page": loc["page"], "key": loc["key"],
-         "where": app.page_label(loc["nb"], loc["page"]), "groups": [{"id": k, "bbox": v} for k, v in loc["groups"].items()],
+         "submission": loc["id"], "where": app.page_label(loc["nb"], loc["page"]), "groups": [{"id": k, "bbox": v} for k, v in loc["groups"].items()],
          "questions": questions, "answers": None, "done": threading.Event(), "late": False, "t": time.time()}
     b.confirms[cid] = c
     for old in [k for k, v in b.confirms.items() if time.time() - v["t"] > 6 * 3600]:
@@ -6536,6 +7393,7 @@ API = {
     ("POST", "/api/answer/full"): api_answer_full,
     ("GET", "/api/new-pages"): api_new_pages,
     ("GET", "/api/figure"): api_figure,
+    ("POST", "/api/read-options"): api_read_options,
     ("GET", "/api/confirms"): api_confirms,
     ("GET", "/api/confirm-img"): api_confirm_img,
     ("POST", "/api/confirm-answer"): api_confirm_answer,
@@ -6555,6 +7413,7 @@ API = {
     ("POST", "/api/page/move"): api_page_move,
     ("POST", "/api/page/copy"): api_page_copy,
     ("GET", "/api/thumb"): api_thumb,
+    ("GET", "/api/pad-pdf"): api_pad_pdf,
     ("POST", "/api/notebook/new"): api_notebook_new,
     ("POST", "/api/notebook/copy"): api_notebook_copy,
     ("POST", "/api/notebook/delete"): api_notebook_delete,
@@ -6612,7 +7471,7 @@ class Server(ThreadingHTTPServer):
 
 def no_power_throttling():
     """Windows 11 会给没有窗口的后台进程开「节能降速」（EcoQoS）：本机 PP-OCR 一次发送从 0.4 秒拖到 4 秒，
-    PDF 渲染也跟着慢（2026-11-02 实测）。服务一直在后台跑，所以启动时说明不要降速。别的系统、老 Windows 上什么也不做。"""
+    PDF 渲染也跟着慢（2026-11-02 实测）。服务启动时关闭降速，PDF 渲染、Windows 识别也受益。别的系统、老 Windows 上什么也不做。"""
     if sys.platform != "win32":
         return False
     try:
@@ -6682,7 +7541,6 @@ def main():
 
     threading.Thread(target=watch_queues, daemon=True).start()
     backup.start_loop(app.data, app.books)  # 每天一份备份，放 data/backups/daily/
-    threading.Thread(target=ocr.warm, daemon=True).start()  # 本机 PP-OCR 先把模型读进来，第一次发送不用等
     if app.paper_dir:
         print(f"原稿、往来稿导出到：{app.paper_dir}")
         threading.Thread(target=app.export_stale_papers, daemon=True).start()

@@ -122,11 +122,11 @@ T.ok('长按加页图标：出说明，松手不加页', said === ADD && (await 
 let lay = await layout();
 T.ok('834 宽：左上角一排和右下角那一条都在屏幕里、互不重叠，左上角的按钮都不小于 36×36', lay.n === 6 && lay.rowIn && lay.toolsIn && lay.apart && lay.tall && lay.w === 834, lay);
 // 出问题时顶上那一句（连不上电脑、字没存上）：放一句最长的进去量一量，不压着左上角那一排；量完照原样收起
-const tr = await js(`(() => { const t = document.querySelector('#trouble'), was = [t.hidden, t.textContent];
-  t.textContent = '连不上电脑：新写的字还没存上，先别刷新这一页'; t.hidden = false;
+const tr = await js(`(() => { const t = document.querySelector('#trouble'), msg = t.querySelector('#troubleMsg'), was = [t.hidden, msg.textContent];
+  msg.textContent = '连不上电脑：新写的字还没存上，先别刷新这一页'; t.hidden = false;
   const a = t.getBoundingClientRect(), hit = [...document.querySelectorAll('#chipRow button')].some((e) => { const b = e.getBoundingClientRect();
     return b.width && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom; });
-  [t.hidden, t.textContent] = was; return { hit, top: Math.round(a.top), bottom: Math.round(a.bottom) }; })()`);
+  [t.hidden, msg.textContent] = was; return { hit, top: Math.round(a.top), bottom: Math.round(a.bottom) }; })()`);
 T.ok('出问题时顶上那一句不压着左上角那一排', !tr.hit, tr);
 const tbF = await fontOf('#toolsBars');
 T.ok('右下角的「退出全屏」字不小（≥ 14 像素）、颜色不淡、字在按钮里', tbF.size >= 14 && tbF.light <= 90 && tbF.fits, tbF);

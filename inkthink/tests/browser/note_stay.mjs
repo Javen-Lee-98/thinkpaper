@@ -178,8 +178,9 @@ SHOTS.push(await T.shot('3-reply-beside-red.png'));
 
 // ================= 3. 用户自己收起、放回（第二条）
 let c = await tapNote(n2);
-T.ok('手指点第二条的字：浮出它的小卡片，底下只有一个钮「收成蓝点」（「再短点」「展开讲」不出）', Boolean(c) && c.id === n2.id && c.note && c.pop
-  && Boolean(c.spread) && c.spread.text === '收成蓝点' && c.spread.act === 'todot' && !c.shorter && !c.longer, c);
+T.ok('手指点第二条的字：小卡片保留「收成蓝点」，旁边能切档', Boolean(c) && c.id === n2.id && c.note && c.pop
+  && Boolean(c.spread) && c.spread.text === '收成蓝点' && c.spread.act === 'todot'
+  && c.shorter?.text === '简短' && c.longer?.text === '展开讲', c);
 T.ok('「收成蓝点」看上去 32 高，点得到的范围 ≥ 44 高', await hit44('#acSpread'));
 SHOTS.push(await T.shot('4-popout-fold-button.png'));
 await tapSpreadEdge(true);
@@ -323,7 +324,7 @@ await waitPen();
   if (b) await T.fingerTapAt(b[0], b[1]); }
 c = await card();
 T.ok('点开这张卡片：底下有「摊在纸上」（以前这种卡片没有）', Boolean(c && c.spread) && c.id === w.id && c.spread.text === '摊在纸上' && c.spread.act === 'open' && !c.pop, c);
-for (const [sel, name] of [['#acSpread', '摊在纸上'], ['#acShorter', '再短点'], ['#acLonger', '展开讲']]) {
+for (const [sel, name] of [['#acSpread', '摊在纸上'], ['#acShorter', '简短'], ['#acClear', '讲清楚'], ['#acLonger', '展开讲']]) {
   T.ok('长回答卡片的「' + name + '」看上去 32 高，上下各多出 6 像素能点', await hit44(sel));
 }
 const lay = w.from.lay, map = w.fromMap;
@@ -425,15 +426,15 @@ const fresh = (await oldCard()).spread, freshInk = await paper();
 T.ok('旧排版收起再摊按原行显示，红笔跟着恢复', fresh.note && same(freshInk.words, lay.lines)
   && nearBox(freshInk.mark, inkBoxAt(stored.fromMap.u, fresh.x - lay.x, fresh.y - lay.y)), freshInk);
 T.ok('擦掉的红笔和写在回应上的红笔都没有画上纸', same(freshInk.ids, ['old-k1']), freshInk.ids);
-await T.tap('#acShorter');
+await T.tap('#acTiers [data-want="brief"]');
 const request = await T.waitSub('S1'), shorter = '留一盒明早喝。';
 const rewritten = await T.post('/bridge/reply', { sid: 'S1', submission: request.id, page: 2, items: [{ type: 'write', card: w.n, text: shorter }] });
-T.ok('重写回来时换摊新段', rewritten.ok && await T.waitFor(`(() => {
+T.ok('简短档回到卡片', rewritten.ok && await T.waitFor(`(() => {
   const a = window.__ink.S.page.ai.find((a) => a.id === "${w.id}");
-  return a.more.some((m) => m.redo === 'brief' && m.text === ${JSON.stringify(shorter)} && m.id === a.spread?.src);
+  return a.tier === 'brief' && a.tiers.brief === ${JSON.stringify(shorter)};
 })()`));
 const afterRedo = await paper();
-T.ok('新段上只画改写的字，原话上的红字留在卡片，已有回应的圈号仍在', same(afterRedo.words, [shorter]) && !afterRedo.mark
+T.ok('切档后纸上保留已经批过的原文、红字和圈号', same(afterRedo.words, freshInk.words) && nearBox(afterRedo.mark, freshInk.mark)
   && afterRedo.number === String(w.n) && (await oldCard()).marks.some((m) => m.id === 'old-k1'), afterRedo);
 await closeCard();
 

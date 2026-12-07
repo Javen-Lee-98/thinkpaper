@@ -68,12 +68,12 @@ await tapBadge(a.id);
 T.ok('原卡片只有开头和全文入口，保留重写', (await T.text('#acBody')).includes(shortLines[0]) && !(await T.text('#acBody')).includes(shortLines[6])
   && (await T.text('#acFull')) === '去看全文' && !(await T.visible('#acSpread')) && await T.visible('#acShorter') && await T.visible('#acLonger'));
 await T.shot('2-origin-card.png');
-await T.tap('#acShorter');
+await T.tap('#acTiers [data-want="brief"]');
 const rewrite = await T.waitSub('S1');
-T.ok('摘要上的再短点发回作者', rewrite?.text.includes('再短点'));
+T.ok('摘要上的简短发回作者', rewrite?.text.includes('简短'));
 await T.post('/bridge/reply', { sid: 'S1', submission: rewrite.id, items: [{ type: 'write', text: '只保留结论。' }] });
-T.ok('重写接到原卡片，圈号仍在', await wait(`S.page.ai.find(a => a.id === ${JSON.stringify(a.id)})?.more?.some(m => m.text === '只保留结论。')`)
-  && (await T.text('#acMore')).includes('只保留结论。') && !await T.visible('#acSpread'));
+T.ok('重写接到原卡片，圈号仍在', await wait(`S.page.ai.find(a => a.id === ${JSON.stringify(a.id)})?.tiers?.brief === '只保留结论。'`)
+  && (await T.text('#acBody')) === '只保留结论。' && !(await T.text('#acMore')).includes('只保留结论。') && !await T.visible('#acSpread'));
 await T.tap('#acFull');
 T.ok('去看全文仍是同一页', await wait(`S.nb.id === ${JSON.stringify(board)} && S.page?.ai.some(a => a.id === ${JSON.stringify(item.id)})`));
 const repeat = await post('/api/answer/full', { nb: 'scratch', key: 'p0000', id: a.id });
@@ -98,6 +98,7 @@ T.ok('自动和手动各一页，抽屉里也有这本', (await info(board)).pag
 await T.saved();
 await T.reload();
 await tapBadge(a.id);
+await T.tap('#acClear');
 await post('/api/page/delete', { nb: board, key: dest.key, i: 0 });
 await T.tap('#acFull');
 T.ok('删了全文页后，原卡片恢复全部文字', await wait(`!S.page.ai.find(a => a.id === ${JSON.stringify(a.id)}).moved`)
@@ -116,6 +117,7 @@ T.ok('本地卡片没有入口，也没请求自动建页', !(await T.visible('#
 // 原页也能删。全文保留，返回只提示原因，仍停在全文页。
 await T.openNotebook(board, 0);
 await post('/api/notebook/addpage?nb=scratch', {});
+await T.tap('#acClear');
 await post('/api/page/delete', { nb: 'scratch', key: 'p0000', i: 0 });
 await T.tap('#chipBackFull');
 T.ok('原页删了，返回时有说明，仍能看全文', await T.waitFor("document.querySelector('#toast').textContent.includes('找不到原来那一页')")

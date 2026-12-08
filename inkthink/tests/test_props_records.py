@@ -10,6 +10,7 @@ from unittest import mock
 import layout
 import server
 from tests.proptools import integers, property_test, stroke, towards
+from tests import py310  # noqa: E402,F401  Python 3.10 的 unittest 没有 enterContext（3.11 才加），在这里补上
 
 
 class Records(unittest.TestCase):

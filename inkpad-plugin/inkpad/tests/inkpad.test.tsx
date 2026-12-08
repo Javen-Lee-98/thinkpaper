@@ -104,7 +104,8 @@ function world(on: On, inspect?: (url: URL, headers: Record<string, string>) => 
     }
     return json({ ok: true })
   })
-  on('fs.list', (_, e) => ({ value: (w.files[e.path ?? ''] ?? []).map(f => ({ ...f, size: 1, isLink: false })) }))
+  // Mac 写法的键（/Users/…）：Windows 上跑测试时宿主先补上盘符，照 mockLinuxPath 换回来再找
+  on('fs.list', (_, e) => ({ value: (w.files[e.path ?? ''] ?? w.files[mockLinuxPath(e.path ?? '')] ?? []).map(f => ({ ...f, size: 1, isLink: false })) }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   for (const tool of ['Read', 'Edit']) on('tool.call', { tool }, () => ({ result: 'ok' }))
@@ -228,6 +229,79 @@ test('读草稿纸投递的图片不用问，别处的照旧', async ($, on) => 
   expect(outside.decision).toBe('ask')
 })
 
+// mac-oss B3（2026-12-08）：Mac 上（不在 WSL 里）服务给的、Claude 交来的都是 /Users/… 这种写法。
+// isUnder 不在 WSL 里时两边都转小写再比：Mac 的磁盘默认不分大小写，只差大小写的写法指的是同一个文件夹。
+// 分大小写的磁盘（和不在 WSL 里的 Linux）上，只差大小写的两个文件夹也会被当成同一个：这里不测、没改，交付里写明。
+function withHello(fields: Record<string, unknown>) {
+  const hello = HELLO as Record<string, unknown>
+  const saved = Object.fromEntries(Object.keys(fields).map(k => [k, hello[k]]))
+  Object.assign(hello, fields)
+  return () => { Object.assign(hello, saved) }
+}
+
+const MAC_ROOT = '/Users/me/草稿 纸'
+const MAC_DATA = MAC_ROOT + '/inkthink/data'
+
+test('Mac 写法的路径：投递图在 /Users/… 下（带空格、大小写不同）不用问、算「在看」；名字相近的文件夹和别处照旧要问', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on)
+  w.cwd = MAC_ROOT
+  on('fs.stat', (_, e) => ({ value: { kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false, realPath: mockLinuxPath(e.path) } }))
+  on('tool.check', () => ({ decision: 'ask' as const }))
+  const restore = withHello({ submissionsDir: MAC_DATA + '/submissions', skipDirs: [MAC_DATA] })
+  try {
+    await $.session.start({ cwd: MAC_ROOT, surface: 'vscode', isInteractive: false })
+    await clock.settle()
+    const id = '20261208-010101-abcd'
+    const decide = async (file_path: string) => (await $.tool.check({ tool: 'Read', input: { file_path } })).decision
+    expect(await decide(`${MAC_DATA}/submissions/${id}/crop.jpg`)).toBe('allow')
+    expect(await decide(`${MAC_DATA}/submissions/`)).toBe('allow')
+    expect(await decide(`/users/ME/草稿 纸/InkThink/data/Submissions/${id}/crop.jpg`)).toBe('allow')
+    expect(await decide(`${MAC_DATA}/submissions-old/${id}/crop.jpg`)).toBe('ask')
+    expect(await decide(`${MAC_DATA}/boards.json`)).toBe('ask')
+    expect(await decide('/Users/me/草稿/inkthink/data/submissions/crop.jpg')).toBe('ask')
+    expect(await decide('/Users/me/Documents/notes.txt')).toBe('ask')
+
+    await $.turn.start({ text: `写回用 mcp__inkpad__ink_reply（submission="${id}"）。`, turnId: 't1' })
+    await $.tool.call({ tool: 'Read', file_path: '/Users/me/Documents/notes.txt' }).catch(() => undefined)
+    const stages = () => w.calls.filter(c => c.path === '/bridge/progress').map(c => c.body?.stage)
+    expect(stages()).toEqual([])
+    await $.tool.call({ tool: 'Read', file_path: `${MAC_DATA}/submissions/${id}/crop.jpg` }).catch(() => undefined)
+    expect(stages()).toEqual(['reading'])
+  } finally {
+    restore()
+  }
+})
+
+test('Mac 写法的路径：这一轮新生成的图报给平板；草稿纸自己的数据（/Users/… 下、带空格）不报', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on)
+  w.cwd = MAC_ROOT
+  w.files = {
+    [MAC_ROOT]: [{ name: 'figs', kind: 'dir', mtimeMs: 0 }, { name: 'inkthink', kind: 'dir', mtimeMs: 0 }],
+    [MAC_ROOT + '/figs']: [],
+    [MAC_ROOT + '/inkthink']: [{ name: 'data', kind: 'dir', mtimeMs: 0 }],
+    [MAC_DATA]: [],
+  }
+  on('tool.call', { tool: 'Write' }, () => ({ result: '已写入' }))
+  const restore = withHello({ submissionsDir: MAC_DATA + '/submissions', skipDirs: [MAC_DATA] })
+  try {
+    await $.session.start({ cwd: MAC_ROOT, surface: 'vscode', isInteractive: false })
+    await clock.settle()
+    w.files[MAC_ROOT + '/figs'] = [{ name: 'chart.png', kind: 'file', mtimeMs: 5 }]
+    w.files[MAC_DATA] = [{ name: 'crop.png', kind: 'file', mtimeMs: 6 }]
+    await $.tool.call({ tool: 'Write', file_path: MAC_DATA + '/submissions/x/answer.png', content: '' })
+    await $.tool.call({ tool: 'Write', file_path: '/Users/me/Desktop/计划 A.md', content: '# 计划' })
+    await $.turn.complete({ answer: '画好了', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+    await clock.settle()
+    const offer = w.calls.find(c => c.path === '/bridge/offer')
+    const paths = ((offer?.body?.files as { path: string }[]) ?? []).map(f => f.path).sort()
+    expect(paths).toEqual(['/Users/me/Desktop/计划 A.md', MAC_ROOT + '/figs/chart.png'])
+  } finally {
+    restore()
+  }
+})
+
 test('面板在每个界面都画得出来，VS Code 里有二维码', async ($, on) => {
   const clock = mock.clock(on)
   world(on)
@@ -303,6 +377,19 @@ test('服务没开时：开对话不自动启动，/ink 才启动', { options: {
   expect(JSON.stringify(out)).toContain('平板浏览器打开')
   await clock.advance(1600)
   expect(w.calls.some(c => c.path === '/bridge/poll')).toBe(true)
+})
+
+test('/ink 时服务没开、没填 server_command：说怎么手动启动，Windows 和 Mac、Linux 的做法都写上', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on)
+  w.up = false
+  await $.session.start({ cwd: 'E:\\proj\\idea', surface: 'vscode', isInteractive: false })
+  await clock.settle()
+  const r = await $.command.run({ command: 'ink', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  expect(r.text).toContain('也没能自动启动')
+  expect(r.text).toContain('手动运行 inkthink 文件夹里的 start.bat')
+  expect(r.text).toContain('Mac、Linux 上在 inkthink 文件夹里运行 .venv/bin/python launch.py')
+  expect(w.runs).toEqual([])
 })
 
 test('对话的名字取项目根目录（cd 到别处不变）；打字时报那句话的开头，斜杠命令不报', async ($, on) => {

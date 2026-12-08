@@ -36,48 +36,50 @@ ThinkPaper（页面上叫「草稿纸」）把平板变成一张能手写的纸�
 
 ## 需要什么
 
-- 一台电脑。作者用的是 Windows 11，下面的安装步骤也都是 Windows 上的；Linux 只试过一次能启动，macOS 没试过，手动步骤和试到了哪一步见根目录[说明](../README.md)的「支持范围」和「macOS 和 Linux」两节。
-- Python 3.10 或更新的版本。从 python.org 安装时勾上「Add python.exe to PATH」。
+- 一台电脑：Windows 或 Mac。Linux 也能用，但不算正式支持。作者用的是 Windows 11，下面的安装步骤以 Windows 为准，Mac 上不一样的地方写在一旁；各系统试到了哪一步、Linux 的手动步骤，见根目录[说明](../README.md)的「支持范围」和「macOS 和 Linux」两节。
+- Python 3.10 或更新的版本。在 Windows 上从 python.org 安装时勾上「Add python.exe to PATH」。Mac 上没有的话，一步安装用 uv 装一个；电脑上还没有 uv 的话，先问你要不要下载。
 - Claude Code，命令行版或 VS Code 扩展都可以。一步安装会自动填好插件的设置，这一步要 Claude Code 2.1.285 或更新的版本；版本旧的话，安装程序会告诉你手动填哪一行。用别家 AI 的，见「接别的 AI（试验）」。
 - 一台带浏览器和手写笔的平板，和电脑连同一个 Wi-Fi。作者用的是 iPad、一支第三方手写笔（不是 Apple Pencil）和 Safari。想先看看是什么样，也可以在电脑浏览器里用鼠标打开。
 - 安装时要联网：第一次要下载几十 MB 的 Python 包。
 
 用得上再装的：
 
-- Microsoft Office 或 LibreOffice：导入 Word、PowerPoint 时用它转成 PDF。只导入 PDF 和图片的话用不着。
+- Microsoft Office 或 LibreOffice：导入 Word、PowerPoint 时用它转成 PDF。只导入 PDF 和图片的话用不着。Mac 上用 LibreOffice，装在「应用程序」里就找得到。
 - Zotero 7：想从文献库里直接导入 PDF 时用。
-- 本机手写识别：识别结果只给 Claude 当旁证，没有也能用。Windows 自带的手写识别要装对应语言的手写包（设置 → 时间和语言 → 语言 → 中文或英语 → 手写）。
+- 本机手写识别：识别结果只给 Claude 当旁证，没有也能用。Windows 自带的手写识别要装对应语言的手写包（设置 → 时间和语言 → 语言 → 中文或英语 → 手写）。Mac 上没有这一项。
 
 ## 安装
 
 ### 一步安装
 
 1. 把仓库下载到电脑上（`git clone`，或者在 GitHub 上下载 ZIP 解压）。放在哪都行，下面说的「仓库文件夹」就是它。
-2. 双击仓库文件夹里的 `install.bat`。
+2. Windows：双击仓库文件夹里的 `install.bat`。Mac：打开「终端」，进到仓库文件夹（输入 `cd `，再把仓库文件夹拖进终端窗口，回车），运行 `sh install.sh`。
 
-它先找电脑上 3.10 或更新的 Python，找不到就提示你去 python.org 安装。找到以后按顺序做九步，每一步先说要做什么，再写结果：完成、跳过（已经做过）、注意，或者失败；失败的会写怎么补。做过的步骤再运行时会跳过，所以改好问题以后直接再双击一次就行。想先看它会做什么、什么都不改，在仓库文件夹里打开命令行，运行 `.\install.bat --dry-run`。
+它先找电脑上 3.10 或更新的 Python，找不到就提示你去 python.org 安装；Mac 上还可以让它用 uv 装一个：电脑上有 uv 就直接用，没有的话先问你要不要下载，回 y 才下载。找到以后按顺序做九步，每一步先说要做什么，再写结果：完成、跳过（已经做过）、注意，或者失败；失败的会写怎么补。做过的步骤再运行时会跳过，所以改好问题以后直接再运行一次就行。想先看它会做什么、什么都不改，在仓库文件夹里打开命令行，运行 `.\install.bat --dry-run`（Mac 上是 `sh install.sh --dry-run`）。
 
 | 步骤 | 做什么 |
 |---|---|
 | 1. 确认 Python 版本 | 要 3.10 或更新。 |
-| 2. 建环境 | 在 `inkthink\.venv` 建一个 Python 虚拟环境（只用它自己的包）。已经有了就不重建。 |
+| 2. 建环境 | 在 `inkthink\.venv`（Mac 上写作 `inkthink/.venv`）建一个 Python 虚拟环境（只用它自己的包）。已经有了就不重建。 |
 | 3. 装依赖 | 用 pip 装 `inkthink\requirements.txt` 里的包，要联网。装过、清单没变就跳过。 |
-| 4. 找到 claude 命令 | 依次找：命令行里的 `claude`、官方安装程序和 WinGet 装的位置、VS Code 一类编辑器里 Claude Code 扩展自带的 `claude.exe`。只装了 VS Code 扩展的，先在 VS Code 里打开过一次扩展。 |
+| 4. 找到 claude 命令 | 依次找：命令行里的 `claude`、官方安装程序和 WinGet 装的位置、VS Code 一类编辑器里 Claude Code 扩展自带的 `claude.exe`。只装了 VS Code 扩展的，先在 VS Code 里打开过一次扩展。Mac 上只找命令行里的 `claude` 和官方安装程序装的位置 `~/.local/bin/claude`；没有的话，照提示装 Claude Code 命令行版。 |
 | 5. 登记插件市场 | `claude plugin marketplace add <仓库文件夹>\inkpad-plugin`。已经有一个同名（inkthink-local）但指向别的文件夹的，这一步不动它，报失败并说明怎么换。 |
 | 6. 安装插件 | `claude plugin install inkpad@inkthink-local --scope user`，装在用户范围，每个项目的对话都能用。装过但被关掉的，重新打开。 |
-| 7. 填好插件的启动命令 | 把插件设置里的「启动草稿纸服务的命令」填成 `<仓库文件夹>\inkthink\.venv\Scripts\python.exe <仓库文件夹>\inkthink\launch.py`。填了它，在对话里输入 `/ink` 时服务没在运行就会自动在后台启动。Claude Code 版本太旧或没填成时，它把这一行打出来、复制到剪贴板，告诉你在 Claude Code 里输入 `/plugin configure inkpad@inkthink-local` 贴进去。 |
+| 7. 填好插件的启动命令 | 把插件设置里的「启动草稿纸服务的命令」填成 `<仓库文件夹>\inkthink\.venv\Scripts\python.exe <仓库文件夹>\inkthink\launch.py`。填了它，在对话里输入 `/ink` 时服务没在运行就会自动在后台启动。Mac 上这一行是 `<仓库文件夹>/inkthink/.venv/bin/python <仓库文件夹>/inkthink/launch.py`。Claude Code 版本太旧或没填成时，它把这一行打出来、复制到剪贴板，告诉你在 Claude Code 里输入 `/plugin configure inkpad@inkthink-local` 贴进去。 |
 | 8. 查防火墙 | 见下一段。 |
 | 9. 启动服务、打开配对二维码页 | 在后台启动服务（已经在运行就不重复启动），在电脑浏览器里打开 `http://127.0.0.1:8765/qr`。 |
 
 第 8 步：平板要通过局域网连电脑的 8765 端口。Windows 防火墙已经放行的，跳过。挡着的，安装程序先说明原因，然后弹一次管理员确认（Windows 的「用户账户控制」），只加一条规则「InkThink 8765 (LAN)」，只允许同一局域网里的设备连这个端口。点「否」也能装完，只是平板可能连不上，以后可以照「手动安装」第 6 步再加。如果查到有一条规则在挡 Python（多半是以前在 Windows 防火墙的弹窗里点了取消），它会提醒你：按 Win+R 输入 `wf.msc`，在入站规则里把名字是 python、带红色禁止图标的那条禁用。
 
+Mac 上这一步只看、不改设置：防火墙没开，跳过；开着的话，服务第一次启动时 macOS 会弹窗问是否允许传入连接，点「允许」，不点平板就连不上。防火墙设成「阻止所有传入连接」时，弹窗也不会出，要先到「系统设置 → 网络 → 防火墙 → 选项」里关掉这一项。
+
 最后一段写「装好了」或「没装完」。装好了就照它说的做：重开 Claude Code（新装的插件和改过的设置重开以后才生效；VS Code 里可以用命令面板的「Developer: Reload Window」），然后看下一节。安装程序不改 `inkthink\config.json`，也不动已有的数据。
 
-以后更新：拉取新代码（`git pull`）后，先在二维码页上点「停止服务」，再双击 `install.bat`。服务开着的话它只是打开二维码页，跑的还是旧代码。
+以后更新：拉取新代码（`git pull`）后，先在二维码页上点「停止服务」，再运行一次一步安装（Windows 上双击 `install.bat`，Mac 上 `sh install.sh`）。服务开着的话它只是打开二维码页，跑的还是旧代码。
 
 ### 手动安装
 
-一步安装不成时，照下面一条条做，这就是安装程序实际运行的命令。第 1、2、7 步在 `inkthink` 文件夹里打开命令行（PowerShell 或命令提示符）运行，别的在哪运行都行。`<仓库文件夹>` 换成你自己的路径，路径里有空格的，那一段用英文双引号括起来。
+一步安装不成时，照下面一条条做，这就是安装程序在 Windows 上实际运行的命令；Mac、Linux 上的手动步骤见根目录说明的「macOS 和 Linux」。第 1、2、7 步在 `inkthink` 文件夹里打开命令行（PowerShell 或命令提示符）运行，别的在哪运行都行。`<仓库文件夹>` 换成你自己的路径，路径里有空格的，那一段用英文双引号括起来。
 
 1. 建环境：`python -m venv .venv`
 2. 装依赖：`.venv\Scripts\python.exe -m pip install -r requirements.txt`
@@ -597,7 +599,9 @@ python tools\agy_plugin.py install
 agy plugin enable inkpad
 ```
 
-然后重启 Antigravity 桌面程序。安装会改用户主目录下的全局设置：插件放到 `.gemini/config/plugins/inkpad`，在 `.gemini/config/config.json` 里启用 `inkpad/bridge`。已有的同名插件和设置会先备份。只想生成一份查看，用 `python tools\agy_plugin.py <输出文件夹>`。插件指回仓库，之后请保留仓库的位置。以前单独登记过小程序的，桌面程序改用插件后用 `agy mcp remove inkpad` 撤下旧登记，免得两个小程序同时取页。
+Mac 和 Linux 上常常只有 `python3`，请改用仓库环境里的 Python 运行 `.venv/bin/python tools/agy_plugin.py install`（卸载同样用它）。在这两个系统上，插件里的钩子、后台进程和小程序记下的是这个 Python 的完整路径（低于 3.10 时不生成、报错）；`/ink` 替你启动服务时用的是 `.venv/bin/python`。生成插件、执行钩子写进了 GitHub 上 macOS 的自动测试（还没有跑过）；在 Mac 的 Antigravity 里还没有人试过。
+
+然后重启 Antigravity 桌面程序。安装会改用户主目录下的全局设置：插件放到 `.gemini/config/plugins/inkpad`，在 `.gemini/config/config.json` 里启用 `inkpad/bridge`。已有的同名插件和设置会先备份。只想生成一份查看，用 `python tools\agy_plugin.py <输出文件夹>`。插件指回仓库，之后请保留仓库的位置（Mac 和 Linux 上还要保留那个环境）。以前单独登记过小程序的，桌面程序改用插件后用 `agy mcp remove inkpad` 撤下旧登记，免得两个小程序同时取页。
 
 `/ink` 接上，`/ink here` 把平板开着的本子改发到这里。本机的草稿纸服务没开时，这两个命令会先启动它。`/ink status` 查现状，`/ink off` 从平板的对话列表撤下，`/ink stop` 停草稿纸服务。卸载时运行 `python tools\agy_plugin.py uninstall`，再重启桌面程序。脚本会备份设置，撤下插件和后台进程的登记，把插件文件夹改名保留。
 
@@ -773,7 +777,7 @@ Claude 每次回的时候，会交上你的红笔和它这次回应到的那几�
 
 - 电脑连不上时，页面本身还是打不开，这一步只保护已打开页面里没存上的字。浏览器按地址分开存，只有连回同一个地址才能补存，建议平板一直用固定地址打开。留在平板上的字补存成功就删。
 - 仍在开发中，页面和这份手册都会变。日常只在作者的 iPad 和 Windows 11 电脑上用过；大部分功能是在电脑上用程序自动操作浏览器（Edge 或 Chrome，不是 Safari）来测试的，在真平板上手动试过的场景少得多。
-- 一步安装、防火墙脚本和本机手写识别只有 Windows 版。Linux 上只试过一次能启动，macOS 没试过，见根目录说明的「支持范围」。插件用的是 Claude Code 较早的插件接口，Claude Code 更新后可能要跟着改。
+- 防火墙脚本和本机手写识别只有 Windows 版。Mac 是正式支持的，但作者没有 Mac，iPad 配对、插件在真窗口里还没有人在 Mac 上试过；Linux 能用，不算正式支持。见根目录说明的「支持范围」。插件用的是 Claude Code 较早的插件接口，Claude Code 更新后可能要跟着改。
 - 不快。每次点「AI」都是对话里完整的一轮；2026 年 11 月作者自己的 85 次交稿里，从页排进队列到服务收到第一次写回，中位数约 36 秒，最慢的十分之一超过 2 分 20 秒（没有收到写回的轮次不算在内）。Claude 只在你点「AI」之后回。
 - 认字不可靠，公式和下标最弱。图里读不准又影响意思时，Claude 会问你，但仍会认错。具体的测试数字见根目录说明的「局限」一节。
 - 擦掉的字仍在记录里，交给 Claude 的图里是浅灰色的，书写过程里也有。

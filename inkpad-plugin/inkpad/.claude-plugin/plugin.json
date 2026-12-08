@@ -19,7 +19,7 @@
     "server_command": {
       "type": "string",
       "title": "启动草稿纸服务的命令",
-      "description": "执行 /ink 而服务没在运行时，用这条命令在后台启动它（程序路径和参数用空格分开，含空格的路径加引号；留空则只连接已在运行的服务）。填你自己电脑上的路径，例如：<仓库文件夹>\\inkthink\\.venv\\Scripts\\python.exe <仓库文件夹>\\inkthink\\launch.py",
+      "description": "执行 /ink 而服务没在运行时，用这条命令在后台启动它（程序路径和参数用空格分开，含空格的路径加引号；留空则只连接已在运行的服务）。填你自己电脑上的路径，例如：<仓库文件夹>\\inkthink\\.venv\\Scripts\\python.exe <仓库文件夹>\\inkthink\\launch.py；Mac、Linux 上是 <仓库文件夹>/inkthink/.venv/bin/python <仓库文件夹>/inkthink/launch.py",
       "default": ""
     },
     "offer_new_files": {

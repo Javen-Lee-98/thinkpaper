@@ -23,6 +23,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # 单独跑这个文件时也找得到 test_prompt_rules
+import py310  # noqa: E402,F401  Python 3.10 的 unittest 没有 enterContext（3.11 才加），在这里补上
 
 import pymupdf as fitz  # noqa: E402
 from PIL import Image, ImageChops
@@ -644,6 +645,54 @@ class LaunchStartTest(unittest.TestCase):
         env = run.call_args.kwargs["env"]
         self.assertEqual(env["INK_CMD"], subprocess.list2cmdline(expected))
         self.assertEqual(env["INK_CWD"], str(launch.ROOT))
+
+    def test_detached_gets_its_own_session_off_windows(self):
+        """Mac、Linux 上后台起的服务另开一个会话（setsid），和起它的终端脱开；Windows 上照旧用那三个标志，不另开会话。"""
+        log = Path("X:/trial/server.log")
+        with mock.patch.object(launch, "WINDOWS", False), mock.patch.object(launch.subprocess, "Popen") as popen:
+            launch.start_detached([], log)
+        self.assertIs(popen.call_args.kwargs["start_new_session"], True)
+        self.assertEqual(popen.call_args.kwargs["creationflags"], 0)
+        # 这三个常量只有 Windows 的 subprocess 才有：在别的系统上跑这项测试时补上假的
+        flags = dict(DETACHED_PROCESS=8, CREATE_NEW_PROCESS_GROUP=0x200, CREATE_NO_WINDOW=0x8000000)
+        with mock.patch.object(launch, "WINDOWS", True), mock.patch.object(launch.subprocess, "Popen") as popen:
+            with mock.patch.multiple(launch.subprocess, create=True, **flags):
+                launch.start_detached([], log)
+        self.assertIs(popen.call_args.kwargs["start_new_session"], False)
+        self.assertEqual(popen.call_args.kwargs["creationflags"], 8 | 0x200 | 0x8000000)
+
+    def test_mac_and_linux_never_try_wmi(self):
+        """不是 Windows 时不去试 WMI（PowerShell），直接后台起。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(launch, "WINDOWS", False), mock.patch.object(launch, "ROOT", Path(tmp)), \
+                    mock.patch.object(launch, "alive", side_effect=[False, True]), \
+                    mock.patch.object(launch, "start_via_wmi") as wmi, \
+                    mock.patch.object(launch, "start_detached") as detached, \
+                    mock.patch.object(launch.time, "sleep"), mock.patch.object(sys, "argv", ["launch.py", "--port", "8791"]):
+                self.assertEqual(launch.main(), 0)
+        wmi.assert_not_called()
+        detached.assert_called_once()
+
+
+class FindSofficeTest(unittest.TestCase):
+    """导入 Word、PPT 时找 LibreOffice：命令行里有 soffice 就用它；没有时找 Windows 的两处、Mac「应用程序」里的那一处。"""
+
+    MAC = "/Applications/LibreOffice.app/Contents/MacOS/soffice"
+
+    def find_with(self, which, existing):
+        with mock.patch.object(server.shutil, "which", return_value=which), \
+                mock.patch.object(server.Path, "is_file", autospec=True, side_effect=lambda p: p.as_posix() in existing):
+            return server.find_soffice()
+
+    def test_mac_applications_folder(self):
+        self.assertEqual(self.find_with(None, {self.MAC}), self.MAC)
+
+    def test_command_line_first(self):
+        self.assertEqual(self.find_with("/opt/homebrew/bin/soffice", {"/opt/homebrew/bin/soffice", self.MAC}),
+                         "/opt/homebrew/bin/soffice")
+
+    def test_none_found(self):
+        self.assertIsNone(self.find_with(None, set()))
 
 
 class BackupTest(unittest.TestCase):

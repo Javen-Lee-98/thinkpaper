@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import shlex
 import shutil
 import sys
 import tempfile
@@ -34,7 +35,52 @@ def write_json(path, obj):
     path.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", "utf-8", newline="\n")
 
 
-def build(out, url=DEFAULT_URL, root=None):
+def posix_python(python=None, version=None):
+    """Mac、Linux 上写进插件的 Python：生成插件时用的那个（sys.executable），原样，不解析链接
+    （解析了，环境里的 Python 会变成建环境用的那个，Homebrew 下还会指到带小版本号的路径）。"""
+    python = sys.executable if python is None else python
+    version = sys.version_info if version is None else version
+    if not python:
+        raise ValueError("找不到当前 Python 的路径（sys.executable 是空的），没有生成插件。")
+    if tuple(version[:2]) < (3, 10):
+        raise ValueError(f"生成插件要 Python 3.10 或更新的版本，现在用的是 {version[0]}.{version[1]}。"
+                         "请在 inkthink 文件夹里改用仓库环境里的 Python 运行，例如 .venv/bin/python tools/agy_plugin.py install。")
+    return python
+
+
+def commands(node):
+    """JSON 里所有带 command 的那一层（字典）。"""
+    if isinstance(node, dict):
+        if "command" in node:
+            yield node
+        node = list(node.values())
+    if isinstance(node, list):
+        for child in node:
+            yield from commands(child)
+
+
+def use_python(folder, python):
+    """把三份文件里启动 Python 的 python 换成 python 这个路径。钩子的 command 是交给 shell 的命令串
+    （python scripts/hook.py <事件>），只换开头那个 python，路径照 shlex.quote 处理；
+    另两份的 command 是程序路径本身，不加引号。模板变了、对不上就报错，不生成半改的。"""
+    for name, count, hook in (("hooks.json", 4, True), ("mcp_config.json", 1, False),
+                              ("sidecars/bridge/sidecar.json", 1, False)):
+        path = folder / name
+        obj = json.loads(path.read_text("utf-8"))
+        found = list(commands(obj))
+        if len(found) != count or not all(isinstance(c, str) and (c.startswith("python ") if hook else c == "python")
+                                          for c in (d["command"] for d in found)):
+            raise ValueError(f"插件模板里 {name} 启动 Python 的写法和预期的不一样，没有生成插件。")
+        for d in found:
+            d["command"] = shlex.quote(python) + d["command"][len("python"):] if hook else python
+        write_json(path, obj)
+
+
+def build(out, url=DEFAULT_URL, root=None, *, system=None, python=None, version=None):
+    """system、python、version 只给测试用，缺省分别取 os.name、sys.executable、sys.version_info。
+    Windows 上照模板原样生成；Mac、Linux 上三份文件里启动 Python 的 python 换成生成插件时用的那个 Python 的路径。"""
+    windows = (os.name if system is None else system) == "nt"
+    launcher = None if windows else posix_python(python, version)
     settings = {"root": str(Path(root or ROOT).resolve())}
     if not (Path(settings["root"]) / "agybridge" / "__init__.py").is_file():
         raise ValueError("仓库里找不到 agybridge。")
@@ -48,12 +94,18 @@ def build(out, url=DEFAULT_URL, root=None):
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         staging = Path(tmp) / NAME
         shutil.copytree(TEMPLATE, staging, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        if launcher is not None:
+            use_python(staging, launcher)
         write_json(staging / "settings.json", settings)
         staging.rename(dest)
     return dest
 
 
-def change_install(home, installing, url=DEFAULT_URL):
+def change_install(home, installing, url=DEFAULT_URL, **build_options):
+    """build_options（system、python、version）只给测试用，原样交给 build()。"""
+    system = build_options.get("system")
+    if installing and (os.name if system is None else system) != "nt":  # 和 build() 同一个判断
+        posix_python(build_options.get("python"), build_options.get("version"))  # 先查，不合格就不碰主目录
     folder = Path(home).resolve() / ".gemini" / "config"
     config = folder / "config.json"
     plugin = folder / "plugins" / NAME
@@ -76,7 +128,7 @@ def change_install(home, installing, url=DEFAULT_URL):
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         staging = Path(tmp)
         if installing:
-            build(staging, url)
+            build(staging, url, **build_options)
             plugin.parent.mkdir(exist_ok=True)
         updated = staging / "config.json"
         write_json(updated, obj)

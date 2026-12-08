@@ -1,0 +1,105 @@
+# 三个系统上的自动测试：每次推送、每个拉取请求都跑，也可以在 Actions 页面上手动跑。
+# 系统版本写死（不用 -latest：-latest 会中途换成新系统）。标签见 https://github.com/actions/runner-images 的 README：
+# macos-26 是 Apple Silicon（arm64），windows-2025、ubuntu-24.04 是 x64。
+# 只给读权限，不用任何密钥。
+#
+# 浏览器测试（inkthink/tests/run_browser.mjs）不在这里跑：它要一个装好的 Edge 或 Chrome，测的是桌面浏览器，
+# 平板上的 Safari（WebKit）测不到；要不要进自动测试、怎么进，以后和「WebKit 截图测试」一起定。
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: unit (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04, macos-26]
+        python: ['3.10', '3.13']
+        # Apple Silicon 上 3.10 只有到 3.10.11 的版本（actions/python-versions 的 versions-manifest.json）：Mac 那一格写死它
+        exclude:
+          - os: macos-26
+            python: '3.10'
+        include:
+          - os: macos-26
+            python: '3.10.11'
+    env:
+      # 测试在同一个进程里调服务的代码，服务会往标准输出写中文。server.py 自己启动时把输出换成 UTF-8；
+      # 测试不经过那里，英文 Windows 上输出到管道默认是 cp1252，写中文会出错
+      PYTHONIOENCODING: utf-8
+    steps:
+      # Windows 上 git 默认把换行换成 CRLF：照仓库里的原样检出（LF）
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install dependencies
+        working-directory: inkthink
+        run: python -m pip install -r requirements.txt
+      - name: Unit tests
+        working-directory: inkthink
+        run: python -m unittest discover -s tests
+
+  # macOS 是我们唯一能用的 Mac：一步安装、Antigravity 插件的钩子要在它上面真跑一遍。Linux 也跑。
+  smoke:
+    name: install.sh and Antigravity hooks (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # install.sh 先找 PATH 上的 python3：给它一个确定的（不走下载 uv 那一路）
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Run install.sh for real (fake claude, temporary HOME, a free port)
+        run: sh .github/scripts/smoke-install.sh
+      - name: Generate the Antigravity plugin and run each hook
+        run: sh .github/scripts/smoke-agy.sh
+
+  # Claude Code 插件的测试（claude plugin test：不要登录、不要网络，测试失败时退出码 1，见
+  # https://code.claude.com/docs/en/plugins/cli-reference 的 plugin test 一节）。
+  # 还没在 GitHub 上跑过；先当普通的一项，不加 continue-on-error（暂定）。
+  plugin:
+    name: Claude Code plugin tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-24.04]
+    env:
+      DISABLE_AUTOUPDATER: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # 官方的原生装法（https://code.claude.com/docs/en/setup），装到 ~/.local/bin/claude
+      - name: Install the Claude Code CLI
+        shell: bash
+        run: |
+          curl -fsSL https://claude.ai/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Plugin tests
+        working-directory: inkpad-plugin/inkpad
+        run: |
+          claude --version
+          claude plugin test .

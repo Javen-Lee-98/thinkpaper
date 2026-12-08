@@ -16,6 +16,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+WINDOWS = sys.platform == "win32"  # 分系统都看它（测试里改它，不改 sys.platform）
 
 # 用 WMI 创建进程（不显示窗口）；命令行和工作目录经环境变量传入，避免引号问题
 PS_CREATE = (
@@ -55,13 +56,14 @@ def start_via_wmi(extra, log):
 
 
 def start_detached(extra, log):
-    """WMI 不可用时的老办法：脱离控制台的子进程。"""
+    """WMI 不可用时的老办法：脱离控制台的子进程。
+    Mac、Linux 上另开一个会话（子进程里调 setsid()），和起它的终端脱开：关掉终端，服务不跟着收到挂断信号。"""
     flags = 0
-    if sys.platform == "win32":
+    if WINDOWS:
         flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
     subprocess.Popen([sys.executable, str(ROOT / "server.py"), "--log", str(log), *extra], cwd=ROOT,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                     creationflags=flags, close_fds=True)
+                     creationflags=flags, close_fds=True, start_new_session=not WINDOWS)
 
 
 def main():
@@ -82,7 +84,7 @@ def main():
     data.mkdir(parents=True, exist_ok=True)
     log = data / "server.log"
     how = "wmi"
-    if sys.platform != "win32" or not start_via_wmi(extra, log):
+    if not WINDOWS or not start_via_wmi(extra, log):
         how = "detached"
         start_detached(extra, log)
     for _ in range(60):

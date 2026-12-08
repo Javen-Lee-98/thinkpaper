@@ -5,6 +5,7 @@
 tests/fixtures/grouping.json，这里（FixtureTest）和浏览器测试 tests/browser/grouping.mjs 各读一遍、各分一次组来比。
 改了 fixture_cases() 后重新生成那个文件：.venv\\Scripts\\python.exe tests\\test_grouping.py --write-fixture
 """
+import contextlib
 import json
 import math
 import sys
@@ -12,6 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -526,7 +528,11 @@ class LanguageTest(unittest.TestCase):
                 return [Seg(self.text)]
         import asyncio
         rc = FakeRC("coffee", fail_first=2)
-        self.assertEqual([s.get_text_candidates() for s in asyncio.run(recognize._recognize(rc, None))], [["coffee"]])
+        # 没有 winrt（Mac、Linux）时 recognize 里没有 InkRecognitionTarget：补一个只有 ALL 的假的，重试这一半照样测
+        target = (contextlib.nullcontext() if recognize.AVAILABLE else
+                  mock.patch.object(recognize, "InkRecognitionTarget", SimpleNamespace(ALL="ALL"), create=True))
+        with target:
+            self.assertEqual([s.get_text_candidates() for s in asyncio.run(recognize._recognize(rc, None))], [["coffee"]])
         self.assertEqual(rc.calls, 3)
         if not recognize.AVAILABLE:
             self.skipTest("这台机器没有 winrt：分组隔离那一半不测")

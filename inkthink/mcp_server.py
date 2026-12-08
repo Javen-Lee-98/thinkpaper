@@ -90,6 +90,9 @@ CONFIRM_WAKE = "用户之后答了，会有一条新消息叫你调 ink_wait 来
 CARD_WAIT = "调 ink_wait 收之后的回答，照结果说的做。"
 OFFLINE = ("草稿纸服务没有运行（连不上）。请用户在电脑上启动它：运行草稿纸所在文件夹里 inkthink 文件夹中的 start.bat。"
            "启动以后这里会自己连上，到时再调一次就行；在那之前不用反复调。")
+OFFLINE_MAC_LINUX = ("草稿纸服务没有运行（连不上）。请用户在电脑上启动它：在终端里进到草稿纸所在文件夹里的 inkthink 文件夹，"
+                     "运行 .venv/bin/python launch.py。启动以后这里会自己连上，到时再调一次就行；在那之前不用反复调。")
+WINDOWS = os.name == "nt"  # 服务连不上时说哪一句（OFFLINE 还是 OFFLINE_MAC_LINUX），用的时候按这个选（测试里改它，不改 os.name）
 NOTHING_YET = "还没有新的投递（等了 {n} 秒）。要接着等就再调一次 ink_wait。用户在对话里说了话，先回应用户。"
 CRASHED = "草稿纸的 MCP 小程序出错，没有完成这次操作。"
 LATE = "late-"  # 自己存下的迟到回答的编号开头（Link.stash）：不是服务给的投递，不向服务确认
@@ -1246,7 +1249,7 @@ class McpServer:
         except ToolError as e:
             return {"content": [{"type": "text", "text": for_ai(str(e))}], "isError": True}, o, False
         except Offline:
-            return {"content": [{"type": "text", "text": OFFLINE}], "isError": True}, o, False
+            return {"content": [{"type": "text", "text": OFFLINE if WINDOWS else OFFLINE_MAC_LINUX}], "isError": True}, o, False
         except Exception:  # noqa: BLE001
             log(f"{name} 出错：" + traceback.format_exc().strip().splitlines()[-1])
             return {"content": [{"type": "text", "text": CRASHED}], "isError": True}, o, False

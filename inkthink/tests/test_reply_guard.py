@@ -174,8 +174,19 @@ class RejectedMarksTest(GuardBase):
 class ReadsTest(GuardBase):
     """④ 红笔那几组和回应到的那几组的读法：缺了的在工具结果里点名，几次 ink_reply 合起来算；不拦。"""
 
+    def g1_reads_as_a_mark(self):
+        """g1（两道分开的短横）给一份固定的记号读法：Windows 手写识别器把它认成「_一」这类符号（2026-12-08 实测），
+        就不当成还没有读法的黑字。换掉本机认字，这两项不看这台电脑有没有识别器（Mac、Linux 上没有，以前这里挂）。"""
+        def fake_reco(nb, i, groups, only=None, page=None, **kwargs):
+            for g in groups:
+                if g["id"] == "g1" and (only is None or only(g)):
+                    g["reco"] = ["_一", "_—", "__"]
+            return 0  # 和真的一样交回送去合认的串数（整本那条路要拿它扣名额）
+        self.app.attach_reco = fake_reco
+
     def test_missing_reads_are_named_until_given(self):
         self.setUpGuard()
+        self.g1_reads_as_a_mark()
         sub, _ = self.send(self.strokes())
         rep = self.reply(sub, [{"type": "note", "anchor": "g2", "text": "七点"}, {"type": "tick", "anchor": "g3"}])
         self.assertEqual(rep["count"], 2)                                                     # 不拦：照写
@@ -188,6 +199,7 @@ class ReadsTest(GuardBase):
     def test_answered_and_erased_groups_need_no_read(self):
         """之前几轮回答过的红笔不算这次的问题；全擦掉的组不要读法；没指明投递（写到平板当前页）的不查。"""
         self.setUpGuard()
+        self.g1_reads_as_a_mark()
         strokes = self.strokes()
         strokes[3]["erasedAt"] = T0 + 210000                                                   # g3 全擦掉了
         self.put_page(0, strokes)

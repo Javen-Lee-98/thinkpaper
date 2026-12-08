@@ -266,22 +266,30 @@ class DeliveryTest(unittest.TestCase):
                 self.assertEqual(start.call_args.args[0], urlsplit(url or common.DEFAULT_URL).port)
 
     def test_connect_fallback_and_commands_that_do_not_start(self):
-        for action, url, starts, succeeds in [
-            ("connect", self.base, True, False), ("here", self.base, True, True),
-            ("connect", "http://elsewhere.invalid", False, False),
-            ("status", self.base, False, False), ("off", self.base, False, False), ("stop", self.base, False, False)
-        ]:
-            with self.subTest(action=action, url=url), mock.patch.dict(os.environ, INKPAD_URL=url), \
-                 mock.patch.object(common, "start_local_service", return_value=succeeds) as start, \
-                 mock.patch.object(common, "hello_session", return_value=(False, "")) as hello, \
-                 mock.patch.object(common, "http_json", return_value=(False, "")):
-                text = common.connect_action(self.sid, action)
-                self.assertEqual(start.call_count, int(starts))
-                if action in ("connect", "here"):
-                    self.assertIn("start.bat", text)
-                    self.assertEqual(hello.call_count, 2 if succeeds else 1)
-                else:
-                    hello.assert_not_called()
+        """服务起不来时怎么说：Windows 上逐字照旧（运行 start.bat），Mac、Linux 上在终端里运行 launch.py。两种系统各测一遍。"""
+        manual = {True: "已记下这个对话。请运行草稿纸所在文件夹里 inkthink 文件夹中的 start.bat，服务启动后后台的桥会自己连上。",
+                  False: "已记下这个对话。请在终端里进到草稿纸所在文件夹里的 inkthink 文件夹，运行 .venv/bin/python launch.py；"
+                         "服务启动后后台的桥会自己连上。"}
+        for windows in (True, False):
+            for action, url, starts, succeeds in [
+                ("connect", self.base, True, False), ("here", self.base, True, True),
+                ("connect", "http://elsewhere.invalid", False, False),
+                ("status", self.base, False, False), ("off", self.base, False, False), ("stop", self.base, False, False)
+            ]:
+                with self.subTest(windows=windows, action=action, url=url), mock.patch.object(common, "WINDOWS", windows), \
+                     mock.patch.dict(os.environ, INKPAD_URL=url), \
+                     mock.patch.object(common, "start_local_service", return_value=succeeds) as start, \
+                     mock.patch.object(common, "hello_session", return_value=(False, "")) as hello, \
+                     mock.patch.object(common, "http_json", return_value=(False, "")):
+                    text = common.connect_action(self.sid, action)
+                    self.assertEqual(start.call_count, int(starts))
+                    if action in ("connect", "here"):
+                        self.assertEqual(text, manual[windows])
+                        self.assertEqual(hello.call_count, 2 if succeeds else 1)
+                    else:
+                        hello.assert_not_called()
+                        self.assertNotIn("start.bat", text)
+                        self.assertNotIn("launch.py", text)
 
     def test_ack_offline_then_service_redelivers(self):
         sub = self.submit()
@@ -457,13 +465,17 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(self.stages(sub).count("reading"), 1)
 
     def test_slash_offline_reconnect_and_stop(self):
-        with mock.patch.dict(os.environ, INKPAD_URL="http://127.0.0.1:0"):
-            text = messages(self.event(lastUserInput="/ink"))[0]
-            self.assertIn("运行草稿纸所在文件夹里 inkthink 文件夹中的 start.bat", text)
-            self.assertNotIn("http", text)
-            self.assertNotIn(self.sid, text)
-            self.assertTrue(common.load_session(self.sid)["ink"])
-        self.event("Stop")
+        # 同一句命令只走一次快捷通道（见 hook.pre_invocation），所以第二遍打的是 /ink here
+        for windows, command, how in ((True, "/ink", "运行草稿纸所在文件夹里 inkthink 文件夹中的 start.bat"),
+                                      (False, "/ink here", "在终端里进到草稿纸所在文件夹里的 inkthink 文件夹，运行 .venv/bin/python launch.py")):
+            with self.subTest(windows=windows), mock.patch.object(common, "WINDOWS", windows):
+                with mock.patch.dict(os.environ, INKPAD_URL="http://127.0.0.1:0"):
+                    text = messages(self.event(lastUserInput=command))[0]
+                    self.assertIn(how, text)
+                    self.assertNotIn("http", text)
+                    self.assertNotIn(self.sid, text)
+                    self.assertTrue(common.load_session(self.sid)["ink"])
+                self.event("Stop")
         with mock.patch.object(common, "http_json", return_value=(True, {})) as send:
             self.assertIn("服务已停止", messages(self.event(lastUserInput="/ink stop"))[0])
             send.assert_called_once_with("POST", "/bridge/stop", {}, timeout=6)
@@ -640,15 +652,20 @@ class DeliveryTest(unittest.TestCase):
 
 class LocalTest(unittest.TestCase):
     def test_launcher_uses_port_and_waits_for_readiness(self):
+        """/ink 替你启动服务：Windows 用 .venv\\Scripts\\python.exe，Mac、Linux 用 .venv/bin/python；没有就用当前的 Python。"""
         root = HERE.parent
+        venv = {True: root / ".venv" / "Scripts" / "python.exe", False: root / ".venv" / "bin" / "python"}
         with mock.patch.object(subprocess, "run") as run:
-            for installed in (True, False):
-                with self.subTest(installed=installed), mock.patch.object(Path, "is_file", return_value=installed):
-                    run.return_value.returncode = 0
-                    self.assertTrue(common.start_local_service(9876, 8))
-                    python = str(root / ".venv" / "Scripts" / "python.exe") if installed else sys.executable
-                    self.assertEqual(run.call_args.args[0], [python, str(root / "launch.py"), "--port", "9876"])
-                    self.assertEqual(run.call_args.kwargs["timeout"], 8)
+            for windows in (True, False):
+                for installed in (True, False):
+                    with self.subTest(windows=windows, installed=installed), mock.patch.object(common, "WINDOWS", windows), \
+                         mock.patch.object(Path, "is_file", autospec=True, return_value=installed) as is_file:
+                        run.return_value.returncode = 0
+                        self.assertTrue(common.start_local_service(9876, 8))
+                        self.assertEqual(is_file.call_args.args[0], venv[windows])  # 找的是这个系统上环境里的 Python
+                        python = str(venv[windows]) if installed else sys.executable
+                        self.assertEqual(run.call_args.args[0], [python, str(root / "launch.py"), "--port", "9876"])
+                        self.assertEqual(run.call_args.kwargs["timeout"], 8)
             run.return_value.returncode = 1
             self.assertFalse(common.start_local_service(9876, 8))
             run.side_effect = subprocess.TimeoutExpired("launch.py", 8)

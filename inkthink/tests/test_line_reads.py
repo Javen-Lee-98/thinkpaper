@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # 单独跑这个文件时也找得到 test_server
+import py310  # noqa: E402,F401  Python 3.10 的 unittest 没有 enterContext（3.11 才加），在这里补上
 
 import pages  # noqa: E402
 import paragraphs  # noqa: E402
@@ -24,9 +25,11 @@ import prompt  # noqa: E402
 import test_server as T  # noqa: E402  只引模块（不把它的测试类引进来，免得跑两遍）
 from test_inksheet import glyph, pen  # noqa: E402
 from test_stitch import fixture, screenshot  # noqa: E402
-from tools import realpage  # noqa: E402
 
 T0 = 1_700_000_000_000
+# 公开副本里没有 tools/realpage.py（make_release.py 不导出它）：只有那一处 subTest 用它，用到时才导入。
+# 认公开副本靠 inkthink/docs/ 在不在（导出时整个去掉，私有仓库里一定在），不靠「导入不了」：私有仓库里它丢了要报错
+PUBLIC_COPY = not (Path(__file__).resolve().parents[1] / "docs").is_dir()
 
 
 def two_lines():
@@ -296,10 +299,14 @@ class BlockRecoTest(unittest.TestCase):
         scan, scan_msg, _ = app.scan("scratch", [1], origin="tablet")
         meta = app.load_submission(scan)
         recognition = meta["pages"]["1"]["recognition"]["g3"]
-        replay = prompt.build_scan_message(**realpage.scan_args(meta, ["p001.png"]))
         expected = "｜g3:1 和 g1 连起来认：「字字」｜g3:2 和 g2 连起来认：「下行」"
-        for source, message in (("交稿", msg), ("整本", scan_msg), ("重画", replay)):
+        for source, message in (("交稿", msg), ("整本", scan_msg), ("重画", None)):
             with self.subTest(source=source):
+                if message is None:
+                    if PUBLIC_COPY:
+                        self.skipTest("公开副本里没有 tools/realpage.py（上线前量新旧差别的工具，不公开）")
+                    from tools import realpage
+                    message = prompt.build_scan_message(**realpage.scan_args(meta, ["p001.png"]))
                 self.assertIn(expected, message)
                 self.assertNotIn("过期", message)
         for record in (app.load_submission(sid)["groups"][2], recognition):

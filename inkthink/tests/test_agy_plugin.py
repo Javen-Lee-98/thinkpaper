@@ -2,6 +2,8 @@
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -26,7 +28,7 @@ class AgyPluginTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
         self.home = self.tmp / "临时用户"
-        self.dest = agy_plugin.build(self.tmp / "生成件")
+        self.dest = agy_plugin.build(self.tmp / "生成件", system="nt")  # 按 Windows 的样子生成（不看跑测试的是什么系统）
         self.folder = self.home / ".gemini" / "config"
         self.plugin = self.folder / "plugins" / "inkpad"
         self.backups = self.folder / "inkpad-backups"
@@ -98,6 +100,89 @@ class AgyPluginTest(unittest.TestCase):
         self.assertEqual((side["display_name"], side["command"], side["args"], side["restart_policy"]),
                          ("ThinkPaper Bridge", "python", ["bridge.py"], "always"))
         self.assertTrue(side["description"])
+
+    STARTERS = ("hooks.json", "mcp_config.json", "sidecars/bridge/sidecar.json")  # 平台读的、写着怎么启动 Python 的三份
+
+    def test_windows_files_are_the_template_byte_for_byte(self):
+        """Windows 上用户每天在用、在真窗口里验过的样子：三份文件和模板逐字节一样，照旧写 python。"""
+        for name in self.STARTERS:
+            self.assertEqual((self.dest / name).read_bytes(), (agy_plugin.TEMPLATE / name).read_bytes(), name)
+
+    def posix_build(self, folder, python):
+        return agy_plugin.build(self.tmp / folder, system="posix", python=python, version=(3, 10, 0))
+
+    def test_mac_linux_write_the_python_that_built_the_plugin(self):
+        """Mac、Linux 上常常只有 python3：三份文件里启动 Python 的 python 换成生成插件时那个 Python 的路径（原样）。
+        钩子的命令串交给 shell，路径带空格时加引号、拆得回原路径；另两份是程序路径本身，不加引号。别的字段和模板一样。"""
+        for k, (python, quoted) in enumerate((("/opt/tp/.venv/bin/python", "/opt/tp/.venv/bin/python"),
+                                              ("/opt/my tp/.venv/bin/python", "'/opt/my tp/.venv/bin/python'"))):
+            with self.subTest(python=python):
+                dest = self.posix_build(f"生成件 {k}", python)
+                hooks = read(dest / "hooks.json")
+                group = hooks["inkpad-lifecycle"]
+                for event in ("PreInvocation", "PreToolUse", "PostToolUse", "Stop"):
+                    entry, = group[event]
+                    if "hooks" in entry:
+                        entry, = entry["hooks"]
+                    self.assertEqual(entry["command"], f"{quoted} scripts/hook.py {event}")
+                    self.assertEqual(shlex.split(entry["command"]), [python, "scripts/hook.py", event])
+                    entry["command"] = "python scripts/hook.py " + event
+                self.assertEqual(hooks, read(agy_plugin.TEMPLATE / "hooks.json"))
+                config = read(dest / "mcp_config.json")
+                self.assertEqual(config["mcpServers"]["paper"]["command"], python)
+                config["mcpServers"]["paper"]["command"] = "python"
+                self.assertEqual(config, read(agy_plugin.TEMPLATE / "mcp_config.json"))
+                side = read(dest / "sidecars/bridge/sidecar.json")
+                self.assertEqual(side["command"], python)
+                side["command"] = "python"
+                self.assertEqual(side, read(agy_plugin.TEMPLATE / "sidecars/bridge/sidecar.json"))
+                self.assertEqual(read(dest / "settings.json"), {"root": str(ROOT)})
+        # 只换了 command：路径就叫 python 时，生成的三份和模板逐字节一样
+        dest = self.posix_build("就叫 python", "python")
+        for name in self.STARTERS:
+            self.assertEqual((dest / name).read_bytes(), (agy_plugin.TEMPLATE / name).read_bytes(), name)
+
+    def test_mac_linux_refuse_without_a_usable_python(self):
+        """sys.executable 是空的、或生成插件的 Python 低于 3.10：报错，输出文件夹里不留 inkpad。"""
+        out = self.tmp / "不生成"
+        with mock.patch.object(sys, "executable", None):
+            with self.assertRaisesRegex(ValueError, "sys.executable 是空的"):
+                agy_plugin.build(out, system="posix", version=(3, 12))
+        for python, version, says in (("", (3, 12), "sys.executable 是空的"),
+                                      ("/usr/bin/python3", (3, 9, 6), r"3\.10 或更新.*现在用的是 3\.9。.*\.venv/bin/python tools/agy_plugin\.py install")):
+            with self.subTest(python=python, version=version):
+                with self.assertRaisesRegex(ValueError, says):
+                    agy_plugin.build(out, system="posix", python=python, version=version)
+        self.assertFalse((out / "inkpad").exists())
+        # Windows 上不查：照旧生成
+        self.assertTrue(agy_plugin.build(out, system="nt", python="", version=(3, 9)).is_dir())
+        # 安装时也是先查：不合格就报错，用户主目录下连 .gemini 都不建
+        with self.assertRaisesRegex(ValueError, r"现在用的是 3\.9"):
+            agy_plugin.change_install(self.home, True, system="posix", python="/usr/bin/python3", version=(3, 9, 6))
+        self.assertFalse((self.home / ".gemini").exists())
+        # system 给 None 和不给一样，都按这台电脑的系统（和 build() 同一个判断）
+        if os.name == "nt":
+            agy_plugin.change_install(self.home, True, system=None, python="", version=(3, 9))
+            agy_plugin.change_install(self.home, False)
+        # 合格的：装上，插件里写的是给的那个 Python
+        agy_plugin.change_install(self.home, True, system="posix", python="/opt/my tp/bin/python", version=(3, 12))
+        self.assertEqual(read(self.plugin / "mcp_config.json")["mcpServers"]["paper"]["command"], "/opt/my tp/bin/python")
+
+    def test_changed_template_is_not_half_rewritten(self):
+        """模板里启动 Python 的写法变了（数目不对、不是 python 开头）：报错，不悄悄生成一份半改的。"""
+        for name, change in (("hooks.json", lambda t: t.replace('"python scripts/hook.py Stop"', '"py scripts/hook.py Stop"')),
+                             ("mcp_config.json", lambda t: t.replace('"command": "python"', '"command": "python3"')),
+                             ("sidecars/bridge/sidecar.json", lambda t: t.replace('"command": "python",', ''))):
+            with self.subTest(name=name):
+                template = self.tmp / ("模板 " + name.replace("/", "-"))
+                shutil.copytree(agy_plugin.TEMPLATE, template)
+                path = template / name
+                path.write_text(change(path.read_text("utf-8")), "utf-8", newline="\n")
+                out = self.tmp / ("半改 " + name.replace("/", "-"))
+                with mock.patch.object(agy_plugin, "TEMPLATE", template), \
+                     self.assertRaisesRegex(ValueError, "写法和预期的不一样"):
+                    self.posix_build(out.name, "/opt/tp/.venv/bin/python")
+                self.assertFalse((out / "inkpad").exists())
 
     def test_build_settings_and_no_overwrite(self):
         self.assertFalse((agy_plugin.TEMPLATE / "settings.json").exists())
@@ -239,6 +324,12 @@ class AgyPluginTest(unittest.TestCase):
         self.assertEqual(self.cli("install").returncode, 0)
         self.assertEqual(read(self.config), {"sidecars": {"inkpad/bridge": {"enabled": True}}})
         self.assertFalse(list(self.folder.glob("config.json.bak*")))
+        # 真装时不指定系统：Windows 上三份和模板逐字节一样；Mac、Linux 上写的是跑安装的那个 Python（只读 os.name，不改它）
+        if os.name == "nt":
+            for name in self.STARTERS:
+                self.assertEqual((self.plugin / name).read_bytes(), (agy_plugin.TEMPLATE / name).read_bytes(), name)
+        else:
+            self.assertEqual(read(self.plugin / "mcp_config.json")["mcpServers"]["paper"]["command"], sys.executable)
 
     def test_invalid_config_leaves_everything_intact(self):
         self.plugin.mkdir(parents=True)

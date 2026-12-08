@@ -76,11 +76,11 @@ On an iPad, a resting palm does not draw, and two-finger zoom and one-finger pan
 
 | System | Where it stands |
 |---|---|
-| Windows 11 | In daily use by the author. The one-step installer, the firewall script and local handwriting recognition exist for Windows only. |
-| Linux | Tried once (2026-12-06, Ubuntu 24.04 under WSL, Python 3.11): after the [manual steps](#macos-and-linux) the server starts, its pages can be fetched, and the MCP server answers and lists its tools. Of 1331 unit tests, 52 do not pass: 48 test the Windows installer and development tools that are not part of the public repository, and 4 test the product itself and have not been looked into. No tablet and no real session were connected. |
-| macOS | Not tried. The author has no Mac. |
+| Windows 11 | In daily use by the author. Local handwriting recognition and the firewall script exist for Windows only. |
+| macOS | Supported. The author has no Mac and relies on GitHub's macOS runner (Apple Silicon): the unit tests, a real run of the one-step `install.sh`, generating the Antigravity plugin and running its hooks, and the Claude Code plugin's tests are all set up there but have not run yet. Pairing an iPad, both plugins in a real window, and the firewall prompt have not been tried on a Mac by anyone; please report problems. |
+| Linux | Works, but is not officially supported. On Ubuntu 24.04 under WSL (Python 3.11), `install.sh` ran for real once, with a fake `claude` command that only records its arguments for the Claude Code steps: all nine steps ran and the server started. The MCP server answers and lists its tools. Of the 1363 unit tests run, none fail: 9 skips are for things that machine or the public repository lacks, such as Windows handwriting recognition or a Kaiti font, and 18 tests are marked as known failures, the same ones as on Windows. No tablet and no real session were connected. |
 
-How ThinkPaper behaves on a Mac can only be inferred from the code for now. Starting the server, pairing, importing PDFs and the MCP server all use Python code with nothing system-specific in it; of these, starting the server and the MCP server were tried on Linux, while pairing and PDF import have not been tried there either. Three things will certainly not work: the one-step `install.bat`; Windows handwriting recognition (it is only a hint for the AI, which reads the image directly without it); and converting Word and PowerPoint files through Microsoft Office (use LibreOffice instead, and make sure `soffice` is on your PATH). In addition, two parts were written for Windows and have not been checked on a Mac or on Linux: the part of the Claude Code plugin that compares folder paths, and the step where the Antigravity plugin starts the server for you.
+On a Mac and on Linux, three things differ from Windows: there is no local handwriting recognition (it is only a hint for the AI, which reads the image directly without it); importing Word and PowerPoint files needs LibreOffice (on a Mac it is found in Applications; on Linux make sure `soffice` is on your PATH); and the installer does not change firewall settings: if the firewall is on, macOS asks the first time the server starts whether to allow incoming connections, and you need to click Allow. Also, the Claude Code plugin compares folder paths without regard to letter case, which matches a Mac's default disk format; on a case-sensitive disk, two folders whose names differ only in case are treated as the same folder.
 
 ### The assistant you connect
 
@@ -114,7 +114,7 @@ There are two things to install: the server on your computer (needed whichever a
 
 ### Claude Code
 
-**One-step install (Windows only):** clone this repository, then double-click `install.bat` in its root folder. It finds Python, creates a virtual environment and installs the dependencies, installs and configures the plugin, checks the firewall (asking once for approval if a rule is needed), then starts the server and opens the pairing QR page. Each step reports its result, and steps already done are skipped when you run it again; to see what it would do without changing anything, run `.\install.bat --dry-run` from a terminal in the repository folder. When it is done, restart Claude Code, open a session in your project, run `/ink`, and go on to [Pair the tablet](#pair-the-tablet). Details are in the Install (安装) section of the [manual](inkthink/README.md), which is in Chinese.
+**One-step install (Windows, macOS):** clone this repository. On Windows, double-click `install.bat` in its root folder; on a Mac, open a terminal in the repository folder and run `sh install.sh`. It finds Python, creates a virtual environment and installs the dependencies, installs and configures the plugin, checks the firewall (on Windows it asks once for approval if a rule is needed; on a Mac it only tells you whether the firewall is on), then starts the server and opens the pairing QR page. Each step reports its result, and steps already done are skipped when you run it again; to see what it would do without changing anything, run `.\install.bat --dry-run` from a terminal in the repository folder (on a Mac, `sh install.sh --dry-run`). If a Mac has no Python 3.10 or later, `install.sh` installs one with uv; if uv is not there yet, it asks before downloading it. When it is done, restart Claude Code, open a session in your project, run `/ink`, and go on to [Pair the tablet](#pair-the-tablet). Details are in the Install (安装) section of the [manual](inkthink/README.md), which is in Chinese.
 
 **Manual install:**
 
@@ -146,7 +146,7 @@ Claude Code under WSL can be connected as well; see 在 WSL 里用 ("using it un
 
 ### Other assistants: start the server first
 
-Clone this repository and double-click `inkthink\start.bat`. On its first run it creates a virtual environment and installs the dependencies; then it runs the server in a window and opens the pairing QR page in your computer's browser. Closing that window stops the server. The `install.bat` in the root folder is made for Claude Code; do not use it if you do not have Claude Code.
+Clone this repository and double-click `inkthink\start.bat`. On its first run it creates a virtual environment and installs the dependencies; then it runs the server in a window and opens the pairing QR page in your computer's browser. Closing that window stops the server. On a Mac or on Linux, start the server with the manual lines in "macOS and Linux" below. The `install.bat` and `install.sh` in the root folder are made for Claude Code; do not use them if you do not have Claude Code.
 
 Once the server is running, go to the section for your assistant: the Antigravity desktop app gets a plugin, while Codex, Gemini CLI and `agy` connect through the MCP server, `inkthink\mcp_server.py`. In their settings, replace `<path-to-this-repo>` with the full path of the repository folder. If you already use the Claude Code plugin, do not add this MCP server to Claude Code as well, or the two sets of tool names will clash.
 
@@ -161,7 +161,7 @@ agy plugin enable inkpad
 
 Then restart Antigravity and type `/ink` in a session in your project; that session is now connected, and if the server is not running, `/ink` starts it (provided `start.bat` above has been run once, so the environment exists). From then on, tapping **AI** on the tablet starts a new turn in the session on its own, and the answer is written back onto the page. `/ink here` switches the notebook open on the tablet to the current session, `/ink off` removes this session from the tablet's list, and `/ink stop` stops the server.
 
-The installer changes global settings under `.gemini/config/` in your home folder and puts the plugin there; existing settings are backed up first. The plugin points back to this repository, so do not move the repository afterwards. It needs `python` (3.10 or later) on your PATH. To uninstall, run `python tools\agy_plugin.py uninstall` and restart Antigravity.
+The installer changes global settings under `.gemini/config/` in your home folder and puts the plugin there; existing settings are backed up first. The plugin points back to this repository, so do not move the repository afterwards. On Windows it needs `python` (3.10 or later) on your PATH; for a Mac or Linux, see "macOS and Linux" below. To uninstall, run `python tools\agy_plugin.py uninstall` and restart Antigravity.
 
 ### Codex
 
@@ -215,7 +215,7 @@ Neither of these is nudged automatically. Type `ink` after opening a session; af
 
 ### macOS and Linux
 
-These systems have no one-step installer; set things up by hand as below. The steps were tried once on Linux and have not been tried on a Mac (see [What it runs on](#what-it-runs-on)).
+On a Mac, use the one-step `sh install.sh` above. The same script also runs on Linux; on Ubuntu and Debian the system `python3` often lacks the venv module, so install `python3-venv` first, or let the script get a Python with uv. Without the one-step installer, set things up by hand:
 
 ```
 cd inkthink
@@ -226,7 +226,7 @@ python3 -m venv .venv
 
 The server runs in the background. Open `http://127.0.0.1:8765/qr` in a browser on that computer for the pairing QR page, and stop the server with the button on that page. The system firewall has to let devices on your local network reach port 8765.
 
-Connecting an assistant has not been tried outside Windows; what follows is inferred from the code. The setup is the same as in the sections above, except that the paths become `<path-to-this-repo>/inkthink/.venv/bin/python` and `<path-to-this-repo>/inkthink/mcp_server.py`, the settings files are `~/.codex/config.toml` and `~/.gemini/settings.json`, and the Claude Code plugin's **server_command** is `<path-to-this-repo>/inkthink/.venv/bin/python <path-to-this-repo>/inkthink/launch.py`. Antigravity's `/ink` will most likely fail to start the server on these systems (it looks for the environment at its Windows path), so start the server by hand first, as above; its plugin also calls a command named `python`, and these systems often have only `python3`.
+No real session has been connected outside Windows; what follows is inferred from the code. The setup is the same as in the sections above, except that the paths become `<path-to-this-repo>/inkthink/.venv/bin/python` and `<path-to-this-repo>/inkthink/mcp_server.py`, the settings files are `~/.codex/config.toml` and `~/.gemini/settings.json`, and the Claude Code plugin's **server_command** is `<path-to-this-repo>/inkthink/.venv/bin/python <path-to-this-repo>/inkthink/launch.py`. Install the Antigravity plugin from the `inkthink` folder with the environment's Python: `.venv/bin/python tools/agy_plugin.py install`. The plugin records the full path of that Python (3.10 or later is required), and `/ink` uses `.venv/bin/python` when it starts the server for you; do not move the repository or the environment after installing.
 
 ## Using it
 
@@ -297,7 +297,7 @@ ThinkPaper has no analytics or telemetry. The page loads nothing from the intern
 
 ## Tests
 
-From the `inkthink` folder:
+From the `inkthink` folder (on a Mac or on Linux, replace `.venv\Scripts\python.exe` with `.venv/bin/python`):
 
 ```
 .venv\Scripts\python.exe -m unittest discover -s tests
@@ -307,6 +307,8 @@ claude plugin test ..\inkpad-plugin\inkpad
 ```
 
 The browser tests live in `tests/browser/`. Each script starts its own server on a separate port with a temporary data folder and drives headless Microsoft Edge (Chrome if Edge is not found; set the `INK_BROWSER` environment variable to use another browser). A script exits with code 1 if any of its checks fails, and `run_browser.mjs`, which runs them all, exits with code 1 if any script fails. Checks marked as known failures are listed separately and do not count as failures. To run only the scripts whose names contain a given word, add `--only <word>`.
+
+Once pushed to GitHub, `.github/workflows/tests.yml` runs the unit tests on Windows, macOS and Linux, and on macOS and Linux also runs `install.sh` for real, generates the Antigravity plugin and runs its hooks, and runs the Claude Code plugin's tests. The browser tests are not part of it.
 
 ## Feedback
 
@@ -321,5 +323,7 @@ Questions and bug reports are welcome as GitHub issues. Results from a Mac, an A
 MIT. See [LICENSE](LICENSE).
 
 Bundled third-party files keep their own licenses: [KaTeX](inkthink/static/katex/LICENSE) (MIT) and the Xiaolai handwriting font (SIL Open Font License 1.1, see [`inkthink/static/fonts/OFL.txt`](inkthink/static/fonts/OFL.txt)).
+
+The PyMuPDF dependency is dual-licensed under the GNU AGPL 3.0 or an Artifex commercial license; it is downloaded from PyPI at install time and not bundled with this repository.
 
 ThinkPaper is an independent project. It is not affiliated with or endorsed by Anthropic. Claude and Claude Code are trademarks of Anthropic.

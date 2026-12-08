@@ -1269,7 +1269,8 @@ class McpServerTest(unittest.TestCase):
         r = c.tool("ink_reply", {"items": [{"type": "note", "text": "x"}]})
         self.assertTrue(r["result"].get("isError"))
         self.assertIn("草稿纸服务没有运行", text_of(r))
-        self.assertIn("start.bat", text_of(r))
+        # 小程序是子进程、跑在这台电脑的系统上：说的是这个系统的那一句（两种系统各说什么，见下一项）
+        self.assertEqual(text_of(r), mcp_server.OFFLINE if mcp_server.WINDOWS else mcp_server.OFFLINE_MAC_LINUX)
         self.assertEqual(c.tool("ink_connect")["result"], r["result"])
         w = c.tool("ink_wait")
         self.assertIn("草稿纸服务没有运行", text_of(w))
@@ -1287,6 +1288,18 @@ class McpServerTest(unittest.TestCase):
             c.close()
             httpd.shutdown()
             httpd.server_close()
+
+    def test_service_down_says_how_to_start_it_on_each_system(self):
+        """服务连不上时那一句按系统选：Windows 上逐字照旧（运行 start.bat），Mac、Linux 上在终端里运行 launch.py。两种系统各测一遍。"""
+        tail = "启动以后这里会自己连上，到时再调一次就行；在那之前不用反复调。"
+        srv, _ = self.inproc()
+        for windows, want in ((True, "草稿纸服务没有运行（连不上）。请用户在电脑上启动它：运行草稿纸所在文件夹里 inkthink 文件夹中的 start.bat。" + tail),
+                              (False, "草稿纸服务没有运行（连不上）。请用户在电脑上启动它：在终端里进到草稿纸所在文件夹里的 inkthink 文件夹，"
+                                      "运行 .venv/bin/python launch.py。" + tail)):
+            with self.subTest(windows=windows), mock.patch.object(mcp_server, "WINDOWS", windows), \
+                 mock.patch.object(srv.tools, "ink_reply", side_effect=mcp_server.Offline()):
+                res, _, whole = srv.call_tool("ink_reply", {"items": [{"type": "note", "text": "x"}]}, threading.Event())
+                self.assertEqual((res, whole), ({"content": [{"type": "text", "text": want}], "isError": True}, False))
 
     def test_bad_input_does_not_kill_it(self):
         c = self.client()

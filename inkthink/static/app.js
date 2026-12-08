@@ -6484,6 +6484,33 @@
     }
     return d;
   }
+  // 连线上的一行字（宽 lw、高 lh）放在哪，返回字的中心；和服务 sketchlay.label_spot 一样算，两边一起改。
+  // 取线的中段：曲线点数是单数时取正中那一点（曲线经过它），否则取正中那一段的中点；沿法线让开，让到字的框离线 gap：
+  // 横的线写在上面，竖的写在右边，斜的往上斜着让，曲线写在弯出去的那边。side = -1 写到另一边，shift 沿线挪开中段长的几分之几
+  function edgeSpot(type, p, lw, lh, gap, side, shift) {
+    const n = p.length, curve = type === 'curve' && n >= 3;
+    let c, tx, ty, seg;
+    if (curve && n % 2) {
+      const i = (n - 1) / 2;
+      c = p[i]; tx = p[i + 1][0] - p[i - 1][0]; ty = p[i + 1][1] - p[i - 1][1]; seg = Math.hypot(tx, ty) / 2;
+    } else {
+      const i = Math.floor((n - 1) / 2), a = p[i], b = p[i + 1];
+      c = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; tx = b[0] - a[0]; ty = b[1] - a[1]; seg = Math.hypot(tx, ty);
+    }
+    const L = Math.hypot(tx, ty) || 1;
+    tx /= L; ty /= L;
+    let nx = ty, ny = -tx;
+    if (ny > 1e-6 || (Math.abs(ny) <= 1e-6 && nx < 0)) { nx = -nx; ny = -ny; }
+    if (curve) {
+      const mx = (p[0][0] + p[n - 1][0]) / 2, my = (p[0][1] + p[n - 1][1]) / 2;
+      if ((c[0] - mx) * nx + (c[1] - my) * ny < -1e-6) { nx = -nx; ny = -ny; }
+    }
+    const d = (lw / 2) * Math.abs(nx) + (lh / 2) * Math.abs(ny) + gap;
+    return [c[0] + side * nx * d + shift * seg * tx, c[1] + side * ny * d + shift * seg * ty];
+  }
+  const SKETCH_FIT_MIN = 12; // 框里的字放不进框时最小缩到多大（纸上的单位；2026-12-07 S4 暂定）
+  // 连线上的字碰上框或别的字时依次试的地方：[哪一边, 沿线挪开中段长的几分之几]，第一处是原来的地方
+  const SKETCH_SPOTS = [[1, 0], [-1, 0], [1, 0.3], [1, -0.3], [-1, 0.3], [-1, -0.3]];
   function buildSketch(it, T, base, r) {
     const sw = it.w || 600, sh = it.h || 300, k = clamp(((S.W - 96) * 0.8) / sw, 0.3, 2);
     const W0 = sw * k, cap = it.text ? 36 : 0, H0 = sh * k + cap;
@@ -6496,6 +6523,15 @@
       const w = tw(text, fs);
       labels.push({ x: n1(left ? x : x - w / 2), y: n1(cy - fs * 0.6), w: n1(w), text, fs: n1(fs) });
     };
+    // 框按 k 缩、字按 √k 缩（最小 14），图缩得狠了字会比框宽：框里的字量过放不进就缩小，最小 SKETCH_FIT_MIN。
+    // 给 Claude 自己报坐标的旧写法兜底。服务排的新图按最后的字号留了框，多数用不着缩，但也会到这一步：
+    // 排出来太大、服务整张按比例缩小了的（比如很长的竖排），字体里没有、sketchlay.text_w 没量过的字
+    const fitFs = (fs, fits) => {
+      let f = fs;
+      for (let i = 0; i < 40 && f > SKETCH_FIT_MIN && !fits(f); i++) f = Math.max(SKETCH_FIT_MIN, f * 0.95);
+      return f;
+    };
+    const boxes = [], later = []; // 节点的框（连线上的字要让开）；连线上的字（别的都画完再放）
     const seg = (pts, cls) => { // 折线：一段段手绘线
       let d = '';
       for (let i = 0; i < pts.length - 1; i++) d += (d ? ' ' : '') + sketchLine(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], r, 2.5);
@@ -6509,20 +6545,25 @@
         else paths.push(Object.assign({ d: smoothPath(pts, r), w: 2 }, dash ? { cls: dash } : {}));
         if (s.arrow === 'end' || s.arrow === 'both') paths.push({ d: arrowHead(pts[n - 2], pts[n - 1], r), w: 2 });
         if (s.arrow === 'start' || s.arrow === 'both') paths.push({ d: arrowHead(pts[1], pts[0], r), w: 2 });
-        if (s.text) { // 写在中段旁边（上方）
-          const i = Math.floor((n - 1) / 2), a = pts[i], b = pts[i + 1], fs = fsOf(s);
-          label(s.text, (a[0] + b[0]) / 2, Math.min(a[1], b[1]) - fs * 0.8, fs);
-        }
+        if (s.text) later.push({ slot: labels.push(null) - 1, s, pts, fs: fsOf(s) }); // 先占住次序，下面再放
       } else if (s.type === 'rect') {
         const a = [X(s.x), Y(s.y), X(s.x + s.w), Y(s.y + s.h)], o = 3;
         seg([[a[0] - o, a[1]], [a[2] + o, a[1]]], dash);
         seg([[a[2], a[1] - o], [a[2], a[3] + o]], dash);
         seg([[a[2] + o, a[3]], [a[0] - o, a[3]]], dash);
         seg([[a[0], a[3] + o], [a[0], a[1] - o]], dash);
-        if (s.text) label(s.text, (a[0] + a[2]) / 2, (a[1] + a[3]) / 2, fsOf(s));
+        if (s.text) {
+          const bw = Math.abs(a[2] - a[0]), bh = Math.abs(a[3] - a[1]);
+          label(s.text, (a[0] + a[2]) / 2, (a[1] + a[3]) / 2, fitFs(fsOf(s), (f) => tw(s.text, f) + 8 <= bw && f * 1.2 + 4 <= bh));
+          boxes.push([Math.min(a[0], a[2]), Math.min(a[1], a[3]), Math.max(a[0], a[2]), Math.max(a[1], a[3])]);
+        }
       } else if (s.type === 'ellipse') {
-        paths.push(Object.assign({ d: sketchEllipse(X(s.cx), Y(s.cy), s.rx * k, s.ry * k, r), w: 2 }, dash ? { cls: dash } : {}));
-        if (s.text) label(s.text, X(s.cx), Y(s.cy), fsOf(s));
+        const cx = X(s.cx), cy = Y(s.cy), rx = Math.abs(s.rx * k), ry = Math.abs(s.ry * k);
+        paths.push(Object.assign({ d: sketchEllipse(cx, cy, s.rx * k, s.ry * k, r), w: 2 }, dash ? { cls: dash } : {}));
+        if (s.text) { // 椭圆在字的上下沿（中心上下 0.6 个字）那里也要比字宽
+          label(s.text, cx, cy, fitFs(fsOf(s), (f) => { const q = (0.6 * f) / ry; return q < 0.95 && tw(s.text, f) + 4 <= 2 * rx * Math.sqrt(1 - q * q); }));
+          boxes.push([cx - rx, cy - ry, cx + rx, cy + ry]);
+        }
       } else if (s.type === 'text') {
         label(s.text, X(s.x), Y(s.y), fsOf(s), true);
       } else if (s.type === 'axes') { // 坐标轴：左下角为原点，带箭头
@@ -6534,6 +6575,21 @@
         if (s.xlabel) label(s.xlabel, xe[0] + 8, xe[1], fs, true); // 横轴名写在箭头右边，不和图注挤在一起
         if (s.ylabel) label(s.ylabel, ye[0] + 12, ye[1] + fs * 0.3, fs, true);
       }
+    }
+    // 连线上的字：先试原来的地方，碰上节点的框或已经写下的字，就换到线的另一边、沿线挪开一点；
+    // 都要在图占的那块地方里（blockSpot 只让出了这一块，出去了会压到旁边的字）。都不行时：先要在这块里的，再要原来的地方
+    const area = [x0 - 1, y0 - 1, x0 + W0 + 1, y0 + sh * k + 1];
+    const meets = (p, q) => p[0] < q[2] && p[2] > q[0] && p[1] < q[3] && p[3] > q[1];
+    const inArea = (b) => b[0] >= area[0] && b[1] >= area[1] && b[2] <= area[2] && b[3] <= area[3];
+    for (const e of later) {
+      const w = tw(e.s.text, e.fs), h = e.fs * 1.2;
+      const taken = boxes.concat(labels.filter(Boolean).map((lb) => [lb.x, lb.y, lb.x + lb.w, lb.y + lb.fs * 1.2]));
+      const spots = SKETCH_SPOTS.map(([side, shift]) => {
+        const c = edgeSpot(e.s.type, e.pts, w, h, 4, side, shift);
+        return [c[0] - w / 2, c[1] - h / 2, c[0] + w / 2, c[1] + h / 2];
+      });
+      const b = spots.find((q) => inArea(q) && !taken.some((o) => meets(q, o))) || spots.find(inArea) || spots[0];
+      labels[e.slot] = { x: n1(b[0]), y: n1(b[1]), w: n1(w), text: e.s.text, fs: n1(e.fs) };
     }
     if (it.text) label(it.text, x0 + W0 / 2, y0 + sh * k + cap / 2 + 6, SKETCH_FS); // 图注
     const hit = [x0 - 8, y0 - 8, x0 + W0 + 8, y0 + H0 + 8].map(n1);

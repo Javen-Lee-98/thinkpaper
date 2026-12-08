@@ -14,6 +14,7 @@ AI_NAME = "Gemini"
 POLL_WAIT_S = 5
 BRIDGE_ALIVE_S = POLL_WAIT_S + 15
 DEFAULT_URL = "http://127.0.0.1:8765"
+WINDOWS = os.name == "nt"  # /ink 替你启动服务、起不来时怎么说，按这个分（测试里改它，不改 os.name）
 
 
 def state_dir():
@@ -655,7 +656,7 @@ def local_service_port():
 
 def start_local_service(port, timeout):
     root = Path(__file__).resolve().parents[1]
-    python = root / ".venv" / "Scripts" / "python.exe"
+    python = (root / ".venv" / "Scripts" / "python.exe") if WINDOWS else (root / ".venv" / "bin" / "python")
     # /ink 是用户主动启动，不带 --auto。launch.py 会等服务应答，server.py 启动时清掉停用标记。
     try:
         result = subprocess.run([str(python) if python.is_file() else sys.executable,
@@ -707,7 +708,10 @@ def connect_action(sid, action="connect", about=None):
         ok, data = hello_session(sess, timeout=remaining(2))
         prefix = "草稿纸服务没开，已经启动。"
     if not ok:
-        return ("已记下这个对话。请运行草稿纸所在文件夹里 inkthink 文件夹中的 start.bat，"
+        if WINDOWS:
+            return ("已记下这个对话。请运行草稿纸所在文件夹里 inkthink 文件夹中的 start.bat，"
+                    "服务启动后后台的桥会自己连上。")
+        return ("已记下这个对话。请在终端里进到草稿纸所在文件夹里的 inkthink 文件夹，运行 .venv/bin/python launch.py；"
                 "服务启动后后台的桥会自己连上。")
     if action == "here":
         ok, _ = http_json("POST", "/bridge/claim", {"sid": sid}, timeout=remaining(4))

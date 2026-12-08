@@ -76,11 +76,11 @@ ThinkPaper 本身不调用任何模型接口，也不用你另配密钥：每一
 
 | 系统 | 现状 |
 |---|---|
-| Windows 11 | 作者天天在用。一步安装、防火墙脚本和本机手写识别目前只有 Windows 版。 |
-| Linux | 试过一次（2026-12-06，WSL 里的 Ubuntu 24.04，Python 3.11）：照[手动步骤](#macos-和-linux)装好后，服务能启动，页面取得到，MCP 小程序能应答并列出工具。1331 项单元测试里有 52 项没过：48 项测的是 Windows 安装程序和不随公开仓库发布的开发工具，4 项是产品本身的，原因还没查。没有接过平板和真实的对话。 |
-| macOS | 没试过，作者手边没有 Mac。 |
+| Windows 11 | 作者天天在用。本机手写识别和防火墙脚本只有 Windows 版。 |
+| macOS | 支持。作者手边没有 Mac，靠 GitHub 上的 macOS 自动测试（Apple Silicon）：单元测试、真跑一次一步安装 `install.sh`、生成 Antigravity 插件并执行它的钩子、Claude Code 插件的测试，都写进了自动测试的配置，还没有跑过。iPad 配对、两个插件在真窗口里的样子、防火墙弹窗，还没有人在 Mac 上试过，有问题请报。 |
+| Linux | 能用，但不算正式支持。在 WSL 里的 Ubuntu 24.04（Python 3.11）上真跑过一次 `install.sh`，Claude Code 插件那几步用的是一个只记下参数的假 `claude` 命令：九步都走完了，服务能启动。MCP 小程序能应答并列出工具。单元测试跑了 1363 项，没有失败的：跳过 9 处，要的是那台电脑上或公开仓库里没有的东西（比如 Windows 的手写识别、楷体字体）；另有 18 项标着「已知不过」，Windows 上也是这些。没有接过平板和真实的对话。 |
 
-Mac 上会是什么情况，现在只能照代码说。启动服务、配对、导入 PDF 和 MCP 小程序用的都是不分系统的 Python 代码；其中启动服务和 MCP 小程序在 Linux 上试过，配对和导入 PDF 在 Linux 上也还没试。确定用不了的有三样：`install.bat` 一步安装；Windows 手写识别（它只是给 AI 做参考的，没有它 AI 照样直接读图）；用 Microsoft Office 转换 Word、PowerPoint（要改用 LibreOffice，并且让 `soffice` 命令能在终端里直接运行）。另外有两处是照 Windows 写的，在 Mac 和 Linux 上行不行还没有验证过：Claude Code 插件里比较文件夹路径的那一段，和 Antigravity 插件替你启动服务的那一步。
+Mac 和 Linux 上和 Windows 不一样的有三处：没有本机手写识别（它只是给 AI 做参考的，没有它 AI 照样直接读图）；导入 Word、PowerPoint 要装 LibreOffice（Mac 上装在「应用程序」里就找得到，Linux 上要让 `soffice` 命令能在终端里直接运行）；安装程序不改防火墙设置，Mac 上开着防火墙时，第一次启动服务系统会问是否允许传入连接，要点「允许」。另外，Claude Code 插件比较文件夹路径时不分大小写，和 Mac 磁盘的默认设置一致；在分大小写的磁盘上，只差大小写的两个文件夹会被当成同一个。
 
 ### 接上的 AI
 
@@ -114,7 +114,7 @@ Mac 上会是什么情况，现在只能照代码说。启动服务、配对、�
 
 ### Claude Code
 
-**一步安装（只支持 Windows）**：克隆本仓库后，双击仓库根目录的 `install.bat`。它会找到 Python、建虚拟环境并安装依赖、安装并配置插件、检查防火墙（需要放行时会请你确认一次），最后启动服务并打开配对二维码页。每一步都会显示结果，已经做过的步骤重跑时会自动跳过；只想先看它会做什么、不做实际改动的话，在仓库文件夹里打开命令行，运行 `.\install.bat --dry-run`。装好后重开 Claude Code，在你的项目里开一个对话，输入 `/ink`，再去[连上平板](#连上平板)。各步的细节见[详细手册](inkthink/README.md)的「安装」一节。
+**一步安装（Windows、macOS）**：克隆本仓库后，Windows 上双击仓库根目录的 `install.bat`；Mac 上在终端里进到仓库文件夹，运行 `sh install.sh`。它会找到 Python、建虚拟环境并安装依赖、安装并配置插件、检查防火墙（Windows 上需要放行时会请你确认一次，Mac 上只告诉你防火墙开没开），最后启动服务并打开配对二维码页。每一步都会显示结果，已经做过的步骤重跑时会自动跳过；只想先看它会做什么、不做实际改动的话，在仓库文件夹里打开命令行，运行 `.\install.bat --dry-run`（Mac 上是 `sh install.sh --dry-run`）。Mac 上没有 3.10 或更新的 Python 时，`install.sh` 用 uv 装一个；电脑上还没有 uv 的话，先问你要不要下载。装好后重开 Claude Code，在你的项目里开一个对话，输入 `/ink`，再去[连上平板](#连上平板)。各步的细节见[详细手册](inkthink/README.md)的「安装」一节。
 
 **手动安装**：
 
@@ -146,7 +146,7 @@ Mac 上会是什么情况，现在只能照代码说。启动服务、配对、�
 
 ### 别的 AI：先把服务跑起来
 
-克隆本仓库，双击 `inkthink\start.bat`。第一次运行时它会建虚拟环境、安装依赖，然后在一个窗口里运行服务，并在电脑浏览器里打开配对二维码页；关掉这个窗口，服务就停了。根目录的 `install.bat` 是为 Claude Code 准备的，没装 Claude Code 时不要用它。
+克隆本仓库，双击 `inkthink\start.bat`。第一次运行时它会建虚拟环境、安装依赖，然后在一个窗口里运行服务，并在电脑浏览器里打开配对二维码页；关掉这个窗口，服务就停了。Mac、Linux 上照下面「macOS 和 Linux」一节手动的那几行启动服务。根目录的 `install.bat`、`install.sh` 是为 Claude Code 准备的，没装 Claude Code 时不要用它们。
 
 服务跑起来以后，照你用的那一家往下做：Antigravity 桌面程序装插件；Codex、Gemini CLI 和 `agy` 接的是 MCP 小程序 `inkthink\mcp_server.py`，配置里的 `<仓库所在路径>` 都要换成仓库文件夹的完整路径。已经装了 Claude Code 插件的，不要把这个 MCP 小程序也加进 Claude Code，两边的工具会重名。
 
@@ -161,7 +161,7 @@ agy plugin enable inkpad
 
 然后重启 Antigravity，在项目的对话里输入 `/ink`，这个对话就接上了；这时服务没开的话，它会替你启动（前提是上面的 `start.bat` 已经跑过一次，环境已经建好）。之后在平板上点「AI」，对话会自己开始新的一轮，把回答写回纸上。`/ink here` 把平板上开着的本子改发到当前对话，`/ink off` 把这个对话从平板的列表里撤下，`/ink stop` 停掉服务。
 
-这一步会改你主目录下 `.gemini/config/` 里的全局设置，并把插件放进去，已有的设置会先备份。插件用的是这个仓库里的文件，装好以后不要挪动仓库。它要求命令行里能直接运行 `python`（3.10 或更高）。卸载时运行 `python tools\agy_plugin.py uninstall`，再重启 Antigravity。
+这一步会改你主目录下 `.gemini/config/` 里的全局设置，并把插件放进去，已有的设置会先备份。插件用的是这个仓库里的文件，装好以后不要挪动仓库。在 Windows 上，它要求命令行里能直接运行 `python`（3.10 或更高）；Mac 和 Linux 见下面的「macOS 和 Linux」。卸载时运行 `python tools\agy_plugin.py uninstall`，再重启 Antigravity。
 
 ### Codex
 
@@ -215,7 +215,7 @@ agy mcp add inkpad -- "<仓库所在路径>\inkthink\.venv\Scripts\python.exe" "
 
 ### macOS 和 Linux
 
-这两个系统没有一步安装，要照下面手动做。这几步在 Linux 上试过一次，在 Mac 上没有试过（见[支持范围](#支持范围)）。
+Mac 上用上面的一步安装 `sh install.sh`。Linux 上也能用同一个脚本；Ubuntu、Debian 上系统自带的 `python3` 常常缺 venv 模块，要先装 `python3-venv`，或者让脚本用 uv 装一个 Python。不用一步安装的话，照下面手动做：
 
 ```
 cd inkthink
@@ -226,7 +226,7 @@ python3 -m venv .venv
 
 服务会在后台运行；在这台电脑的浏览器里打开 `http://127.0.0.1:8765/qr` 就是配对二维码页，停掉服务用页面上的「停止服务」。系统防火墙要允许局域网里的设备连 8765 端口。
 
-接 AI 这一步在 Windows 以外都还没试过，下面是照代码推出来的写法：和上面各节相同，只是路径换成 `<仓库所在路径>/inkthink/.venv/bin/python` 和 `<仓库所在路径>/inkthink/mcp_server.py`，设置文件在 `~/.codex/config.toml`、`~/.gemini/settings.json`，Claude Code 插件的 **server_command** 填 `<仓库所在路径>/inkthink/.venv/bin/python <仓库所在路径>/inkthink/launch.py`。Antigravity 的 `/ink` 在这两个系统上多半启动不了服务（它找的是 Windows 上的环境路径），请先照上面手动启动；它的插件还要用 `python` 这个命令，这两个系统上常常只有 `python3`。
+接 AI 这一步在 Windows 以外还没有接过真的对话，下面是照代码推出来的写法：和上面各节相同，只是路径换成 `<仓库所在路径>/inkthink/.venv/bin/python` 和 `<仓库所在路径>/inkthink/mcp_server.py`，设置文件在 `~/.codex/config.toml`、`~/.gemini/settings.json`，Claude Code 插件的 **server_command** 填 `<仓库所在路径>/inkthink/.venv/bin/python <仓库所在路径>/inkthink/launch.py`。Antigravity 插件在 `inkthink` 文件夹里用环境里的 Python 安装：`.venv/bin/python tools/agy_plugin.py install`。插件会记下这个 Python 的完整路径（要 3.10 或更高），`/ink` 替你启动服务时用的是 `.venv/bin/python`；装好以后不要挪动仓库和环境。
 
 ## 怎么用
 
@@ -297,7 +297,7 @@ ThinkPaper 不做任何统计和上报。前端页面不从互联网加载任何
 
 ## 测试
 
-进入 `inkthink` 文件夹执行：
+进入 `inkthink` 文件夹执行（Mac、Linux 上把 `.venv\Scripts\python.exe` 换成 `.venv/bin/python`）：
 
 ```
 .venv\Scripts\python.exe -m unittest discover -s tests
@@ -307,6 +307,8 @@ claude plugin test ..\inkpad-plugin\inkpad
 ```
 
 浏览器测试都在 `tests/browser/` 里。每个脚本各自在独立端口上用临时数据目录启动服务，用无头模式的 Microsoft Edge 来跑（找不到就用 Chrome，也可以用环境变量 `INK_BROWSER` 指定）；只要有一项检查没过，这个脚本就以 `1` 退出。`run_browser.mjs` 会把它们全跑一遍，有一个没过，整次运行也以 `1` 退出；标着「已知不过」的项会单独列出，不算失败。只想跑名字里带某个词的测试，就在命令后面加 `--only <词>`。
+
+推到 GitHub 上以后，`.github/workflows/tests.yml` 会在 Windows、macOS、Linux 上各跑一遍单元测试，并在 macOS、Linux 上真跑一次 `install.sh`、生成 Antigravity 插件并执行它的钩子、跑 Claude Code 插件的测试。浏览器测试不在里面。
 
 ## 反馈
 
@@ -321,5 +323,7 @@ claude plugin test ..\inkpad-plugin\inkpad
 MIT，详见 [LICENSE](LICENSE)。
 
 随仓库附带的第三方文件保留各自的许可证：[KaTeX](inkthink/static/katex/LICENSE)（MIT）和小赖手写字体（SIL Open Font License 1.1，见 [`inkthink/static/fonts/OFL.txt`](inkthink/static/fonts/OFL.txt)）。
+
+依赖的 PyMuPDF 采用 GNU AGPL 3.0 或 Artifex 商业许可（二选一），由安装时从 PyPI 下载，不随本仓库附带。
 
 ThinkPaper 是独立的个人项目，与 Anthropic 没有任何关联，也未获得其官方认可。Claude 和 Claude Code 是 Anthropic 的商标。

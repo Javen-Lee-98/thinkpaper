@@ -33,6 +33,7 @@ function tablet() {
     noteTextBox, inkInBox, centerIn, wrapText,
     labelObstacles: page => labelObstacles(canvasAiItems(page)),
     groupOn: (box, h, bg) => { S.baseH = h; S.bgImg = bg; return groupOn({bbox: box}); },
+    edgeSpot,
   }; return;`;
   const scope = {
     URLSearchParams, location: {search: ''}, ReadParagraphs: {},

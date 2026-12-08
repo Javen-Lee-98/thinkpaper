@@ -192,6 +192,23 @@ class Coupling(unittest.TestCase):
                       [dict(pts=[[34, 32], [58, 49], [87, 60]], w=4)], [[0, 0, 47, 39]], crop])
         self.compare("layout", cases, label_room.layout)
 
+    def test_sketch_edge_label_spot(self):
+        # 示意图连线上的字放在哪：服务排版留地方（sketchlay.label_spot）和平板放字（app.js edgeSpot）要一样算（2026-12-07 S4）。
+        # 横的、反着横的、竖的、反着竖的、斜的、往左下斜的、往上弯和往下弯的曲线、折行时绕下去的六点折线，两边、沿线挪开都试
+        segments = [("line", [[0, 0], [100, 0]]), ("line", [[100, 0], [0, 0]]), ("line", [[0, 0], [0, 100]]),
+                    ("line", [[0, 100], [0, 0]]), ("line", [[0, 0], [80, 60]]), ("line", [[0, 0], [-80, 60]]),
+                    ("curve", [[0, 0], [50, -40], [100, 0]]), ("curve", [[0, 0], [50, 40], [100, 0]]),
+                    ("curve", [[0, 0], [30, 20], [70, 20], [100, 0]]),
+                    ("line", [[0, 0], [30, 0], [30, 50], [-60, 50], [-60, 80], [-40, 80]])]
+        cases = [[t, p, 40.5, 24, 4, side, shift] for t, p in segments for side, shift in ((1, 0), (-1, 0), (1, .3), (-1, -.3))]
+        actual = tablet("edgeSpot", cases)
+        self.assertEqual(len(actual), len(cases))
+        for (t, p, lw, lh, gap, side, shift), other in zip(cases, actual):
+            with self.subTest(t=t, p=p, side=side, shift=shift):
+                mine = sketchlay.label_spot({"type": t, "pts": p}, lw, lh, gap, side, shift)
+                for a, b in zip(mine, other):
+                    self.assertAlmostEqual(a, b, places=9)
+
 
 
 class KnownDifferences(unittest.TestCase):

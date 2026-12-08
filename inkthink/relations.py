@@ -125,6 +125,17 @@ UNDER_MID = .2   # ……但线的中线最多比字的下沿高这么多个字�
 SIDE_NEAR = 2    # 竖线、括号贴着几行：最近的那一行离它不超过这么多个字高……
 SIDE_FAR = 8     # ……别的行（右边没写满的短行）最远这么多个字高
 TALL = 2.2       # 竖着的一笔：高过这么多个字高、宽不到高的一半
+# 括号管着哪几行（M2，2026-12-03 用户定〔2026-12-03-4〕，见 docs/PRODUCT.md 第 2 节「括号管着哪几行」；下面的数都是暂定）
+BRACKETS = False      # 开关：关掉时 describe 和 M2 以前一字不差（回退用）。2026-12-08 第一步实验后不留〔2026-12-08-1〕，关着；代码留着
+BRACKET_TALL = 1.6    # 一道括号（一笔，或接起来的几笔合起来）高过这么多个字高、宽不到高的一半；接起来的至少一笔自己就这么高
+BRACKET_PIECE = 1.0   # 接起来的每一笔至少这么高
+BRACKET_JOIN = .5     # 上一笔的下端和下一笔的上端：横着差、竖着空出或叠着都不到这么多个字高才接
+BRACKET_OVER = 1.6    # 括号所在的组还有别的笔时，括号要比那些笔（高度的 75% 分位）高出这么多倍（大号手写的一行里每一笔都差不多高）
+BRACKET_OPEN = .15    # 两端比中轴偏出这么多个字高，算开口朝那一边；不然是直的（竖线），两边都试
+BRACKET_SPAN = .3     # 行的中线落在括号上下范围里：上下各放宽这么多个字高（和 _side_lines 一样）
+BRACKET_BRANCH = .5   # 一头横出去这么多个字高、另一头不出去（不到 BRACKET_OPEN）：像 ├ └ 的树枝，只数，不挡
+THROUGH = "每行两边都有字"  # 没认上的原因：括住的每一行在括号两边都有同一块的字（从字中间穿过去的竖笔）
+NO_TALL = "没有一笔够高"   # 没认上的原因：接起来的几笔合起来够高、够窄，但没有一笔自己高过 BRACKET_TALL（上下挨着的「l」「1」、两半各不够高的括号）
 REST_MAX = 4     # 「这一行还有……」最多列这么多块，更多只说个数（AI 看得到图）
 LONG = 4         # 长线：宽过这么多个字高
 ABOVE_GAP = 3    # 长线离上方那片手写不超过这么多个字高……
@@ -245,8 +256,9 @@ def _above_words(layout, box, h, allowed):
     return f"没贴着哪一行；它上方、左右范围里最近的手写是 x {x0:.0f}–{x1:.0f}、y {top:.0f}–{y1:.0f} 这一片（{count} 组，最下面一行 {last}）"
 
 
-def _side_words(layout, box, h, allowed):
-    """竖着的一笔（竖线、括号）贴着哪几行：这些行的中线落在它的上下范围里、都在它的同一侧、中间没有隔着别的字。"""
+def _side_lines(layout, box, h, allowed):
+    """竖着的一笔（竖线、括号）贴着哪几行：这些行的中线落在它的上下范围里、都在它的同一侧、中间没有隔着别的字。
+    返回（这一笔在那几行的哪一侧, [行的下标]），没有就 None。"""
     rows, best = layout["rows"], None
     for side in ("右侧", "左侧"):  # 这一笔在那几行的哪一侧
         near = []
@@ -264,15 +276,378 @@ def _side_words(layout, box, h, allowed):
                 hits.append((gap, n))
         if len(hits) >= 2 and hits[0][0] <= SIDE_NEAR * h and (best is None or len(hits) > len(best[1])):
             best = (side, sorted(n for _, n in hits))
-    if not best:
-        return ""
-    side, ids = best
-    listed = [structure.line_text(layout, n) for n in ids]
+    return best
+
+
+def _side_sentence(layout, side, ids, listed):
+    """「竖着画在 3 行右侧：g1 / g2 / g3（整段）」：side 是这一笔在那几行的哪一侧，listed 是那几行的写法。"""
     if len(listed) > structure.LIST_MAX:
         listed = [listed[0], "……", listed[-1]]
     block = {layout["lines"][n]["block"] for n in ids}
     whole = len(block) == 1 and len(layout["blocks"][block.pop()]["lines"]) == len(ids)
     return f"竖着画在 {len(ids)} 行{side}：{' / '.join(listed)}" + ("（整段）" if whole else "")
+
+
+def _side_words(layout, box, h, allowed):
+    best = _side_lines(layout, box, h, allowed)
+    if not best:
+        return ""
+    side, ids = best
+    return _side_sentence(layout, side, ids, [structure.line_text(layout, n) for n in ids])
+
+
+# ---- 括号管着哪几行（M2）。只说位置，意思由 AI 看图定；分组、版面、bare 都不动，句子只接在组原来那句后面。----
+
+def _note(stats, why):
+    if stats is not None:
+        stats[why] = stats.get(why, 0) + 1
+
+
+def _ends(s):
+    """一笔的上端、下端：首尾两点里高的那个、低的那个。"""
+    a, b = s["pts"][0], s["pts"][-1]
+    return (a, b) if a[1] <= b[1] else (b, a)
+
+
+def _axis(ss):
+    return median(p[0] for s in ss for p in s["pts"])
+
+
+def _crossed_by(s, box, others, h):
+    """同组别的笔横穿这一笔：那一笔的左右范围跨过这一笔的中轴、中线落在它的上下范围里（「年」「中」「十」「4」的竖）。"""
+    axis = _axis([s])
+    for o in others:
+        b = pages.stroke_box(o)
+        if b[0] < axis - .1 * h and b[2] > axis + .1 * h and box[1] < (b[1] + b[3]) / 2 < box[3]:
+            return True
+    return False
+
+
+def _bracket_pieces(prep, strokes, stats):
+    """括号的笔：竖得够长、窄、首尾不闭合，没被同组的笔横穿。圈、横线、两笔以上的记号组（箭头、两点）里的不算。"""
+    loops, flat, marks, scales = prep["loops"], prep["flat"], prep["marks"], prep["scales"]
+    pieces = []
+    for g in prep["ordered"]:
+        gid = g["id"]
+        ss = [s for s in strokes.get(gid) or [] if s.get("pts")]
+        if gid not in prep["boxes"] or gid in loops or gid in flat or (gid in marks and len(ss) > 1):
+            continue
+        h = scales[gid]
+        for s in ss:
+            box = pages.stroke_box(s)
+            tall = box[3] - box[1]
+            if len(s["pts"]) < 2 or tall < BRACKET_PIECE * h or box[2] - box[0] > .5 * tall or _loop([s]):
+                continue
+            if _crossed_by(s, box, [o for o in ss if o is not s], h):
+                if tall >= BRACKET_TALL * h:
+                    _note(stats, "被同组的笔横穿")
+                continue
+            pieces.append(dict(s=s, gid=gid, box=box, h=h))
+    return pieces
+
+
+def _hooks(p):
+    """这一笔自己就是一道弯的括号（够高、够窄，两端比中轴偏出同一边）时：(开口朝哪边 ±1, 上端是钩, 下端是钩)。
+    钩：那一端比这一笔的中轴往开口那边偏出 BRACKET_OPEN 个字高。不是一道弯括号返回 None。"""
+    if not _bracket_shape([p], p["box"], p["h"]):
+        return None
+    top, bottom = _ends(p["s"])
+    axis, reach = _axis([p["s"]]), BRACKET_OPEN * p["h"]
+    lean = (top[0] + bottom[0]) / 2 - axis
+    side = 1 if lean >= reach else -1 if lean <= -reach else 0
+    return (side, side * (top[0] - axis) >= reach, side * (bottom[0] - axis) >= reach) if side else None
+
+
+def _two_brackets(a, b):
+    """上下两笔各自就是一道开口同向的弯括号，碰在一起的是上一道的下钩和下一道的上钩（上下挨着的两棵树）：不接。
+    两半笔画的「{」碰在一起的是尖、分两笔画的「[」碰在一起的是竖，都照接；只有一头是钩的（收笔时带了一下）也照接。"""
+    return bool(a and b and a[0] == b[0] and a[2] and b[1])
+
+
+def _bracket_chains(pieces):
+    """上一笔的下端接着下一笔的上端的，接成一道（不同组的也接）。返回 [[笔, ...]]，每道从上到下。
+    上下挨着的两道括号（_two_brackets）不接。"""
+    pieces = sorted(pieces, key=lambda p: (p["box"][1], p["box"][0]))
+    hooks = [_hooks(p) for p in pieces]
+    nxt, taken = {}, set()
+    for i, a in enumerate(pieces):
+        bottom, h, best = _ends(a["s"])[1], a["h"], None
+        for j in range(i + 1, len(pieces)):
+            b = pieces[j]
+            if j in taken or b["box"][1] < a["box"][1] + .5 * h or b["box"][3] <= a["box"][3] or _two_brackets(hooks[i], hooks[j]):
+                continue
+            top = _ends(b["s"])[0]
+            dx, dy = abs(top[0] - bottom[0]), top[1] - bottom[1]
+            if dx <= BRACKET_JOIN * h and abs(dy) <= BRACKET_JOIN * h and (best is None or hypot(dx, dy) < best[0]):
+                best = (hypot(dx, dy), j)
+        if best:
+            nxt[i] = best[1]
+            taken.add(best[1])
+    chains = []
+    for i in range(len(pieces)):
+        if i in taken:
+            continue
+        chain = [pieces[i]]
+        while i in nxt:
+            i = nxt[i]
+            chain.append(pieces[i])
+        chains.append(chain)
+    return chains
+
+
+def _chain_box(chain):
+    box = chain[0]["box"]
+    for p in chain[1:]:
+        box = pages.union(box, p["box"])
+    return box
+
+
+def _bracket_shape(chain, box, h):
+    """一道括号够不够高、够不够窄：至少一笔自己就高过 BRACKET_TALL，合起来也高过它、宽不到高的一半。"""
+    tall = box[3] - box[1]
+    return (any(p["box"][3] - p["box"][1] >= BRACKET_TALL * p["h"] for p in chain)
+            and tall >= BRACKET_TALL * h and box[2] - box[0] <= .5 * tall)
+
+
+def _taller_than_text(chain, box, strokes):
+    """括号所在的组还有别的笔时，括号要比那些笔高出 BRACKET_OVER 倍（大号手写一行里的长笔挡掉）。"""
+    mine = {id(p["s"]) for p in chain}
+    for gid in dict.fromkeys(p["gid"] for p in chain):
+        heights = sorted(b[3] - b[1] for b in (pages.stroke_box(s) for s in strokes[gid] if s.get("pts") and id(s) not in mine))
+        if heights and box[3] - box[1] < BRACKET_OVER * heights[int(len(heights) * .75)]:
+            return False
+    return True
+
+
+def _row_boxes(layout, skip):
+    """版面每一块里不是竖笔的笔的外框：去掉括号的笔和高过 structure.TALL 个字高的笔（量行的位置不用被括号撑高的框）；
+    一块里的笔全都高过时照留（和 structure.build 量行一样），不然整块不见了。"""
+    out = []
+    for r in layout["rows"]:
+        boxes = [pages.stroke_box(s) for s in r["strokes"] if id(s) not in skip]
+        out.append([b for b in boxes if b[3] - b[1] <= structure.TALL * r["h"]] or boxes)
+    return out
+
+
+def _portions(layout, row_boxes, cx, side):
+    """每一行在括号 side 那一边的那一段：{行的下标: (外框, [那一边有字的块], [两边都有字的块])}。"""
+    out = {}
+    for n, line in enumerate(layout["lines"]):
+        boxes, rows, both = [], [], []
+        for i in line["rows"]:
+            here = [b for b in row_boxes[i] if ((b[0] + b[2]) / 2 > cx) == (side == "右")]
+            if here:
+                boxes.extend(here)
+                rows.append(i)
+                if len(here) < len(row_boxes[i]):
+                    both.append(i)
+        if boxes:
+            out[n] = (structure._union(boxes), rows, both)
+    return out
+
+
+def _in_span(mid, box, h):
+    return box[1] - BRACKET_SPAN * h <= mid <= box[3] + BRACKET_SPAN * h
+
+
+def _gap(part, box, side):
+    return part[0] - box[2] if side == "右" else box[0] - part[2]
+
+
+def _beyond(o, c, n, part, side):
+    """行 n 在括号 c 的 side 那一边的这一段，整段都在另一处括号 o 那一边（每一笔的中心都过了 o 的中线），
+    而 o 先各自认的那一遍开口也朝 side、行在 o 的上下范围里：这一行是 o 的分支。"""
+    if o is c or o["first"] != side or not (o["cx"] > c["cx"] if side == "右" else o["cx"] < c["cx"]):
+        return False
+    there = o["sides"][side].get(n)
+    return there is not None and there[0] == part and _in_span((part[1] + part[3]) / 2, o["box"], o["h"])
+
+
+def _enclosed(c, portions, side, cutters):
+    """括号 c 在 side 那一边括住的行：[(离括号多远, 行的下标)]，按远近排。几栏并排（上下重叠过半，和 structure 认同一行
+    一样）只要最近的一栏；在另一处括号（cutters）开口那一边、它的上下范围里、比它还远的行是它的分支，不算。"""
+    box, h, near = c["box"], c["h"], []
+    for n, (part, _, _) in portions.items():
+        mid = (part[1] + part[3]) / 2
+        gap = _gap(part, box, side)
+        if not _in_span(mid, box, h) or not -.5 * h <= gap <= SIDE_FAR * h:
+            continue
+        if any(_beyond(o, c, n, part, side) for o in cutters):
+            continue
+        near.append((gap, n, part))
+    hits = []
+    for gap, n, part in sorted(near, key=itemgetter(0, 1)):
+        if not any(_overlap(part, k, 1) >= structure.LINE_OVERLAP for _, _, k in hits):
+            hits.append((gap, n, part))
+    return [(gap, n) for gap, n, _ in hits]
+
+
+def _through(hits, portions):
+    """括住的行在括号两边都有同一块的字：这一笔是从字中间穿过去的（删字的竖杠、表格里的竖线、字里的「|」），不算括住。
+    两行的要两行都是；三行以上的过半就算（一段话最后一行常常短，没写到竖杠那儿）。两行里只有一行是的，和「标题 { 第一支」
+    分不出，照认。"""
+    both = sum(1 for _, n in hits if portions[n][2])
+    return both == len(hits) if len(hits) < 3 else 2 * both > len(hits)
+
+
+def _enough(hits, h):
+    return len(hits) >= 2 and hits[0][0] <= SIDE_NEAR * h
+
+
+def _miss(hits, h):
+    return "不够两行" if len(hits) < 2 else "最近一行太远"
+
+
+def _open_side(c, sides, cutters, stats):
+    """括号开口朝哪边、括住哪几行。形状定了开口的只看那一边；直的两边都试，括住的行多的那边算数，一样多时算括住左边的
+    （和 _side_lines 先试「画在……右侧」一致）。没认上返回 None。"""
+    found = {side: _enclosed(c, sides[side], side, cutters) for side in ("左", "右")}
+    enough = [side for side in ("左", "右") if _enough(found[side], c["h"])]
+    ok = [side for side in enough if not _through(found[side], sides[side])]
+    if c["open"]:
+        if c["open"] in ok:
+            return c["open"], found[c["open"]]
+        _note(stats, THROUGH if c["open"] in enough else "形状和行对不上" if ok else _miss(found[c["open"]], c["h"]))
+        return None
+    if ok:
+        side = max(ok, key=lambda s: (len(found[s]), s == "左"))
+        return side, found[side]
+    _note(stats, THROUGH if enough else _miss(max(found.values(), key=len), c["h"]))
+    return None
+
+
+def _facing_line(c, portions, side, skip=()):
+    """括号另一边（side）对着的那一行：离括号 -0.5～SIDE_NEAR 个字高、中线在括号上下范围里，中线离括号的尖最近的那一行。
+    skip 里的行不算（老句子已经把整行算成括住的）。"""
+    best = None
+    for n, (part, _, _) in portions.items():
+        if n in skip:
+            continue
+        mid = (part[1] + part[3]) / 2
+        gap = _gap(part, c["box"], side)
+        if _in_span(mid, c["box"], c["h"]) and -.5 * c["h"] <= gap <= SIDE_NEAR * c["h"]:
+            key = (abs(mid - c["pivot"]), gap, n)
+            if best is None or key < best:
+                best = key
+    return best[2] if best else None
+
+
+def _refs(layout, portions, n, side):
+    """这一行在括号 side 那一边的块，用 + 连；两边都有字的块带「 右边那段」「 左边那段」。"""
+    _, rows, both = portions[n]
+    return "+".join(layout["rows"][i]["ref"] + (f" {side}边那段" if i in both else "") for i in rows), rows, both
+
+
+def _brackets(prep, strokes, stats=None):
+    layout, by_id, boxes = prep["layout"], prep["by_id"], prep["boxes"]
+    text = {k for k in boxes if k not in prep["marks"]}
+    pieces = _bracket_pieces(prep, strokes, stats)
+    # 自成一组、高过 TALL 的一笔，M2 以前那句（_side_lines，只看写在它前面的行）说得出的：行照老办法找的，句子不动；
+    # 它自己就是一道，不和别的笔接（上下挨着的两道老括号不并成一道，句子不挂错组）
+    olds = {}
+    for p in pieces:
+        if p["gid"] in prep["tall"]:
+            before = {k for k in text if by_id[k]["t0"] < by_id[p["gid"]]["t0"]}
+            old = _side_lines(layout, boxes[p["gid"]], prep["scales"][p["gid"]], before)
+            if old:
+                olds[id(p["s"])] = old
+    cands = []
+    for chain in ([[p] for p in pieces if id(p["s"]) in olds]
+                  + _bracket_chains([p for p in pieces if id(p["s"]) not in olds])):
+        box = _chain_box(chain)
+        host = min(dict.fromkeys(p["gid"] for p in chain), key=lambda k: by_id[k]["t0"])
+        if not _bracket_shape(chain, box, prep["scales"][host]):
+            # 接起来的几笔合起来不像一道括号（太宽、没有一笔够高）：每一笔单独再看
+            tall = box[3] - box[1]
+            if len(chain) > 1 and tall >= BRACKET_TALL * prep["scales"][host] and box[2] - box[0] <= .5 * tall:
+                _note(stats, NO_TALL)
+            singles = [[p] for p in chain if _bracket_shape([p], p["box"], prep["scales"][p["gid"]])] if len(chain) > 1 else []
+        else:
+            singles = [chain]
+        for part in singles:
+            box = _chain_box(part)
+            host = min(dict.fromkeys(p["gid"] for p in part), key=lambda k: by_id[k]["t0"])
+            if not _taller_than_text(part, box, strokes):
+                _note(stats, "不比同组的字高")
+                continue
+            h = prep["scales"][host]
+            ss = [p["s"] for p in part]
+            top, bottom = _ends(ss[0])[0], _ends(ss[-1])[1]
+            axis = _axis(ss)  # 中轴：所有点横坐标的中位数
+            lean = (top[0] + bottom[0]) / 2 - axis
+            offsets = sorted(abs(e[0] - axis) for e in (top, bottom))
+            bent = "右" if lean >= BRACKET_OPEN * h else "左" if lean <= -BRACKET_OPEN * h else None
+            cands.append(dict(part=part, box=box, h=h, host=host, cx=(box[0] + box[2]) / 2, open=bent, bent=bent,
+                              branch=offsets[1] >= BRACKET_BRANCH * h and offsets[0] < BRACKET_OPEN * h,
+                              old=olds.get(id(part[0]["s"])) if len(part) == 1 else None))
+    if not cands:
+        return []
+    skip = {id(p["s"]) for c in cands for p in c["part"]}
+    row_boxes = _row_boxes(layout, skip)
+    for c in cands:
+        c["sides"] = {side: _portions(layout, row_boxes, c["cx"], side) for side in ("左", "右")}
+    # 先各自认一遍（记下开口朝哪边）；再把认上的当分界，套在别的括号开口那一边的行归里面那一道（外层只列第一层分支）
+    for c in cands:
+        if c["old"]:
+            c["first"] = "左" if c["old"][0] == "右侧" else "右"
+        else:
+            got = _open_side(c, c["sides"], (), None)
+            c["first"] = got[0] if got else None
+    first = [c for c in cands if c["first"]]
+    found = []
+    for c in cands:
+        if c["old"]:
+            side, ids = c["old"]
+            c["open"] = "左" if side == "右侧" else "右"
+            c["lines"] = ids
+        else:
+            missed = {}
+            got = _open_side(c, c["sides"], first, missed)
+            if got is None:
+                if any(c is f for f in first):
+                    missed = {"套着的分掉以后不够两行": 1}
+                for why, count in missed.items():
+                    if stats is not None:
+                        stats[why] = stats.get(why, 0) + count
+                continue
+            c["open"], c["lines"] = got[0], sorted(n for _, n in got[1])
+        found.append(c)
+    out = []
+    for c in found:
+        side, other = c["open"], "左" if c["open"] == "右" else "右"
+        ss = [p["s"] for p in c["part"]]
+        points = [p for s in ss for p in s["pts"]]
+        tip = min(points, key=lambda p: p[0]) if side == "右" else max(points, key=lambda p: p[0])
+        box, tall = c["box"], c["box"][3] - c["box"][1]
+        c["pivot"] = tip[1] if box[1] + .2 * tall <= tip[1] <= box[3] - .2 * tall else (box[1] + box[3]) / 2
+        if c["old"]:
+            refs = [structure.line_text(layout, n) for n in c["lines"]]
+            rows = [list(layout["lines"][n]["rows"]) for n in c["lines"]]
+            straddle = []
+        else:
+            listed = [_refs(layout, c["sides"][side], n, side) for n in c["lines"]]
+            refs, rows = [r for r, _, _ in listed], [list(x) for _, x, _ in listed]
+            straddle = sorted({i for _, _, both in listed for i in both})
+        facing = _facing_line(c, c["sides"][other], other, set(c["lines"]) if c["old"] else ())
+        facing_ref = facing_rows = None
+        if facing is not None:
+            facing_ref, facing_rows, both = _refs(layout, c["sides"][other], facing, other)
+            facing_rows = list(facing_rows)
+            straddle = sorted(set(straddle) | set(both))
+        mine = {id(s) for s in ss}
+        gids = list(dict.fromkeys(p["gid"] for p in c["part"]))
+        nested = any(o is not c and (c["cx"] > o["cx"] if o["open"] == "右" else c["cx"] < o["cx"])
+                     and abs(c["cx"] - o["cx"]) <= SIDE_FAR * o["h"] and _in_span((box[1] + box[3]) / 2, o["box"], o["h"])
+                     for o in found)
+        out.append(dict(ids=[s.get("id") for s in ss], groups=gids, host=c["host"], box=list(box),
+                        shape="括号" if c["bent"] else "竖线",
+                        open=side, lines=list(c["lines"]), rows=rows, refs=refs,
+                        facing=facing, facing_rows=facing_rows, facing_ref=facing_ref, straddle=straddle,
+                        standalone=all(id(s) in mine for gid in gids for s in strokes[gid] if s.get("pts")),
+                        chain=len(ss) > 1, nested=nested, branch=c["branch"],
+                        # 挂句子的组带 note_on（写在蓝字批注上）时 describe 不说它，M2 以前也不说：不算沿用老句子
+                        old=bool(c["old"]) and not by_id[c["host"]].get("note_on")))
+    return sorted(out, key=lambda b: (b["box"][1], b["box"][0]))
 
 
 def _facing(box, target):
@@ -460,6 +835,46 @@ def describe(groups, strokes, blue=(), found=None, printed=False):
             words = _writing_words(g, prev, box, sorted(earlier, key=itemgetter(0)), by_id, boxes, h)
         if words:
             result[gid] = words
+    if BRACKETS:
+        # 括号管着哪几行：只接在挂括号那一组原来那句后面，原来的句子、bare 都不动（M2）
+        for b in _brackets(prep, strokes):
+            host = b["host"]
+            words = _bracket_words(layout, b)
+            if not words or by_id[host].get("note_on") or (b["old"] and host not in result):
+                continue
+            result[host] = result[host] + ("" if b["old"] else "；") + words if result.get(host) else words
     if found is not None:
         found["bare"] = bare
     return result
+
+
+def brackets(groups, strokes, stats=None):
+    """这一页的括号（大括号、方括号、圆括号、竖线）管着哪几行（M2，2026-12-03 用户定〔2026-12-03-4〕，细则暂定）。
+    groups、strokes 和 describe 的一样。stats 给一个字典时，往里记没认上的候选各几处（原因词见 _brackets 里的 _note）。
+    返回每处括号一个字典，按上沿从上到下：
+      ids 括号的笔号（从上到下）；groups 这几笔所在的组；host 句子挂在哪一组（这几组里最早写的）；box 括号的外框；
+      shape「括号」（弯的、带钩的）或「竖线」（直的）；open「右」「左」：括住的行在括号哪一边；
+      lines 括住的版面行（page_layout(groups, strokes)["lines"] 的下标）；rows 每一行里在开口那一边有字的块（["rows"] 的下标）；
+      refs 这几行的写法（只列开口那一边的块，两边都有字的块带「 右边那段」）；
+      facing、facing_rows、facing_ref 另一边对着的那一行（没有是 None）；straddle 两边都有字的块；
+      standalone 这几笔所在的组里没有别的笔；chain 两笔以上接起来；nested 在另一处括号开口那一边（套着的）；
+      branch 像 ├ └ 一头横出去（只数）；old 自成一组、M2 以前那句已经说得出的（行照老办法找的，句子只接「另一边对着」；
+      挂句子的组带 note_on 时 describe 不说它，old 记成假）。"""
+    prep = _prepare(groups, strokes)
+    return _brackets(prep, strokes, stats) if prep else []
+
+
+def _bracket_words(layout, b):
+    """一处括号接在组末尾的那句话。M2 以前已经说得出的只接「另一边对着」，没有对着的就一个字不加。"""
+    other = "左" if b["open"] == "右" else "右"
+    tail = f"；{other}边对着 {b['facing_ref']}" if b["facing_ref"] else ""
+    if b["old"]:
+        return tail
+    if b["standalone"] and len(b["ids"]) == 1:
+        # 照 M2 以前那句的样子：「左侧」「右侧」说的是括号在那几行的哪一边
+        return _side_sentence(layout, "左侧" if b["open"] == "右" else "右侧", b["lines"], b["refs"]) + tail
+    listed = b["refs"] if len(b["refs"]) <= structure.LIST_MAX else [b["refs"][0], "……", b["refs"][-1]]
+    what = f"{b['open']}边{'括住' if b['shape'] == '括号' else '挨着'} {len(b['lines'])} 行：{' / '.join(listed)}{tail}"
+    if len(b["groups"]) > 1:
+        return f"{'、'.join(b['groups'])} 里的 {len(b['ids'])} 笔接成一道{b['shape']}，{what}"
+    return f"{b['host']} 里有一道{b['shape']}，{what}"

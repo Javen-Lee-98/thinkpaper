@@ -8,11 +8,13 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
@@ -22,6 +24,35 @@ from install import BLOCKED, DONE, FAIL, PLAN, SKIP, WARN, Done  # noqa: E402
 
 PLUGIN_ID = "inkpad@inkthink-local"
 ALL_RULE_PROFILES = 0x7FFFFFFF
+PATHEXT = (".COM", ".EXE", ".BAT", ".CMD")
+
+
+def windows_which(cmd, mode=os.F_OK | os.X_OK, path=None):
+    """Windows 上 shutil.which 的找法：按 PATHEXT 补扩展名、不分大小写，给出的扩展名是 PATHEXT 的写法（.EXE）。
+    模拟 Windows 的测试拿它换掉 install.shutil.which：在别的系统上跑测试时，真的 which 不补扩展名、找不到 claude.exe。"""
+    for folder in (path or "").split(os.pathsep):
+        try:
+            names = {n.lower() for n in os.listdir(folder)}
+        except OSError:
+            continue
+        for ext in PATHEXT:
+            if (cmd + ext).lower() in names:
+                return os.path.join(folder, cmd + ext)
+    return None
+
+
+def posix_which(cmd, mode=os.F_OK | os.X_OK, path=None):
+    """Mac、Linux 上 shutil.which 的找法：名字原样（不补扩展名、分大小写），要能执行。
+    模拟 Mac、Linux 的测试拿它换掉 install.shutil.which：在 Windows 上跑测试时，真的 which 按 PATHEXT 找。"""
+    for folder in (path or "").split(os.pathsep):
+        p = os.path.join(folder, cmd)
+        try:
+            listed = cmd in os.listdir(folder)  # Windows 的磁盘不分大小写，按列出的名字比
+        except OSError:
+            continue
+        if listed and os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return None
 
 
 def ps_script(argv):
@@ -34,10 +65,11 @@ def ps_script(argv):
 
 
 class FakeWorld:
-    def __init__(self, repo, python):
+    def __init__(self, repo, python, platform="win32"):
         self.repo = Path(repo)
         self.root = self.repo / "inkthink"
-        self.venv_py = self.root / ".venv" / "Scripts" / "python.exe"
+        self.windows = platform == "win32"
+        self.venv_py = self.root / ".venv" / ("Scripts" if self.windows else "bin") / ("python.exe" if self.windows else "python")
         self.python = str(python)
         self.calls, self.opened = [], []
         self.clipboard = None
@@ -52,12 +84,14 @@ class FakeWorld:
         self.uac = "yes"
         self.elevated = None
         self.running = False
+        self.mac_fw = "Firewall is enabled. (State = 1)"  # Mac 防火墙 --getglobalstate 的输出；None：命令跑不了
+        self.mac_blockall = "Block all DISABLED!"  # --getblockall 的输出；None：命令跑不了
 
     # ---------- 执行器接口
 
     def run(self, argv, *, input=None, env=None, cwd=None, timeout=None, live=False, changes=False):
         argv = [str(a) for a in argv]
-        self.calls.append({"argv": argv, "input": input, "changes": changes, "env": env})
+        self.calls.append({"argv": argv, "input": input, "changes": changes, "env": env, "cwd": cwd})
         name = Path(argv[0]).name.lower()
         if argv[0] == self.python and argv[1:3] == ["-m", "venv"]:
             if "venv" in self.fail:
@@ -69,10 +103,19 @@ class FakeWorld:
             return Done(0)
         if argv[0] == str(self.venv_py):
             return self._venv(argv[1:])
-        if name in ("claude.exe", "claude.cmd"):
+        if name in ("claude.exe", "claude.cmd", "claude"):
             return self._claude(argv, input)
         if name.startswith("powershell"):
             return self._ps(argv, env)
+        if argv == [install.MAC_FIREWALL, "--getglobalstate"]:
+            return Done(0, self.mac_fw + "\n") if self.mac_fw is not None else Done(-2, "", "No such file or directory")
+        if argv == [install.MAC_FIREWALL, "--getblockall"]:
+            return Done(0, self.mac_blockall + "\n") if self.mac_blockall is not None else Done(1, "", "failed")
+        if argv == ["pbcopy"]:
+            if "pbcopy" in self.fail:
+                return Done(1, "", "pbcopy failed")
+            self.clipboard = input
+            return Done(0)
         return Done(127, "unknown command")
 
     def open_url(self, url):
@@ -106,7 +149,7 @@ class FakeWorld:
             if "launch" in self.fail:
                 return Done(1, "", "服务没能启动，看 data\\server.log")  # launch.py 把这句写到错误输出
             was, self.running = self.running, True
-            return Done(0, "already running\n" if was else "started (wmi)\n")
+            return Done(0, "already running\n" if was else "started (wmi)\n" if self.windows else "started (detached)\n")
         return Done(2, "unexpected venv call")
 
     def _claude(self, argv, input):
@@ -178,7 +221,10 @@ class FakeWorld:
 
 
 class Base(unittest.TestCase):
+    PLATFORM = "win32"  # 模拟哪个系统（Installer 的 platform）；跑测试的是什么系统都一样
+
     def setUp(self):
+        self.windows = self.PLATFORM == "win32"
         self.tmp = tempfile.TemporaryDirectory()
         base = Path(self.tmp.name)
         self.repo = base / "my files" / "草稿 纸"
@@ -190,26 +236,40 @@ class Base(unittest.TestCase):
         (self.repo / "inkpad-plugin" / ".claude-plugin").mkdir(parents=True)
         shutil.copy(ROOT.parent / "inkpad-plugin" / ".claude-plugin" / "marketplace.json",
                     self.repo / "inkpad-plugin" / ".claude-plugin" / "marketplace.json")
-        self.py = base / "Python 3" / "python.exe"
+        self.py = base / "Python 3" / ("python.exe" if self.windows else "python3")
         self.py.parent.mkdir()
         self.py.write_text("")
         self.home = base / "home 用户"
         self.home.mkdir()
         self.bin = base / "bin dir"
         self.bin.mkdir()
-        self.claude_exe = self.bin / "claude.exe"
-        self.claude_exe.write_text("")
-        self.world = FakeWorld(self.repo, self.py)
+        self.claude_exe = self.make_exe(self.bin / ("claude.exe" if self.windows else "claude"))
+        self.world = FakeWorld(self.repo, self.py, self.PLATFORM)
         self.out = io.StringIO()
+        # install.shutil 就是 shutil 模块本身：照模拟的系统换掉 which
+        which = mock.patch.object(install.shutil, "which", windows_which if self.windows else posix_which)
+        which.start()
+        self.addCleanup(which.stop)
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def inst(self, dry=False, version=(3, 12, 1), platform="win32"):
-        env = {"PATH": str(self.bin), "USERPROFILE": str(self.home), "LOCALAPPDATA": str(self.home / "AppData" / "Local")}
+    @staticmethod
+    def make_exe(path):
+        """假的可执行文件（Mac、Linux 上 which 要它能执行）。"""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("")
+        path.chmod(0o755)
+        return path
+
+    def inst(self, dry=False, version=(3, 12, 1), platform=None, root=None):
+        if self.windows:
+            env = {"PATH": str(self.bin), "USERPROFILE": str(self.home), "LOCALAPPDATA": str(self.home / "AppData" / "Local")}
+        else:
+            env = {"PATH": str(self.bin), "HOME": str(self.home)}
         self.out = io.StringIO()
-        return install.Installer(self.root, self.world, dry_run=dry, out=self.out, env=env, python=str(self.py),
-                                 py_version=version, platform=platform)
+        return install.Installer(root or self.root, self.world, dry_run=dry, out=self.out, env=env, python=str(self.py),
+                                 py_version=version, platform=platform or self.PLATFORM)
 
     def make_venv(self, borrow=False, crlf=False):
         self.world.venv_py.parent.mkdir(parents=True, exist_ok=True)
@@ -242,6 +302,30 @@ class HelperTest(unittest.TestCase):
         self.assertTrue(install.same_command(r"D:\x\py.exe D:\x\launch.py", r'"D:\x\py.exe" "D:\x\launch.py"'))
         self.assertFalse(install.same_command(a, r'"D:\other\py.exe" "D:\my files\launch.py"'))
         self.assertFalse(install.same_command("", a))
+
+    def test_quote_and_split_round_trip_mac_paths(self):
+        a, b = "/Users/me/my files/草稿 纸/inkthink/.venv/bin/python", "/Users/me/my files/草稿 纸/inkthink/launch.py"
+        self.assertEqual(install.split_command(f"{install.quote(a)} {install.quote(b)}"), [a, b])
+        self.assertEqual(install.quote("/opt/plain/bin/python"), "/opt/plain/bin/python")
+
+    def test_install_sh_treats_every_dry_run_spelling_as_a_dry_run(self):
+        """argparse 认 --dry-run 的前缀；install.sh 要把这几种都当演练（不然有 uv 时先装了 Python，install.py 却只演练）。
+        这里对一对两边：install.sh 里列的正好是 --d 到 --dry-run，argparse 把它们都当 --dry-run。在哪个系统上都跑。"""
+        text = (ROOT.parent / "install.sh").read_text("utf-8")
+        (line,) = [ln for ln in text.splitlines() if ln.strip().endswith(") dry=1 ;;")]
+        listed = line.strip().split(")")[0].split("|")
+        self.assertEqual(listed, ["--dry-run"[:n] for n in range(3, len("--dry-run") + 1)])
+        with mock.patch.object(install, "Installer") as made:
+            for arg in listed:
+                install.main([arg])
+                self.assertIs(made.call_args.kwargs["dry_run"], True, arg)
+
+    def test_same_command_on_mac_and_linux_keeps_case(self):
+        a = '"/Users/me/my files/py" "/Users/me/my files/launch.py"'
+        self.assertTrue(install.same_command(a, '"/Users/me/my files/./py" "/Users/me//my files/launch.py"', windows=False))
+        self.assertTrue(install.same_command("/x/py /x/launch.py", '"/x/py" "/x/launch.py"', windows=False))
+        self.assertFalse(install.same_command(a, a.lower(), windows=False))
+        self.assertFalse(install.same_command(a, a.replace("/", "\\"), windows=False))
 
     def test_port_in(self):
         self.assertTrue(install.port_in("8765", 8765))
@@ -321,8 +405,18 @@ class PythonStepTest(Base):
         self.assertIn("python.org", i.results[0][3].fix_zh)
         self.assertEqual(self.world.calls, [])
 
-    def test_not_windows(self):
-        self.assertEqual(self.inst(platform="linux").step_python().status, FAIL)
+    def test_unsupported_system_stops_everything(self):
+        i = self.inst(platform="freebsd14")
+        self.assertEqual(i.run_all(), 1)
+        self.assertEqual(len(i.results), 1)
+        r = i.results[0][3]
+        self.assertEqual(r.status, FAIL)
+        self.assertIn("只支持 Windows、macOS 和 Linux", r.zh)
+        self.assertEqual(self.world.calls, [])
+
+    def test_mac_and_linux_are_accepted(self):
+        for system in ("darwin", "linux"):
+            self.assertEqual(self.inst(platform=system).step_python().status, DONE)
 
 
 class VenvStepTest(Base):
@@ -744,6 +838,316 @@ class WholeRunTest(Base):
     def test_dry_run_refuses_changing_commands(self):
         with self.assertRaises(RuntimeError):
             self.inst(dry=True)._run(["anything"], changes=True)
+
+
+class MacTest(Base):
+    """Mac 那一路（platform="darwin"）：路径写法、给人看的话、找 claude、pbcopy、防火墙。"""
+    PLATFORM = "darwin"
+
+    def venv_python(self):
+        return self.root / ".venv" / "bin" / "python"
+
+    def plugin_ready(self):
+        """环境、依赖、插件都装好，claude 找到了。"""
+        self.ready_venv()
+        self.world.markets["inkthink-local"] = str(self.repo / "inkpad-plugin")
+        self.world.plugins[PLUGIN_ID] = {"scope": "user", "enabled": True}
+        i = self.inst()
+        i.step_claude()
+        return i
+
+    def test_fresh_install_then_rerun(self):
+        i = self.inst()
+        self.assertEqual(i.run_all(), 0)
+        s = self.statuses(i)
+        self.assertEqual(s.pop("firewall"), WARN)  # 防火墙开着：说明会弹窗
+        self.assertEqual(set(s.values()), {DONE})
+        (venv,) = self.world.find("venv")
+        self.assertEqual(venv["argv"], [str(self.py), "-m", "venv", str(self.root / ".venv")])
+        self.assertEqual(self.world.find("pip", "-r")[0]["argv"][0], str(self.venv_python()))
+        sent = json.loads(self.world.find("--values-stdin")[0]["input"])
+        self.assertEqual(install.split_command(sent["server_command"]), [str(self.venv_python()), str(self.root / "launch.py")])
+        plugin_calls = [c for c in self.world.calls if Path(c["argv"][0]).name == "claude" and c["argv"][1] == "plugin"]
+        self.assertTrue(plugin_calls)
+        self.assertEqual({c["cwd"] for c in plugin_calls}, {str(self.home)})  # 在 HOME 里运行 claude
+        self.assertEqual([c for c in self.world.calls if Path(c["argv"][0]).name.lower().startswith("powershell")], [])
+        self.assertEqual(self.world.opened, ["http://127.0.0.1:8765/qr"])
+        out = self.out.getvalue()
+        self.assertIn("inkthink/.venv", out)
+        self.assertIn("macOS 的防火墙开着", out)
+        for word in ("install.bat", "PowerShell", "记事本", "start.bat", "Scripts", ".exe"):
+            self.assertNotIn(word, out)
+
+        self.world.calls.clear()
+        j = self.inst()
+        self.assertEqual(j.run_all(), 0)
+        s = self.statuses(j)
+        self.assertEqual((s.pop("python"), s.pop("claude"), s.pop("firewall")), (DONE, DONE, WARN))
+        self.assertEqual(set(s.values()), {SKIP})
+        self.assertEqual(self.world.changing(), [[str(self.venv_python()), str(self.root / "launch.py")]])
+        self.assertIn("再运行 sh install.sh", self.out.getvalue())  # 服务已经在运行时的那句
+
+    def test_dry_run_changes_nothing(self):
+        i = self.inst(dry=True)
+        self.assertEqual(i.run_all(), 0)
+        self.assertEqual(self.world.changing(), [])
+        # 演练里也只读防火墙：开没开、开着再读「阻止所有传入连接」；两条都不改东西
+        self.assertEqual([c["argv"] for c in self.world.calls],
+                         [[install.MAC_FIREWALL, "--getglobalstate"], [install.MAC_FIREWALL, "--getblockall"]])
+        self.assertFalse(any(c["changes"] for c in self.world.calls))
+        self.assertFalse((self.root / ".venv").exists())
+        out = self.out.getvalue()
+        self.assertIn("会建环境 inkthink/.venv", out)
+        self.assertIn("> " + shlex.join([str(self.py), "-m", "venv", str(self.root / ".venv")]), out)  # sh 的引号
+
+    def test_too_old_python(self):
+        r = self.inst(version=(3, 9, 6)).step_python()
+        self.assertEqual(r.status, FAIL)
+        for text in (r.fix_zh, r.fix_en):
+            self.assertIn("python.org", text)
+            self.assertIn("uv", text)
+            self.assertIn("sh install.sh", text)
+        self.assertNotIn("Add python.exe", r.fix_en)
+
+    def test_create_venv_fails(self):
+        self.world.fail.add("venv")
+        r = self.inst().step_venv()
+        self.assertEqual(r.status, FAIL)
+        self.assertIn(f"{shlex.quote(str(self.py))} -m venv .venv", r.fix_zh)
+        self.assertIn("python3-venv", r.fix_zh)
+        self.assertIn("python3-venv", r.fix_en)
+        self.assertIn("删掉建了一半的 inkthink/.venv 文件夹", r.fix_zh)
+        self.assertIn("sh install.sh", r.fix_en)
+
+    def test_broken_venv(self):
+        self.make_venv()
+        self.world.venv_ok = False
+        r = self.inst().step_venv()
+        self.assertEqual(r.status, FAIL)
+        self.assertIn("删掉 inkthink/.venv 文件夹，再运行 sh install.sh", r.fix_zh)
+
+    def test_pyvenv_cfg_cannot_be_edited(self):
+        self.make_venv(borrow=True)
+        with mock.patch.object(install, "stop_borrowing", side_effect=OSError("denied")):
+            r = self.inst().step_venv()
+        self.assertEqual(r.status, FAIL)
+        self.assertIn("inkthink/.venv/pyvenv.cfg", r.zh)
+        self.assertIn("用文本编辑器打开它", r.fix_zh)
+        self.assertIn("a text editor", r.fix_en)
+
+    def test_missing_venv_python(self):
+        r = self.inst().step_deps()
+        self.assertEqual(r.status, FAIL)
+        self.assertIn("inkthink/.venv/bin/python", r.zh)
+
+    def test_pip_fails_shows_a_shell_command(self):
+        self.make_venv()
+        self.world.fail.add("pip")
+        r = self.inst().step_deps()
+        self.assertEqual(r.status, FAIL)
+        self.assertIn(shlex.quote(str(self.root / "requirements.txt")), r.fix_zh)
+        self.assertIn("重新运行 sh install.sh", r.fix_zh)
+
+    def test_service_fails_to_start(self):
+        self.ready_venv()
+        self.world.fail.add("launch")
+        r = self.inst().step_start()
+        self.assertEqual(r.status, FAIL)
+        self.assertIn(".venv/bin/python server.py", r.fix_zh)
+        self.assertIn("inkthink/data/server.log", r.fix_en)
+        self.assertNotIn("start.bat", r.fix_zh + r.fix_en)
+
+    def test_failure_summary_says_sh_install_sh(self):
+        self.world.fail.add("pip")
+        self.assertEqual(self.inst().run_all(), 1)
+        self.assertIn("改好后重新运行 sh install.sh", self.out.getvalue())
+        self.assertIn("run sh install.sh again", self.out.getvalue())
+
+    def test_claude_on_path(self):
+        i = self.inst()
+        self.assertEqual(i.step_claude().status, DONE)
+        self.assertEqual(i.claude, self.claude_exe)
+
+    def test_claude_from_the_native_installer(self):
+        self.claude_exe.unlink()
+        native = self.make_exe(self.home / ".local" / "bin" / "claude")
+        i = self.inst()
+        r = i.step_claude()
+        self.assertEqual(r.status, DONE)
+        self.assertEqual(i.claude, native)
+        self.assertIn("native installer", r.zh)
+
+    def test_path_and_native_installer_are_one_file(self):
+        native = self.make_exe(self.home / ".local" / "bin" / "claude")
+        i = self.inst()
+        i.env["PATH"] = str(native.parent)
+        self.assertEqual([p for p, _, _ in i.claude_candidates()], [native])
+
+    def test_editor_extension_and_windows_names_are_not_used(self):
+        self.claude_exe.unlink()
+        self.make_exe(self.home / ".vscode" / "extensions" / "anthropic.claude-code-2.1.325-darwin-arm64" / "resources"
+                      / "native-binary" / "claude")
+        self.make_exe(self.bin / "claude.exe")
+        r = self.inst().step_claude()
+        self.assertEqual(r.status, FAIL)
+        self.assertIn(install.CLAUDE_SH, r.fix_zh)
+        self.assertIn("brew install --cask claude-code", r.fix_zh)
+        self.assertIn("sh install.sh", r.fix_en)
+        self.assertNotIn("install.ps1", r.fix_zh)
+
+    def test_claude_found_but_does_not_run(self):
+        self.world.fail.add("claude")
+        r = self.inst().step_claude()
+        self.assertEqual(r.status, FAIL)
+        self.assertIn(f"{shlex.quote(str(self.claude_exe))} --version", r.fix_zh)
+        self.assertIn(install.CLAUDE_SH, r.fix_en)
+
+    def test_marketplace_already_added_here(self):
+        i = self.plugin_ready()
+        self.assertEqual(i.step_marketplace().status, SKIP)
+        self.assertEqual(self.world.changing(), [])
+
+    def test_configure_fills_the_mac_command_with_spaces(self):
+        i = self.plugin_ready()
+        self.assertEqual(i.step_configure().status, DONE)
+        line = json.loads(self.world.find("--values-stdin")[0]["input"])["server_command"]
+        self.assertTrue(line.startswith('"'))  # 路径带空格：照插件的 splitArgv 加双引号
+        self.assertEqual(install.split_command(line), [str(self.venv_python()), str(self.root / "launch.py")])
+        j = self.inst()
+        j.step_claude()
+        self.assertEqual(j.step_configure().status, SKIP)  # 已经是这一行
+
+    def test_double_quote_in_the_folder_path_is_not_filled_in(self):
+        """插件的 splitArgv 没有转义：路径里又有双引号又有空格，启动命令就被分错。这时第 7 步不填，说清楚怎么改。
+        这个文件夹不真的建（Windows 上建不了带双引号的文件夹），第 7 步在填之前就停下，用不到它。"""
+        root = self.repo.parent / 'say "hi" there' / "inkthink"
+        py = str(root / ".venv" / "bin" / "python")
+        self.assertNotEqual(install.split_command(install.quote(py)), [py])  # 真填进去，插件会分错
+        for platform in ("darwin", "linux"):
+            for dry in (False, True):
+                with self.subTest(platform=platform, dry=dry):
+                    self.world.calls.clear()
+                    i = self.inst(dry=dry, platform=platform, root=root)
+                    i.claude = self.claude_exe
+                    r = i.step_configure()
+                    self.assertEqual(r.status, FAIL)
+                    self.assertEqual(self.world.calls, [])  # 没去读、没去填
+                    self.assertIn('say "hi" there', r.zh)
+                    self.assertIn("double quote", r.en)
+                    self.assertIn("改个名字", r.fix_zh)
+                    self.assertIn("重新运行 sh install.sh", r.fix_zh)
+                    self.assertIn("Rename", r.fix_en)
+                    self.assertIn("run sh install.sh again", r.fix_en)
+        i = self.inst(dry=True, platform="win32", root=root)  # Windows 的路径里本来就不会有双引号：照旧
+        i.claude = self.claude_exe
+        self.assertEqual(i.step_configure().status, PLAN)
+
+    def test_old_claude_line_is_copied_with_pbcopy(self):
+        i = self.plugin_ready()
+        i.claude_version = (2, 1, 200)
+        r = i.step_configure()
+        self.assertEqual(r.status, WARN)
+        (call,) = self.world.find("pbcopy")
+        self.assertEqual((call["argv"], call["input"], call["changes"]), (["pbcopy"], i.server_command(), True))
+        self.assertEqual(self.world.clipboard, i.server_command())
+        self.assertIn("（已复制到剪贴板）", r.fix_zh)
+        self.assertIn(i.server_command(), r.fix_zh)
+
+    def test_pbcopy_fails(self):
+        i = self.plugin_ready()
+        i.claude_version = (2, 1, 200)
+        self.world.fail.add("pbcopy")
+        r = i.step_configure()
+        self.assertEqual(r.status, WARN)
+        self.assertNotIn("已复制", r.fix_zh)
+        self.assertIn(i.server_command(), r.fix_zh)
+
+    def test_firewall(self):
+        """先读开没开；开着再读「阻止所有传入连接」开没开。输出的写法是第三方的说法，没在 Mac 上验过。"""
+        block_all = "阻止所有传入连接"
+        on, off = "Firewall is enabled. (State = 1)", "Firewall is disabled. (State = 0)"
+        state = [install.MAC_FIREWALL, "--getglobalstate"]
+        both = [state, [install.MAC_FIREWALL, "--getblockall"]]
+        cases = [(on, "Block all ENABLED!", WARN, block_all, both),
+                 (on, "Block all DISABLED!", WARN, "macOS 的防火墙开着", both),
+                 (on, None, WARN, "macOS 的防火墙开着", both),  # --getblockall 跑不了：当没开
+                 (on, "something unexpected", WARN, "macOS 的防火墙开着", both),
+                 (off, "Block all ENABLED!", SKIP, "防火墙没开", [state]),  # 没开：不读第二条
+                 ("something unexpected", "Block all ENABLED!", WARN, "查不了 macOS 的防火墙", [state]),
+                 (None, "Block all ENABLED!", WARN, "查不了 macOS 的防火墙", [state])]  # None：命令跑不了
+        for fw, blockall, status, words, ran in cases:
+            with self.subTest(fw=fw, blockall=blockall):
+                self.world.calls.clear()
+                self.world.mac_fw, self.world.mac_blockall = fw, blockall
+                r = self.inst().step_firewall()
+                self.assertEqual(r.status, status)
+                self.assertIn(words, r.zh)
+                self.assertEqual([c["argv"] for c in self.world.calls], ran)  # 不加 sudo
+                self.assertFalse(any(c["changes"] for c in self.world.calls))  # 都只读
+                if words == block_all:  # 这时不弹窗：不说「点允许」，说怎么关掉
+                    self.assertNotIn("「允许」", r.zh)
+                    self.assertIn("取消勾选「阻止所有传入连接」", r.fix_zh)
+                    self.assertIn("untick \"Block all incoming connections\"", r.fix_en)
+                elif status == WARN:
+                    self.assertIn("「允许」", r.zh)
+
+    def test_local_only_host_needs_no_firewall_check(self):
+        (self.root / "config.json").write_text('{"host": "127.0.0.1"}', "utf-8")
+        self.assertEqual(self.inst().step_firewall().status, SKIP)
+        self.assertEqual(self.world.calls, [])
+
+
+class LinuxTest(Base):
+    """Linux 那一路（platform="linux"）：能跑，防火墙只提一句，不复制到剪贴板，不提 brew。"""
+    PLATFORM = "linux"
+
+    def test_fresh_install(self):
+        i = self.inst()
+        self.assertEqual(i.run_all(), 0)
+        s = self.statuses(i)
+        self.assertEqual(s.pop("firewall"), WARN)
+        self.assertEqual(set(s.values()), {DONE})
+        firewall = dict((k, res) for k, _, _, res in i.results)["firewall"]
+        self.assertIn("ufw", firewall.zh)
+        self.assertIn("8765", firewall.en)
+        names = {Path(c["argv"][0]).name for c in self.world.calls}
+        self.assertEqual(names, {self.py.name, "python", "claude"})  # 不跑防火墙、剪贴板的命令
+        self.assertIn("要你看一下", self.out.getvalue())
+
+    def test_firewall_hint_uses_the_configured_port(self):
+        (self.root / "config.json").write_text('{"port": 8766}', "utf-8")
+        r = self.inst().step_firewall()
+        self.assertEqual(r.status, WARN)
+        self.assertIn("8766", r.zh)
+        self.assertEqual(self.world.calls, [])
+
+    def test_old_claude_line_is_only_printed(self):
+        self.ready_venv()
+        self.world.markets["inkthink-local"] = str(self.repo / "inkpad-plugin")
+        self.world.plugins[PLUGIN_ID] = {"scope": "user", "enabled": True}
+        i = self.inst()
+        i.step_claude()
+        i.claude_version = (2, 1, 200)
+        r = i.step_configure()
+        self.assertEqual(r.status, WARN)
+        self.assertEqual(self.world.find("pbcopy"), [])
+        self.assertIsNone(self.world.clipboard)
+        self.assertNotIn("已复制", r.fix_zh)
+        self.assertIn(i.server_command(), r.fix_zh)
+
+    def test_claude_not_found_has_no_brew(self):
+        self.claude_exe.unlink()
+        r = self.inst().step_claude()
+        self.assertEqual(r.status, FAIL)
+        self.assertIn(install.CLAUDE_SH, r.fix_zh)
+        self.assertNotIn("brew", r.fix_zh + r.fix_en)
+
+    def test_dry_run_changes_nothing(self):
+        i = self.inst(dry=True)
+        self.assertEqual(i.run_all(), 0)
+        self.assertEqual(self.world.calls, [])
+        self.assertEqual(set(self.statuses(i).values()) - {PLAN, DONE, WARN}, set())
+        self.assertIn("会建环境 inkthink/.venv", self.out.getvalue())
 
 
 if __name__ == "__main__":

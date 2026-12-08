@@ -17,6 +17,9 @@ LABEL = {"passed": "通过", "failed": "没过", "skipped": "跳过", "not_found
 # 改了也不用重测的：内部记录、说明里的图、给帮手看的规矩。别的 .md 不在内——两份说明、手册、插件里的技能文件都有测试在查
 NO_TEST_PREFIXES = ("inkthink/docs/", "assets/")
 NO_TEST_FILES = ("AGENTS.md",)
+# 整套测试在跑的标记：放在这个工作目录自己的 git 目录（git rev-parse --absolute-git-dir）里，跑完就删。
+# 守卫钩子 guard.py 读它（guard.json 的 suite_lock 写的就是这个名字）：见到它就拒绝改这个工作目录和提交（2026-12-07，规矩 23）
+SUITE_MARKER = "inkpad-suite-running"
 
 
 def git(repo, *args, env=None):
@@ -30,6 +33,10 @@ def revision(repo, ref):
 
 def common_dir(repo):
     return Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+
+
+def suite_marker(repo):
+    return Path(git(repo, "rev-parse", "--absolute-git-dir").strip()) / SUITE_MARKER
 
 
 @contextmanager
@@ -189,6 +196,17 @@ def run(repo, skip, runners, out):
         out("跟踪的文件有未提交的改动，测试结果要对得上一个提交。请先提交。\n" + "\n".join(dirty))
         return 2
     head = revision(repo, "HEAD")
+    marker = suite_marker(repo)
+    # 一行 JSON。上次的没删掉（进程被强行结束）就直接覆盖；跑完不管过没过、出没出异常（包括 Ctrl+C）都删掉。
+    started = datetime.now(timezone.utc).isoformat()
+    marker.write_text(json.dumps(dict(pid=os.getpid(), started=started, head=head)) + "\n", encoding="utf-8")
+    try:
+        return run_suites(repo, head, skip, runners, out)
+    finally:
+        marker.unlink(missing_ok=True)
+
+
+def run_suites(repo, head, skip, runners, out):
     branch = git(repo, "branch", "--show-current").strip()
     folder = common_dir(repo) / "inkpad-checks"
     folder.mkdir(exist_ok=True)

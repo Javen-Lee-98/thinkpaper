@@ -8,6 +8,7 @@
 - 推送本子和普通本子一样能改名、删除、进文件夹；只在本地的推不进去、不另开一本；以前那本「Claude 推送」有页时照旧能用、能删。
 例子文件是编的（花园、值日表）。"""
 import json
+import os
 import sys
 import time
 import unittest
@@ -95,8 +96,9 @@ class PushBooksTest(unittest.TestCase):
 
     def test_same_folder_two_sessions_share_one_book_and_folder_is_compared_by_full_path(self):
         d = self.hello("P1", "paper", "proj/paper")
-        # 同一个文件夹，写法不同（大小写、末尾的斜杠；临时目录在这台电脑上是短文件名（8.3）的写法，这里换成展开了的）：还是同一个
-        self.j("POST", "/bridge/hello", {"sid": "P2", "label": "paper", "cwd": str(d.resolve()).upper() + "\\"})
+        # 同一个文件夹，写法不同（大小写、末尾的斜杠；临时目录在这台电脑上是短文件名（8.3）的写法，这里换成展开了的）：还是同一个。
+        # 末尾的斜杠用这个系统的分隔符：Mac、Linux 上 \ 不是分隔符，是文件夹名里的一个字
+        self.j("POST", "/bridge/hello", {"sid": "P2", "label": "paper", "cwd": str(d.resolve()).upper() + os.sep})
         r1, r2 = self.show("P1", "一"), self.show("P2", "二")
         self.assertEqual(r1["nb"], r2["nb"])
         self.assertEqual((r1["page"], r2["page"]), (0, 1))

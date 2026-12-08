@@ -772,7 +772,7 @@ export const register: Register = (on, options) => {
     if (!(await ensureServer($))) {
       await setStatus($, { online: false })
       if (ctx.distro) return { text: '没有连上草稿纸。请先在 Windows 上启动服务，并检查插件里的本机令牌文件路径。' }
-      return { text: '草稿纸服务没有运行，也没能自动启动。检查 inkpad 插件的 server_command 设置，或手动运行 inkthink 文件夹里的 start.bat。' }
+      return { text: '草稿纸服务没有运行，也没能自动启动。检查 inkpad 插件的 server_command 设置，或手动运行 inkthink 文件夹里的 start.bat（Mac、Linux 上在 inkthink 文件夹里运行 .venv/bin/python launch.py）。' }
     }
     ctx.serverWanted = true
     await hello($)

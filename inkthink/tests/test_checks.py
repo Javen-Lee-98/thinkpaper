@@ -63,6 +63,49 @@ class TestChecks(GitTest):
         self.assertEqual(self.run_checks(), 2)
         self.assertFalse(self.calls)
         self.assertIsNone(checks.record_for(self.repo, "HEAD"))
+        self.assertFalse((self.repo / ".git" / checks.SUITE_MARKER).exists())  # 没跑就不放「在跑」的标记
+
+    def test_running_marker_in_this_worktrees_git_dir(self):
+        # 标记在这个工作目录自己的 git 目录里（别的工作目录是 .git/worktrees/<名字>），不在共用的 .git 里
+        other = self.base / "other"
+        checks.git(self.repo, "worktree", "add", "-b", "other", str(other))
+        head = checks.revision(other, "HEAD")
+        marker = self.repo / ".git" / "worktrees" / "other" / checks.SUITE_MARKER
+        marker.write_text('{"pid": 1, "started": "上次残留", "head": "x"}\n', encoding="utf-8")
+        seen = []
+
+        def runner(name):
+            def call(repo):
+                shared = (self.repo / ".git" / checks.SUITE_MARKER).exists()
+                seen.append((name, marker.read_text("utf-8") if marker.is_file() else None, shared))
+                return 0, OUTPUT[name]
+            return call
+
+        code = checks.main(["run"], repo=other, out=self.said.append, **{n: runner(n) for n in checks.SUITES})
+        self.assertEqual(code, 0)
+        self.assertEqual([name for name, _, _ in seen], list(checks.SUITES))
+        for name, text, shared in seen:
+            with self.subTest(name=name):
+                self.assertIsNotNone(text, "跑测试的时候标记不在")
+                self.assertFalse(shared)
+                self.assertEqual(text.count("\n"), 1)  # 一行 JSON
+                entry = json.loads(text)
+                self.assertEqual(entry.keys(), {"pid", "started", "head"})
+                self.assertEqual((entry["pid"], entry["head"]), (os.getpid(), head))  # 上次残留的被覆盖了
+                self.assertTrue(entry["started"].endswith("+00:00"))
+        self.assertFalse(marker.exists(), "跑完标记没删")
+
+    def test_running_marker_removed_when_a_runner_raises(self):
+        marker = self.repo / ".git" / checks.SUITE_MARKER
+        for error in (RuntimeError("坏了"), KeyboardInterrupt()):
+            with self.subTest(error=type(error).__name__):
+                def boom(repo):
+                    self.assertTrue(marker.is_file())
+                    raise error
+                with self.assertRaises(type(error)):
+                    checks.main(["run"], repo=self.repo, out=self.said.append, unit=boom,
+                                browser=lambda repo: (0, OUTPUT["browser"]), plugin=lambda repo: (0, OUTPUT["plugin"]))
+                self.assertFalse(marker.exists(), "出了异常标记没删")
 
     def test_parses_all_counts_and_shares_record_between_worktrees(self):
         other = self.base / "second tree"

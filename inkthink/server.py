@@ -202,7 +202,7 @@ def office_pids():
 
 def find_soffice():
     for c in (shutil.which("soffice"), r"C:\Program Files\LibreOffice\program\soffice.exe",
-              r"C:\Program Files (x86)\LibreOffice\program\soffice.exe"):
+              r"C:\Program Files (x86)\LibreOffice\program\soffice.exe", "/Applications/LibreOffice.app/Contents/MacOS/soffice"):
         if c and Path(c).is_file() and "codex-tools" not in c:
             return c
     return None

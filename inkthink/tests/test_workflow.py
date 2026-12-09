@@ -10,6 +10,9 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO / ".github" / "workflows" / "tests.yml"
 SYSTEMS = ["windows-2025", "ubuntu-24.04", "macos-26"]
+# Mac 上量一次按本机名查地址用了多久的那一句（2026-12-09 起只量一次）
+TIMED = ("python -c \"import time, server; t = time.monotonic(); server.lan_ips(); "
+         "print('lan_ips():', round(time.monotonic() - t, 1), 's')\"")
 
 
 def text():
@@ -70,31 +73,33 @@ class WorkflowText(unittest.TestCase):
         self.assertEqual(re.findall(r"(?m)^ +run: (.*)$", t), [
             "git config --global core.autocrlf false",
             "python -m pip install -r requirements.txt",
-            "|",
+            TIMED,
             "python -m unittest discover -s tests -v",
             "sh .github/scripts/smoke-install.sh",
             "sh .github/scripts/smoke-agy.sh",
             "|", "|"])
         blocks = re.findall(r"(?m)^( +)run: \|\n((?:\1  .*\n)+)", t)
-        timed = ("python -c \"import time, server; t = time.monotonic(); server.lan_ips(); "
-                 "print('lan_ips() {}:', round(time.monotonic() - t, 1), 's')\"")
         self.assertEqual([[line.strip() for line in body.splitlines()] for _, body in blocks], [
-            [timed.format("before"), 'echo "127.0.0.1 $(hostname)" | sudo tee -a /etc/hosts', timed.format("after")],
             ["curl -fsSL https://claude.ai/install.sh | bash", 'echo "$HOME/.local/bin" >> "$GITHUB_PATH"'],
             ["claude --version", "claude plugin test ."]])
         for word in ("|| true", "|| :", "continue-on-error", "set +e"):
             self.assertNotIn(word, t)
 
-    def test_mac_host_name_resolves_before_the_unit_tests(self):
-        """Mac 上先把本机名写进 /etc/hosts（只在 Mac 上），再跑单元测试；单元测试一格最多 30 分钟（2026-12-08）。"""
+    def test_mac_times_lan_ips_once_before_the_unit_tests(self):
+        """Mac 上（只在 Mac 上）量一次 lan_ips() 用了多久，在单元测试之前；不再往 /etc/hosts 写本机名
+        （2026-12-09：那一步没用，改成服务里限时）。单元测试一格最多 30 分钟（2026-12-08）。
+        又量两次、又写 /etc/hosts、量的那步不只在 Mac 上或挪到单元测试后面，会报错。"""
         t = text()
         unit = t[t.index("\n  unit:"):t.index("\n  smoke:")]
         self.assertIn("    timeout-minutes: 30\n", unit)
-        hosts = unit.index("sudo tee -a /etc/hosts")
-        step = unit[unit.rindex("- name:", 0, hosts):hosts]
+        timed = unit.index(TIMED)
+        step = unit[unit.rindex("- name:", 0, timed):timed]
         self.assertIn("if: runner.os == 'macOS'", step)
-        self.assertLess(hosts, unit.index("python -m unittest discover"))
-        self.assertEqual(t.count("/etc/hosts"), 1)  # 冒烟、插件那两份不动
+        self.assertLess(timed, unit.index("python -m unittest discover"))
+        self.assertEqual(t.count("lan_ips()"), 2)   # 量一次：调一次、印一次
+        self.assertEqual(t.count(TIMED), 1)
+        self.assertNotIn("/etc/hosts", t)
+        self.assertNotIn("sudo", t)
 
     def test_smoke_uses_a_new_python(self):
         """冒烟那一份装 3.13 给 install.sh 找（不走下载 uv 那一路）。"""

@@ -1,4 +1,4 @@
-"""草稿纸（ThinkPaper）的 MCP 小程序：让 Claude Code 以外的命令行 AI（先针对 Codex CLI、Gemini CLI、Antigravity CLI）把草稿纸接成自己的工具。
+"""草稿纸（ThinkPaper）的 MCP 服务器：让 Claude Code 以外的命令行 AI（先针对 Codex CLI、Gemini CLI、Antigravity CLI）把草稿纸接成自己的工具。
 
 2026-11-17「适配别的 AI 的第一步」（《产品定义》第 2 节「本子、对话、AI 的关系」最后一条；用户不在时暂定）。
 形态不变：它是某个 AI 对话的另一种输入方式，带着那个对话的上下文和项目文件，不直连模型接口。
@@ -94,7 +94,7 @@ OFFLINE_MAC_LINUX = ("草稿纸服务没有运行（连不上）。请用户在�
                      "运行 .venv/bin/python launch.py。启动以后这里会自己连上，到时再调一次就行；在那之前不用反复调。")
 WINDOWS = os.name == "nt"  # 服务连不上时说哪一句（OFFLINE 还是 OFFLINE_MAC_LINUX），用的时候按这个选（测试里改它，不改 os.name）
 NOTHING_YET = "还没有新的投递（等了 {n} 秒）。要接着等就再调一次 ink_wait。用户在对话里说了话，先回应用户。"
-CRASHED = "草稿纸的 MCP 小程序出错，没有完成这次操作。"
+CRASHED = "草稿纸的 MCP 服务器出错，没有完成这次操作。"
 LATE = "late-"  # 自己存下的迟到回答的编号开头（Link.stash）：不是服务给的投递，不向服务确认
 LATE_HEAD = "【草稿纸·回答】刚才等卡片回答的那次调用没把回答交到你手里。用户在平板上是这样答的：\n"
 
@@ -1256,7 +1256,7 @@ class McpServer:
 
 
 def options(argv=None):
-    ap = argparse.ArgumentParser(description="草稿纸（ThinkPaper）的 MCP 小程序：让别的命令行 AI 把草稿纸接成自己的工具")
+    ap = argparse.ArgumentParser(description="草稿纸（ThinkPaper）的 MCP 服务器：让别的命令行 AI 把草稿纸接成自己的工具")
     ap.add_argument("--url", default=os.environ.get("INKPAD_URL") or "http://127.0.0.1:8765", help="草稿纸服务的地址（默认 http://127.0.0.1:8765）")
     ap.add_argument("--ai", default=os.environ.get("INKPAD_AI") or "", help="这个对话是哪个 AI（不给就按客户端报的名字猜）")
     ap.add_argument("--wake", choices=("auto", "off"), default=os.environ.get("INKPAD_WAKE") or "auto", help="自动叫醒 Codex 对话，或关掉叫醒")
@@ -1267,7 +1267,7 @@ def options(argv=None):
                     help=f"ink_wait 默认等多少秒（默认 {WAIT_DEFAULT}，最多 {WAIT_MAX}；Antigravity 客户端未指定时默认 {WAIT_AGY}，上限 {WAIT_AGY}）")
     o = ap.parse_args(argv)
     # 地址只留「http://主机:端口」：有人把平板用的带访问码的地址整个填进来时，问号后面的、路径、用户名密码都丢掉——
-    # 这个小程序走的是不要访问码的 /bridge/*，留着它只会在连不上时被写进日志（2026-11-18 审查后加）。写得不像地址的直接不启动，
+    # 这个 MCP 服务器走的是不要访问码的 /bridge/*，留着它只会在连不上时被写进日志（2026-11-18 审查后加）。写得不像地址的直接不启动，
     # 报错的话里不带填的那串
     try:
         u = urllib.parse.urlsplit(o.url.strip())

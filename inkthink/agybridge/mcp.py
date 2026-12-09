@@ -1,4 +1,4 @@
-"""Antigravity 共享的 MCP 小程序。每次按工具调用的元数据认对话。"""
+"""Antigravity 共享的 MCP 服务器。每次按工具调用的元数据认对话。"""
 import json
 import sys
 
@@ -322,7 +322,7 @@ def handle_request(req: dict):
 
 
 def main():
-    common.append_log("mcp.log", f"小程序已启动，版本 {SERVER_VERSION}")
+    common.append_log("mcp.log", f"MCP 服务器已启动，版本 {SERVER_VERSION}")
     for raw in sys.stdin.buffer:
         line = raw.decode("utf-8", "replace").strip()
         if not line:
@@ -339,7 +339,7 @@ def main():
         except Exception as e:
             common.append_log("mcp.log", f"处理失败：{type(e).__name__}")
             if req.get("id") is not None:
-                respond(req["id"], error={"code": -32603, "message": "草稿纸小程序处理失败。"})
+                respond(req["id"], error={"code": -32603, "message": "草稿纸 MCP 服务器处理失败。"})
 
 
 if __name__ == "__main__":

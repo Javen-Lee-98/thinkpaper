@@ -51,18 +51,14 @@ jobs:
       - name: Install dependencies
         working-directory: inkthink
         run: python -m pip install -r requirements.txt
-      # 2026-12-08 第一次跑，Mac 上连服务的测试一个个等满超时。猜的原因（没在 Mac 上核过）：按本机名查地址
-      # （server.py 的 lan_ips()，/bridge/hello、/bridge/status 的回话里都要算平板地址）在 GitHub 的 Mac 机器上要等很久。
-      # 在 WSL 里让这一步等 5 秒，复现出 test_agybridge 那 9 项失败；等 35 秒，复现出 test_answer_full 那样的一串出错。
-      # 这里先量一次、把本机名写进 /etc/hosts、再量一次，量的数印在日志里，下次推了就知道猜得对不对。
-      # 只在 Mac 上做（暂定）。产品本身在这种 Mac 上也会慢，这一步只让测试不被它拖住，另报
-      - name: Make the host name resolve at once (macOS)
+      # GitHub 的 Mac 机器上按本机名查地址要等 35 秒（2026-12-08 第二次跑量出来的；往 /etc/hosts 写本机名也没用），
+      # 服务每回 /bridge/hello、/bridge/status 都要算平板地址（server.py 的 lan_ips()），连服务的测试就一串等超时。
+      # 12-09 改了服务：查名字最多等 1 秒，等不到只用出口网卡的地址，算出的结果记 30 秒（暂定）。
+      # 这里只在 Mac 上量一次 lan_ips() 用了多久，印在日志里，下次推了看得到（应在 1 秒上下）
+      - name: Time the LAN address lookup (macOS)
         if: runner.os == 'macOS'
         working-directory: inkthink
-        run: |
-          python -c "import time, server; t = time.monotonic(); server.lan_ips(); print('lan_ips() before:', round(time.monotonic() - t, 1), 's')"
-          echo "127.0.0.1 $(hostname)" | sudo tee -a /etc/hosts
-          python -c "import time, server; t = time.monotonic(); server.lan_ips(); print('lan_ips() after:', round(time.monotonic() - t, 1), 's')"
+        run: python -c "import time, server; t = time.monotonic(); server.lan_ips(); print('lan_ips():', round(time.monotonic() - t, 1), 's')"
       # -v：每项一行写出名字，被掐时也看得出停在哪一项（2026-12-08 那次只有一串点，名字要靠数位置对）
       - name: Unit tests
         working-directory: inkthink

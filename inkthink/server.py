@@ -5709,13 +5709,67 @@ def b64_of(data_url):
     return data_url.split(",", 1)[1]
 
 
+# 按本机名查地址最多等多久（秒）。2026-12-08 GitHub 的 Mac 机器上这一步要等 35 秒，服务每回 /bridge/hello、
+# /bridge/status 都要算平板地址，一慢就全拖住；等不到就只用出口网卡的地址（暂定 1 秒）
+LAN_LOOKUP_TIMEOUT = 1.0
+# 算出的地址记多久（秒）：这段时间里再问直接回上次的，不再查名字、不再开套接字（暂定 30 秒）
+LAN_CACHE_SECONDS = 30
+_lan_now = time.monotonic      # 量时间用它：测试里换成假的时钟，把时间往后拨
+_LAN_LOCK = threading.Lock()   # 服务是多线程的：同一时刻只有一个在算，别的排队等着拿算好的
+_LAN_CACHE = {}                # "at" 算好的时刻、"ips" 结果、"lookup" 还没回来的那次查名字（线程）
+
+
+def lan_cache_clear():
+    """忘掉记着的地址和还没回来的那次查名字（测试用：每项从头算）。"""
+    with _LAN_LOCK:
+        _LAN_CACHE.clear()
+
+
+def _host_lookup():
+    """按本机名查地址，最多等 LAN_LOOKUP_TIMEOUT 秒。查到的地址列表；没等到回 None。
+    查名字放在守护线程里，超时的不去杀，让它自己结束；它还没回来时下次不再起新的，直接当没等到（线程不会堆起来）。"""
+    old = _LAN_CACHE.get("lookup")
+    if old is not None and old.is_alive():
+        return None
+    box, done = {}, threading.Event()   # 每次查一个自己的盒子：晚回来的结果落不到后来那次里
+
+    def run():
+        try:
+            box["ips"] = [info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)]
+        except OSError:
+            box["ips"] = []
+        except Exception as e:  # noqa: BLE001 - 原样交回调用的那一边，和不限时的时候一样
+            box["error"] = e
+        finally:
+            done.set()
+
+    t = _LAN_CACHE["lookup"] = threading.Thread(target=run, name="lan-host-lookup", daemon=True)
+    t.start()
+    if not done.wait(LAN_LOOKUP_TIMEOUT):
+        return None
+    _LAN_CACHE.pop("lookup", None)
+    if "error" in box:
+        raise box["error"]
+    return box["ips"]
+
+
 def lan_ips():
+    with _LAN_LOCK:
+        if "ips" in _LAN_CACHE and _lan_now() - _LAN_CACHE["at"] < LAN_CACHE_SECONDS:
+            return list(_LAN_CACHE["ips"])
+        result = _lan_ips_now()
+        _LAN_CACHE["at"], _LAN_CACHE["ips"] = _lan_now(), result
+        return list(result)
+
+
+def _lan_ips_now():
     ips = set()
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            ips.add(info[4][0])
-    except OSError:
-        pass
+    found = _host_lookup()
+    if found is None:
+        # 不写地址和电脑名（不打印内网地址和电脑名的规矩）
+        print(f"[网络] 按本机名查地址超过 {LAN_LOOKUP_TIMEOUT:g} 秒，这次只用了出口网卡的地址", flush=True)
+    else:
+        ips.update(found)
     route_ip = None
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:

@@ -3032,9 +3032,7 @@ class App:
         if not cr:
             raise ValueError("缺少页面截图")
         now = datetime.now()
-        sub_id = now.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
-        d = self.data / "submissions" / sub_id
-        d.mkdir(parents=True)
+        sub_id, d = self.new_sub_dir(now)
         # 保留平板原截图；拼接总览按同一范围、比例另画。
         (d / "crop.jpg").write_bytes(base64.b64decode(cr))
         nb, i = str(req.get("nb") or "scratch"), int(req.get("page") or 0)
@@ -3856,11 +3854,21 @@ class App:
             words.update(json.loads(f.read_text("utf-8")))
         return vocab.pick(doc, vocab.project_terms(cwd), page_text, confirmed=words)
 
-    def new_sub_dir(self):
-        sub_id = datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
-        d = self.data / "submissions" / sub_id
-        d.mkdir(parents=True)
-        return sub_id, d
+    def new_sub_dir(self, now=None):
+        """新建一次投递的文件夹，返回（投递编号, 文件夹）。编号是时间到秒加 4 位随机尾巴（SUB_ID_RE）；
+        同一秒里交了很多页、尾巴撞上已有的文件夹时，换一个尾巴再建，编号的样子不变
+        （2026-12-08 GitHub 上 Linux 的测试一秒内交了很多页，撞过一次，mkdir 报已存在）。"""
+        stamp = (now or datetime.now()).strftime("%Y%m%d-%H%M%S-")
+        for left in range(100, 0, -1):
+            sub_id = stamp + uuid.uuid4().hex[:4]
+            d = self.data / "submissions" / sub_id
+            try:
+                d.mkdir(parents=True)
+            except FileExistsError:
+                if left == 1:
+                    raise
+                continue
+            return sub_id, d
 
     def locate(self, sid, submission=None, page_no=None):
         """Claude 说的「那一页」：某次投递（整本检测时再加页码），否则平板当前那一页，否则最近一次投递。

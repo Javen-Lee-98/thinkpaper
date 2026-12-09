@@ -19,7 +19,9 @@ jobs:
   unit:
     name: unit (${{ matrix.os }}, Python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # 原来 60 分钟：2026-12-08 第一次跑，Mac 上连服务的测试一个个等满超时，两格都跑满 60 分钟才被掐。
+    # 那一次 Linux 跑完约 7 分钟、Windows 约 11 分钟，30 分钟够用（暂定）
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -49,9 +51,22 @@ jobs:
       - name: Install dependencies
         working-directory: inkthink
         run: python -m pip install -r requirements.txt
+      # 2026-12-08 第一次跑，Mac 上连服务的测试一个个等满超时。猜的原因（没在 Mac 上核过）：按本机名查地址
+      # （server.py 的 lan_ips()，/bridge/hello、/bridge/status 的回话里都要算平板地址）在 GitHub 的 Mac 机器上要等很久。
+      # 在 WSL 里让这一步等 5 秒，复现出 test_agybridge 那 9 项失败；等 35 秒，复现出 test_answer_full 那样的一串出错。
+      # 这里先量一次、把本机名写进 /etc/hosts、再量一次，量的数印在日志里，下次推了就知道猜得对不对。
+      # 只在 Mac 上做（暂定）。产品本身在这种 Mac 上也会慢，这一步只让测试不被它拖住，另报
+      - name: Make the host name resolve at once (macOS)
+        if: runner.os == 'macOS'
+        working-directory: inkthink
+        run: |
+          python -c "import time, server; t = time.monotonic(); server.lan_ips(); print('lan_ips() before:', round(time.monotonic() - t, 1), 's')"
+          echo "127.0.0.1 $(hostname)" | sudo tee -a /etc/hosts
+          python -c "import time, server; t = time.monotonic(); server.lan_ips(); print('lan_ips() after:', round(time.monotonic() - t, 1), 's')"
+      # -v：每项一行写出名字，被掐时也看得出停在哪一项（2026-12-08 那次只有一串点，名字要靠数位置对）
       - name: Unit tests
         working-directory: inkthink
-        run: python -m unittest discover -s tests
+        run: python -m unittest discover -s tests -v
 
   # macOS 是我们唯一能用的 Mac：一步安装、Antigravity 插件的钩子要在它上面真跑一遍。Linux 也跑。
   smoke:

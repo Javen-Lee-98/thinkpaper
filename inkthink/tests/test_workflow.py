@@ -59,7 +59,7 @@ class WorkflowText(unittest.TestCase):
         self.assertTrue((REPO / "install.sh").is_file())
         self.assertIn("python -m unittest discover -s tests", t)
         self.assertIn("python -m pip install -r requirements.txt", t)
-        self.assertEqual(t.count("working-directory: inkthink\n"), 2)
+        self.assertEqual(t.count("working-directory: inkthink\n"), 3)
         self.assertTrue((REPO / "inkthink" / "requirements.txt").is_file())
         self.assertIn("working-directory: inkpad-plugin/inkpad", t)
         self.assertTrue((REPO / "inkpad-plugin" / "inkpad" / "tests").is_dir())
@@ -70,16 +70,31 @@ class WorkflowText(unittest.TestCase):
         self.assertEqual(re.findall(r"(?m)^ +run: (.*)$", t), [
             "git config --global core.autocrlf false",
             "python -m pip install -r requirements.txt",
-            "python -m unittest discover -s tests",
+            "|",
+            "python -m unittest discover -s tests -v",
             "sh .github/scripts/smoke-install.sh",
             "sh .github/scripts/smoke-agy.sh",
             "|", "|"])
         blocks = re.findall(r"(?m)^( +)run: \|\n((?:\1  .*\n)+)", t)
+        timed = ("python -c \"import time, server; t = time.monotonic(); server.lan_ips(); "
+                 "print('lan_ips() {}:', round(time.monotonic() - t, 1), 's')\"")
         self.assertEqual([[line.strip() for line in body.splitlines()] for _, body in blocks], [
+            [timed.format("before"), 'echo "127.0.0.1 $(hostname)" | sudo tee -a /etc/hosts', timed.format("after")],
             ["curl -fsSL https://claude.ai/install.sh | bash", 'echo "$HOME/.local/bin" >> "$GITHUB_PATH"'],
             ["claude --version", "claude plugin test ."]])
         for word in ("|| true", "|| :", "continue-on-error", "set +e"):
             self.assertNotIn(word, t)
+
+    def test_mac_host_name_resolves_before_the_unit_tests(self):
+        """Mac 上先把本机名写进 /etc/hosts（只在 Mac 上），再跑单元测试；单元测试一格最多 30 分钟（2026-12-08）。"""
+        t = text()
+        unit = t[t.index("\n  unit:"):t.index("\n  smoke:")]
+        self.assertIn("    timeout-minutes: 30\n", unit)
+        hosts = unit.index("sudo tee -a /etc/hosts")
+        step = unit[unit.rindex("- name:", 0, hosts):hosts]
+        self.assertIn("if: runner.os == 'macOS'", step)
+        self.assertLess(hosts, unit.index("python -m unittest discover"))
+        self.assertEqual(t.count("/etc/hosts"), 1)  # 冒烟、插件那两份不动
 
     def test_smoke_uses_a_new_python(self):
         """冒烟那一份装 3.13 给 install.sh 找（不走下载 uv 那一路）。"""

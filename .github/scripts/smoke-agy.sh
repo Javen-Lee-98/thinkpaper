@@ -26,7 +26,7 @@ trap 'exit 1' HUP INT TERM
 fail() {
   say "FAIL: $*" >&2
   for f in "$T"/hook-*.err; do
-    [ -s "$f" ] && { say "--- $f：" >&2; cat "$f" >&2; }
+    [ -s "$f" ] && { say "--- ${f}：" >&2; cat "$f" >&2; }
   done
   [ -f "$T/state/hook_errors.log" ] && { say "--- hook_errors.log：" >&2; cat "$T/state/hook_errors.log" >&2; }
   exit 1
@@ -62,7 +62,7 @@ PY
 run_hook() {
   cmd=$(hook_command "$1") || fail "hooks.json 里没有 $1"
   # 原样比，不解析链接：环境里的 bin/python 是指向底层 Python 的链接，解析了两边总相等，插件写错了也查不出
-  "$V" - "$cmd" "$V" <<'PY' || fail "$1 的钩子命令不是用环境里的 python（$V）运行的：$cmd"
+  "$V" - "$cmd" "$V" <<'PY' || fail "$1 的钩子命令不是用环境里的 python（${V}）运行的：$cmd"
 import shlex
 import sys
 

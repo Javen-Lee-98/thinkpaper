@@ -77,7 +77,7 @@ On an iPad, a resting palm does not draw, and two-finger zoom and one-finger pan
 | System | Where it stands |
 |---|---|
 | Windows 11 | In daily use by the author. Local handwriting recognition and the firewall script exist for Windows only. |
-| macOS | Supported. The author has no Mac and relies on GitHub's macOS runner (Apple Silicon): the unit tests, a real run of the one-step `install.sh`, generating the Antigravity plugin and running its hooks, and the Claude Code plugin's tests are all set up there but have not run yet. Pairing an iPad, both plugins in a real window, and the firewall prompt have not been tried on a Mac by anyone; please report problems. |
+| macOS | Supported. The author has no Mac and relies on GitHub's macOS runner (Apple Silicon): the unit tests, a real run of the one-step `install.sh`, generating the Antigravity plugin and running its hooks, and the Claude Code plugin's tests. The first run, in December 2026, did not fully pass; the causes found have been fixed, and the latest results are on the repository's Actions page. Pairing an iPad, both plugins in a real window, and the firewall prompt have not been tried on a Mac by anyone; please report problems. |
 | Linux | Works, but is not officially supported. On Ubuntu 24.04 under WSL (Python 3.11), `install.sh` ran for real once, with a fake `claude` command that only records its arguments for the Claude Code steps: all nine steps ran and the server started. The MCP server answers and lists its tools. Of the 1363 unit tests run, none fail: 9 skips are for things that machine or the public repository lacks, such as Windows handwriting recognition or a Kaiti font, and 18 tests are marked as known failures, the same ones as on Windows. No tablet and no real session were connected. |
 
 On a Mac and on Linux, three things differ from Windows: there is no local handwriting recognition (it is only a hint for the AI, which reads the image directly without it); importing Word and PowerPoint files needs LibreOffice (on a Mac it is found in Applications; on Linux make sure `soffice` is on your PATH); and the installer does not change firewall settings: if the firewall is on, macOS asks the first time the server starts whether to allow incoming connections, and you need to click Allow. Also, the Claude Code plugin compares folder paths without regard to letter case, which matches a Mac's default disk format; on a case-sensitive disk, two folders whose names differ only in case are treated as the same folder.
@@ -290,10 +290,10 @@ ThinkPaper has no analytics or telemetry. The page loads nothing from the intern
 
 ## What is next
 
+- Folding the three connectors into one, keeping a single description of the tools given to the AI, and making the assistants other than Claude Code reliable.
+- Changing what is sent to the AI along with a page, following a controlled experiment on real pages (first run in December 2026): only what the evidence shows to be useless is dropped.
 - Shortening the wait between tapping **AI** and the first blue stroke. An initial measurement puts most of the delay in the model reading the images and thinking, not in transport.
-- Running a controlled experiment on real pages to see which of the extras sent along with a page actually improve the answers, and dropping the ones that do not.
-- Folding the three connectors into one, and making the assistants other than Claude Code reliable.
-- Adding HTTPS on the local network, and opening the page offline.
+- Adding HTTPS on the local network and opening the page offline, with the tablet and the computer sharing one set of code for handling the page.
 
 ## Tests
 

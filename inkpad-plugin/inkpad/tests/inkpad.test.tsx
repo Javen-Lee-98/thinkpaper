@@ -19,6 +19,7 @@ type World = {
   processOutput?: string
   runs: string[][]
   files: Record<string, Entry[]>
+  listed: string[] // 宿主交给 fs.list 的路径（按它分是不是 Windows，见 windowsHost）
   answered: number
   cwd: string
   asked: number // 问话卡片：还要等几次（ask-wait 回 pending）才答；Infinity 是一直不答
@@ -47,7 +48,7 @@ const HELLO = {
 // 站在引擎和中转服务的位置上：这些钩子在插件之下回答它的调用
 function world(on: On, inspect?: (url: URL, headers: Record<string, string>) => number | void): World {
   const w: World = {
-    calls: [], queue: [], prompts: [], tools: [], schemas: {}, descs: {}, specs: [], up: true, runs: [], files: {}, answered: 2, cwd: 'E:\\proj\\idea',
+    calls: [], queue: [], prompts: [], tools: [], schemas: {}, descs: {}, specs: [], up: true, runs: [], files: {}, listed: [], answered: 2, cwd: 'E:\\proj\\idea',
     asked: 2, askReply: { answer: { choice: '另存' }, text: '我点了「另存」。' }, tabletUp: true,
     edited: 2, editReply: { done: true, mode: 'saveas', target: 'E:\\proj\\idea\\清单 v2.md', text: '已经另存了一份：E:\\proj\\idea\\清单 v2.md', chose: '另存' },
     editFail: '', remind: '', replyNotes: undefined,
@@ -105,7 +106,10 @@ function world(on: On, inspect?: (url: URL, headers: Record<string, string>) => 
     return json({ ok: true })
   })
   // Mac 写法的键（/Users/…）：Windows 上跑测试时宿主先补上盘符，照 mockLinuxPath 换回来再找
-  on('fs.list', (_, e) => ({ value: (w.files[e.path ?? ''] ?? w.files[mockLinuxPath(e.path ?? '')] ?? []).map(f => ({ ...f, size: 1, isLink: false })) }))
+  on('fs.list', (_, e) => {
+    w.listed.push(e.path ?? '')
+    return { value: (w.files[e.path ?? ''] ?? w.files[mockLinuxPath(e.path ?? '')] ?? []).map(f => ({ ...f, size: 1, isLink: false })) }
+  })
   on('turn.complete', (_, e) => ({ text: e.answer }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   for (const tool of ['Read', 'Edit']) on('tool.call', { tool }, () => ({ result: 'ok' }))
@@ -215,15 +219,31 @@ test('注册的工具和样本逐字一样', async ($, on) => {
   expect(JSON.stringify(got)).toBe(JSON.stringify(TOOLS_SAMPLE))
 })
 
-test('读草稿纸投递的图片不用问，别处的照旧', async ($, on) => {
+// 宿主按它自己所在的系统解析路径：Windows 上 'e:/…'、'E:\…' 是绝对路径（宿主换成反斜杠交给 fs.stat、fs.list）；
+// Mac、Linux 上它们算相对路径，宿主接在当前文件夹后面（'/home/…/e:/ink/…'），下面两项用 Windows 写法的就查不成。
+// 插件测试的工具没有「跳过」的写法（test.skip、test.skipIf 都没有，测试里也没有 process），所以按宿主交来的路径分：
+// 不是 Windows 写法的，这两项只查到「宿主确实调了」为止，后面的不查（2026-12-08，暂定）。
+// Mac 写法的两项（下面「Mac 写法的路径：…」）在三个系统上都跑。
+const windowsHost = (hostPath: string) => /^[a-z]:[\\/]/i.test(hostPath)
+
+test('读草稿纸投递的图片不用问，别处的照旧（只在 Windows 上查）', async ($, on) => {
   const clock = mock.clock(on)
   world(on)
-  on('fs.stat', (_, e) => ({ value: { kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false, realPath: e.path } }))
+  const stats: string[] = [] // 宿主交给 fs.stat 的路径
+  on('fs.stat', (_, e) => {
+    stats.push(e.path)
+    return { value: { kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false, realPath: e.path } }
+  })
   on('tool.check', () => ({ decision: 'ask' as const }))
   await $.session.start({ cwd: 'E:\\proj\\idea', surface: 'vscode', isInteractive: false })
   await clock.settle()
 
   const inside = await $.tool.check({ tool: 'Read', input: { file_path: 'e:/ink/data/submissions/2026/crop.jpg' } })
+  expect(stats.length).toBe(1) // 插件去问了这个文件实际在哪（三个系统上都查）
+  if (!windowsHost(stats[0]!)) {
+    console.log('不是 Windows：Windows 写法的路径在这里不是绝对路径，这一项后面不查')
+    return
+  }
   expect(inside.decision).toBe('allow')
   const outside = await $.tool.check({ tool: 'Read', input: { file_path: 'E:\\secret\\notes.txt' } })
   expect(outside.decision).toBe('ask')
@@ -762,7 +782,7 @@ test('登记时报对话什么时候开的、对话记录里最后一句打的�
   expect(after?.hint).toBe('把这一段改短一点')
 })
 
-test('这一轮新生成的图片和文档报给平板；之前就有的、草稿纸自己的数据不报', async ($, on) => {
+test('这一轮新生成的图片和文档报给平板；之前就有的、草稿纸自己的数据不报（只在 Windows 上查）', async ($, on) => {
   const clock = mock.clock(on)
   const w = world(on)
   w.files = {
@@ -780,6 +800,11 @@ test('这一轮新生成的图片和文档报给平板；之前就有的、草�
   on('tool.call', { tool: 'Write' }, () => ({ result: '已写入' }))
   await $.session.start({ cwd: 'E:\\proj\\idea', surface: 'vscode', isInteractive: false })
   await clock.settle()
+  expect(w.listed.length).toBeGreaterThan(0) // 插件开头先记下项目文件夹里已有的文件（三个系统上都查）
+  if (!windowsHost(w.listed[0]!)) {
+    console.log('不是 Windows：Windows 写法的路径在这里不是绝对路径，这一项后面不查')
+    return
+  }
   // 这一轮：figs 里画了新图，old.png 重新生成，notes.md 改了（Markdown 改动不报），草稿纸数据里多了截图（不报）
   w.files['E:\\proj\\idea\\figs'] = [{ name: 'chart.png', kind: 'file', mtimeMs: 5 }, { name: 'run.py', kind: 'file', mtimeMs: 5 }]
   w.files['E:\\proj\\idea']![0] = { name: 'old.png', kind: 'file', mtimeMs: 6 }

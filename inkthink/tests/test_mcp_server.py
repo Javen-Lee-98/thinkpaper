@@ -380,7 +380,10 @@ class McpServerTest(unittest.TestCase):
     # ------------------------------------------------------------ 登记到平板的单子里
     def test_session_appears_with_its_ai(self):
         c, s = self.connected()
-        self.assertEqual((s["label"], s["ai"], s["cwd"]), ("paper", "Codex", str(self.proj)))
+        self.assertEqual((s["label"], s["ai"]), ("paper", "Codex"))
+        # 比的是同一个文件夹：Mac 的临时文件夹 /var/… 是 /private/var/… 的链接，进程拿到的当前文件夹是解析过链接的
+        # （2026-12-08 在 WSL 里让临时文件夹经软链接跑整套测试，只有这一项因此不过）
+        self.assertEqual(os.path.realpath(s["cwd"]), os.path.realpath(self.proj))
         self.assertTrue(s["started"])                                           # 什么时候开的（单子里写「今天 14:05 开的」）
         sid = s["sid"]
         self.assertEqual(self.app.author_of(sid)["ai"], "Codex")

@@ -77,11 +77,11 @@ esac
 EOF
 chmod +x "$T/bin/claude"
 
-say "端口 $PORT；仓库导出在 $REPO"
+say "端口 ${PORT}；仓库导出在 $REPO"
 # 从上一级文件夹用相对路径运行：顺带验 install.sh 自己换到它所在的文件夹
 (cd "$T" && HOME="$T/home" PATH="$T/bin:$PATH" BROWSER=true sh "repo/install.sh" < /dev/null) > "$T/install.out" 2>&1
 code=$?
-[ "$code" = 0 ] || fail "install.sh 退出码是 $code，不是 0"
+[ "$code" = 0 ] || fail "install.sh 退出码是 ${code}，不是 0"
 cat "$T/install.out"
 
 # 九步都有结果，没有「失败」「没做」「演练」（install.py 只要没有一步失败就退出 0，光看退出码不够）
@@ -141,12 +141,12 @@ PY
 # 停掉服务：进程号在服务日志启动那一行（pid=…）
 SPID=$(service_pid)
 [ -n "$SPID" ] || fail "服务日志里找不到进程号"
-kill "$SPID" 2>/dev/null || fail "停不了服务（进程号 $SPID）"
+kill "$SPID" 2>/dev/null || fail "停不了服务（进程号 ${SPID}）"
 n=0
 while kill -0 "$SPID" 2>/dev/null; do
   n=$((n + 1))
-  [ "$n" -le 15 ] || fail "服务 15 秒后还没停（进程号 $SPID）"
+  [ "$n" -le 15 ] || fail "服务 15 秒后还没停（进程号 ${SPID}）"
   sleep 1
 done
 STOPPED=1
-say "OK：install.sh 装完了，启动命令拆得对，服务起来又停掉了（进程号 $SPID）。"
+say "OK：install.sh 装完了，启动命令拆得对，服务起来又停掉了（进程号 ${SPID}）。"

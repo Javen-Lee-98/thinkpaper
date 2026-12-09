@@ -6,6 +6,7 @@ python3、uv、uname、xcode-select；不放 /usr/bin、/bin，所以和这台�
 Homebrew 那两处候选、Mac 上的 /usr/bin/python3 都用只给测试用的环境变量换成临时文件夹里的假路径。
 不联网、不装任何东西。"""
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -327,6 +328,32 @@ exit 6
         self.assertIn("if there are errors above, the install did not succeed", out)
         self.assertNotIn("uv 装好了", out)
         self.assertNotIn("uv was installed", out)
+
+
+# 「$变量」后面紧跟中文这类非 ASCII 字时，Mac 自带的 bash 3.2 会把那几个字节也算进变量名（`$PORT；` 报
+# 「PORT…: unbound variable」，2026-12-08 GitHub 上 Mac 真跑 install.sh 第一次就停在这里），要写成 `${PORT}；`
+BARE_VAR_BEFORE_NON_ASCII = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*(?=[^\x00-\x7f])")
+
+
+class ShellVariableSpellingTest(unittest.TestCase):
+    """仓库里的 .sh（install.sh、GitHub 上跑的两份冒烟脚本）：「$变量」后面紧跟非 ASCII 字的地方都写成 ${变量}。
+    只读文件、不跑 sh，所以三个系统上都查。"""
+
+    def test_no_bare_variable_right_before_a_non_ascii_character(self):
+        repo = ROOT.parent
+        scripts = sorted({*repo.glob("*.sh"), *(repo / ".github" / "scripts").glob("*.sh"), *ROOT.glob("*.sh")})
+        self.assertGreaterEqual(len(scripts), 3, scripts)  # install.sh 和两份冒烟脚本都得查到，不能一份没找到就算过
+        bad = [f"{p.relative_to(repo).as_posix()}:{n}: {line.strip()}"
+               for p in scripts
+               for n, line in enumerate(p.read_text("utf-8").splitlines(), 1)
+               if BARE_VAR_BEFORE_NON_ASCII.search(line)]
+        self.assertEqual(bad, [], "写成 ${变量}：\n" + "\n".join(bad))
+
+    def test_the_check_catches_what_broke_on_the_mac(self):
+        self.assertTrue(BARE_VAR_BEFORE_NON_ASCII.search('say "端口 $PORT；仓库导出在 $REPO"'))
+        self.assertTrue(BARE_VAR_BEFORE_NON_ASCII.search('fail "进程号 $SPID）"'))
+        self.assertFalse(BARE_VAR_BEFORE_NON_ASCII.search('say "端口 ${PORT}；仓库导出在 $REPO"'))
+        self.assertFalse(BARE_VAR_BEFORE_NON_ASCII.search('fail "$1 的钩子命令"'))  # $1 只有一位，不会连上后面的字
 
 
 if __name__ == "__main__":

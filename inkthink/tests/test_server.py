@@ -39,6 +39,13 @@ import server  # noqa: E402
 import zotero  # noqa: E402
 from test_prompt_rules import tool_desc  # noqa: E402  插件里某个工具的说明（2026-11-16 规则瘦身后不少说法只在那里）
 
+def pdf_text(page):
+    """从导出的 PDF 一页取字。用微软雅黑写蓝字时，空格和不换行空格是同一个字形，取出来的是 U+00A0：印出来一样，
+    比字之前换回普通空格。（2026-12-08 GitHub 的 Windows 机器上取出来的就是 U+00A0，看来那里没有楷体、退到了雅黑；
+    本机把写蓝字的字体换成雅黑，复现出同样的两项失败。）"""
+    return page.get_text().replace(" ", " ")
+
+
 TINY_JPEG =base64.b64encode(fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 4, 4), 0).tobytes("jpg")).decode()
 
 
@@ -4058,9 +4065,9 @@ class PaperExportTest(unittest.TestCase):
             out = Path(tmp) / "往来.pdf"
             self.assertEqual(pages.export_pdf([(plain, 1414, None, 1), (page, 1414, None, 4)], out, ai=True), 2)
             with fitz.open(str(out)) as doc:
-                texts = [p.get_text() for p in doc]
+                texts = [pdf_text(p) for p in doc]
                 sizes = [(round(p.rect.width), round(p.rect.height)) for p in doc]
-                lines = [ln for p in doc for ln in p.get_text().splitlines()]
+                lines = [ln for p in doc for ln in pdf_text(p).splitlines()]
             orig = Path(tmp) / "原稿.pdf"
             pages.export_pdf([(plain, 1414, None, 1), (page, 1414, None, 4)], orig, ai=False)
             with fitz.open(str(orig)) as doc:
@@ -4802,6 +4809,50 @@ class StaticScriptTest(unittest.TestCase):
                     if len(m.group(1)) <= 2:  # 只查最外两层（文件顶层和主函数里那一层），再往里同名的各管各的
                         self.assertNotIn(key, seen, f"{name} 第 {seen.get(key)} 行和第 {no} 行都声明了 {m.group(2)}")
                         seen[key] = no
+
+
+class SubmissionIdTest(unittest.TestCase):
+    """投递编号是时间到秒加 4 位随机尾巴：同一秒里尾巴撞上已有的文件夹时换一个再建，不报错，编号的样子不变
+    （2026-12-08 GitHub 上 Linux 的 test_red_bad_inputs 一秒内交了很多页，撞过一次）。"""
+
+    def setUp(self):
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.app = make_app(self.tmp)
+
+    @staticmethod
+    def tails(*hexes):
+        """uuid4 依次给出这几个尾巴，用完了一直给最后一个。"""
+        seq = list(hexes)
+        return lambda: SimpleNamespace(hex=(seq.pop(0) if len(seq) > 1 else seq[0]) + "0" * 28)
+
+    def test_new_folder_takes_another_tail_when_the_first_is_taken(self):
+        now = server.datetime(2026, 12, 8, 21, 5, 31)
+        with mock.patch.object(server.uuid, "uuid4", side_effect=self.tails("aaaa", "aaaa", "bbbb")):
+            first, d1 = self.app.new_sub_dir(now)
+            second, d2 = self.app.new_sub_dir(now)
+        self.assertEqual(first, "20261208-210531-aaaa")
+        self.assertEqual(second, "20261208-210531-bbbb")
+        for sub_id, d in ((first, d1), (second, d2)):
+            self.assertTrue(server.SUB_ID_RE.fullmatch(sub_id), sub_id)
+            self.assertTrue(d.is_dir())
+            self.assertEqual(d, self.app.data / "submissions" / sub_id)
+
+    def test_saved_page_takes_another_tail_when_the_first_is_taken(self):
+        start = server.datetime.now()
+        for k in (0, 1):  # 这一秒和下一秒的 aaaa 都先占上：跑到这里跨了一秒也照样撞
+            stamp = server.datetime.fromtimestamp(int(start.timestamp()) + k).strftime("%Y%m%d-%H%M%S-")
+            (self.app.data / "submissions" / (stamp + "aaaa")).mkdir(parents=True)
+        with mock.patch.object(server.uuid, "uuid4", side_effect=self.tails("aaaa", "bbbb")):
+            sub_id, _ = self.app.save_submission(send_payload())
+        self.assertTrue(server.SUB_ID_RE.fullmatch(sub_id), sub_id)
+        self.assertTrue(sub_id.endswith("-bbbb"), sub_id)
+        self.assertTrue((self.app.data / "submissions" / sub_id / "crop.jpg").is_file())
+
+    def test_gives_up_only_after_many_tries(self):
+        with mock.patch.object(server.uuid, "uuid4", side_effect=self.tails("aaaa")):
+            self.app.new_sub_dir()
+            with self.assertRaises(FileExistsError):
+                self.app.new_sub_dir()
 
 
 if __name__ == "__main__":

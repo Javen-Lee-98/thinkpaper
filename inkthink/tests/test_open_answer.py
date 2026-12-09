@@ -121,7 +121,7 @@ class OpenPagesTest(unittest.TestCase):
             out = Path(d) / "往来稿.pdf"
             pages.export_pdf([(self.page(), 1414, None, 1)], str(out), ai=True, blank=True)
             doc = fitz.open(str(out))
-            texts = [p.get_text() for p in doc]
+            texts = [ts.pdf_text(p) for p in doc]                                        # 雅黑写的空格取出来是 U+00A0，换回来再比
             doc.close()                                                                   # 先关上：没关的话临时文件夹删不掉
             self.assertIn("九点出门比较稳", texts[0])                                     # 纸上就是那一段字
             self.assertIn("记得带伞", texts[0])

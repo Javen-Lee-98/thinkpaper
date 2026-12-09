@@ -69,13 +69,13 @@ find_uv() {
 # 用 uv 装一个 Python，再用它运行一步安装。环境照旧由 install.py 用标准库的 venv 建（带 pip），不用 uv venv。
 use_uv() {
   if [ "$dry" = 1 ]; then
-    say "演练：会用 uv（$UV）装一个 Python $UV_PY（装在你的用户目录，不要管理员），再用它运行一步安装。" \
+    say "演练：会用 uv（${UV}）装一个 Python ${UV_PY}（装在你的用户目录，不要管理员），再用它运行一步安装。" \
         "演练不装，所以到这里就结束了。" \
         "  Dry run: would install Python $UV_PY with uv ($UV) into your user folder (no administrator needed)" \
         "  and run the installer with it. Nothing is installed in a dry run, so it stops here."
     exit 0
   fi
-  say "正在用 uv 装 Python $UV_PY（装在你的用户目录，不要管理员）……" \
+  say "正在用 uv 装 Python ${UV_PY}（装在你的用户目录，不要管理员）……" \
       "  Installing Python $UV_PY with uv (into your user folder; no administrator needed) ..."
   if ! "$UV" python install "$UV_PY"; then
     say "uv 没能装好 Python（上面是出错信息）。" "  uv could not install Python (see above)."
@@ -84,7 +84,7 @@ use_uv() {
   fi
   PY=$("$UV" python find "$UV_PY" 2>/dev/null)
   if [ -z "$PY" ] || ! usable "$PY"; then
-    say "uv 装完了，但找不到能用的 Python $UV_PY。" "  uv finished, but no usable Python $UV_PY was found."
+    say "uv 装完了，但找不到能用的 Python ${UV_PY}。" "  uv finished, but no usable Python $UV_PY was found."
     two_ways
     exit 1
   fi

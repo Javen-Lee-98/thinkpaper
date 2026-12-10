@@ -693,6 +693,10 @@ def window_line(tile, folder):
             f"比例 {tile['scale']:.3f}）")
 
 
+def _unlisted(ids, skip):
+    return [k for k in ids or [] if k not in skip]
+
+
 def missing_labels(ids, name="这张图", tiles=()):
     if not ids:
         return []
@@ -704,7 +708,19 @@ def missing_labels(ids, name="这张图", tiles=()):
     return [f"{name}上没标编号的组：{stitch_groups(ids)}（{'；'.join(where)}）。"]
 
 
-def stitch_lines(plan, crop, notes, paragraphs=False):
+def strips_line(paths, ids, aside=False, overflow=False):
+    """「先用 Read 看这几张图」里对号条那一行（2026-12-10 乙）。ids：对号条里的组；aside：里面有贴着印刷字的组；
+    overflow：有排不进的组（照旧在下面的「没标编号」里列出）。"""
+    hint = f"{stitch_groups(ids)}：这几组哪张图上都没标上编号，每条放大一组笔迹，左边是编号，灰色虚线框出是哪几笔"
+    if aside:
+        hint += "；贴着印刷字的组也放在这里"
+    if overflow:
+        hint += "；排不进对号条的组在下面列出"
+    return f"- 对号条：{'、'.join(paths)}（{hint}）"
+
+
+def stitch_lines(plan, crop, notes, paragraphs=False, skip=frozenset()):
+    """skip：不在「没标编号」里列的组（已经在对号条里的，见 build_message）。"""
     folder = Path(crop).parent
     frames = ("R 片的实线框有局部图、虚线框只在总览里；淡灰 P 框对应已读段落表" if paragraphs
               else "实线框有局部图，虚线框只在总览里")
@@ -720,9 +736,9 @@ def stitch_lines(plan, crop, notes, paragraphs=False):
             name += f"（写 {stitch_groups(tile['written'])} 时的窗口）"
         images.append(f"- 局部 {name}：{folder / tile['file']}（页面坐标 {fmt_box(tile['clip'])}；"
                       f"比例 {tile['scale']:.3f}；{stitch_groups(tile['groups'])}）")
-    details = missing_labels(plan.get("label_missing"), "总览图", plan["tiles"])
+    details = missing_labels(_unlisted(plan.get("label_missing"), skip), "总览图", plan["tiles"])
     for tile in plan["tiles"]:
-        details += missing_labels(tile.get("label_missing"), tile_name(tile))
+        details += missing_labels(_unlisted(tile.get("label_missing"), skip), tile_name(tile))
     for link in plan["links"]:
         a, b = link["regions"]
         details.append(f"{link['group']} 从 {a} 连到 {b}（只说是同一条线，指向以图为准）。")
@@ -827,9 +843,17 @@ def build_message(meta, paths, page_label, book_text, sub_id, snapshot=False, sr
     notes = "笔迹旁的灰色编号 g1、g2…… 是笔迹分组" + ("；浅灰色是我擦掉的笔迹" if include_process else "")
     # 点「AI」交的是整页；快照的图是平板按笔迹的外框截的，页面上有笔迹时不是整页，照实说
     details = []
+    # 对号条（2026-12-10 乙）：在对号条里的组不再列成「没标编号」。只认存在的对号条图（paths 里的）；
+    # 没有对号条时（比如旧交稿）下面的话一个字都不变。
+    strips = paths.get("strips") or []
+    files = {Path(p).name for p in strips}
+    stripped = [k for s in meta.get("label_strips") or [] if isinstance(s, dict) and s.get("file") in files
+                for k in s.get("groups") or []]
+    aside = set(meta.get("label_aside") or [])
+    skip = set(stripped)
     plan = meta.get("stitch")
     if plan:
-        imgs, details = stitch_lines(plan, paths["crop"], notes, any(r["pid"] for r in meta.get("paragraphs", [])))
+        imgs, details = stitch_lines(plan, paths["crop"], notes, any(r["pid"] for r in meta.get("paragraphs", [])), skip)
     elif snapshot and any(g.get("n", 0) > g.get("erased", 0) for g in groups):
         imgs = [f"- 这一页有笔迹的那一块：{paths['crop']}（快照只截到笔迹的外框，框外的内容不在图里；{notes}）"]
     else:
@@ -840,12 +864,15 @@ def build_message(meta, paths, page_label, book_text, sub_id, snapshot=False, sr
         hint = (f"字帖：{'、'.join(sheets)}（补看待答笔迹，其余待答组按片号看局部图或总览）"
                 if sheets else "补漏字帖放不下完整的待答组，按片号看局部图或总览。")
     if not plan:
-        details += missing_labels(meta.get("label_missing"))
+        details += missing_labels(_unlisted(meta.get("label_missing"), skip))
         if meta.get("window"):
             imgs.append(window_line(meta["window"], Path(paths["crop"]).parent))
-            details += missing_labels(meta["window"].get("label_missing"), "窗口图")
+            details += missing_labels(_unlisted(meta["window"].get("label_missing"), skip), "窗口图")
     for z in meta.get("zooms") or []:
-        details += missing_labels(z.get("label_missing"), z["file"])
+        details += missing_labels(_unlisted(z.get("label_missing"), skip), z["file"])
+    if strips:
+        overflow = [k for k in meta.get("label_strip_overflow") or [] if k not in skip]
+        imgs.append(strips_line(strips, stripped, bool(aside.intersection(stripped)), bool(overflow)))
     if hint:
         imgs.append(f"- {hint}")
     zooms = paths.get("zooms") or []
@@ -854,7 +881,8 @@ def build_message(meta, paths, page_label, book_text, sub_id, snapshot=False, sr
     cards = [c for c in meta.get("cards") or [] if isinstance(c, dict) and c.get("img")]
     for c in cards:  # 长回答卡片上（或纸上的短批注上）我写了红字：每张卡片一张图
         imgs.append(card_image_line(c))
-    count = 1 + len(sheets) + len(zooms) + len(cards) + (len(plan["tiles"]) if plan else int(bool(meta.get("window"))))
+    count = (1 + len(sheets) + len(zooms) + len(cards) + len(strips)
+             + (len(plan["tiles"]) if plan else int(bool(meta.get("window")))))
     lines = head + [f"先用 Read 看这{count_zh(count)}张图：\n" + "\n".join(imgs + details)]
     lines.append(f"页面：{page_label}。")
     lines += text_block(book_text, src)

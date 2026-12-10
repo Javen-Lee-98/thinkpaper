@@ -102,7 +102,9 @@ def crossing_length(line, ink):
     return math.floor(hits * math.hypot(dx, dy) * 1024 / count + .5)
 
 
-def layout(groups, strokes, blue, crop, paragraph_mask=None):
+def layout(groups, strokes, blue, crop, paragraph_mask=None, printed=None):
+    # printed：文档页上 g 号还要让开的像素（印刷字等，0/1 的 L 图，和截图一样大）；s 号、P 号不管它（P 号看 paragraph_mask）。
+    # 平板的 label_room.js 没有这个参数：文档页上的号只由服务画。
     if not groups:
         return []
     ink = ink_mask(strokes, crop)
@@ -131,6 +133,8 @@ def layout(groups, strokes, blue, crop, paragraph_mask=None):
             if occupied.crop((x,y,x+w,y+HEIGHT)).getbbox():
                 continue
             if paragraph_mask is not None and g["id"].startswith("P") and paragraph_mask.crop((x,y,x+w,y+HEIGHT)).getbbox():
+                continue
+            if printed is not None and g["id"].startswith("g") and printed.crop((x,y,x+w,y+HEIGHT)).getbbox():
                 continue
             rect = [x,y,x+w-1,y+HEIGHT-1]
             distance = math.hypot(max(box[0] - rect[2], x - box[2], 0), max(box[1] - rect[3], y - box[3], 0))

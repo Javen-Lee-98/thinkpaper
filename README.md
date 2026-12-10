@@ -159,7 +159,7 @@ python tools\agy_plugin.py install
 agy plugin enable inkpad
 ```
 
-然后重启 Antigravity，在项目的对话里输入 `/ink`，这个对话就接上了；这时服务没开的话，它会替你启动（前提是上面的 `start.bat` 已经跑过一次，环境已经建好）。之后在平板上点「AI」，对话会自己开始新的一轮，把回答写回纸上。`/ink here` 把平板上开着的本子改发到当前对话，`/ink off` 把这个对话从平板的列表里撤下，`/ink stop` 停掉服务。
+然后重启 Antigravity，在项目的对话里输入 `/ink`，这个对话就接上了；这时服务没开的话，它会替你启动（前提是上面的 `start.bat` 已经跑过一次，环境已经建好）。之后在平板上点「AI」，对话会自己开始新的一轮，把回答写回纸上。`/ink here` 把平板上开着的本子改发到当前对话，`/ink status` 查看现状，`/ink off` 把这个对话从平板的列表里撤下，`/ink stop` 停掉服务。
 
 这一步会改你主目录下 `.gemini/config/` 里的全局设置，并把插件放进去，已有的设置会先备份。插件用的是这个仓库里的文件，装好以后不要挪动仓库。在 Windows 上，它要求命令行里能直接运行 `python`（3.10 或更高）；Mac 和 Linux 见下面的「macOS 和 Linux」。卸载时运行 `python tools\agy_plugin.py uninstall`，再重启 Antigravity。
 
@@ -301,7 +301,7 @@ ThinkPaper 不做任何统计和上报。前端页面不从互联网加载任何
 
 ```
 .venv\Scripts\python.exe -m unittest discover -s tests
-node --test tests/test_brush.mjs tests/test_gesture.mjs tests/test_turn.mjs
+node --test tests/test_answer_tiers.mjs tests/test_brush.mjs tests/test_gesture.mjs tests/test_lasso.mjs tests/test_paragraphs.mjs tests/test_straight.mjs tests/test_turn.mjs
 node tests/run_browser.mjs <一个空的临时文件夹>
 claude plugin test ..\inkpad-plugin\inkpad
 ```

@@ -599,7 +599,7 @@ python tools\agy_plugin.py install
 agy plugin enable inkpad
 ```
 
-Mac 和 Linux 上常常只有 `python3`，请改用仓库环境里的 Python 运行 `.venv/bin/python tools/agy_plugin.py install`（卸载同样用它）。在这两个系统上，插件里的钩子、后台进程和 MCP 服务器记下的是这个 Python 的完整路径（低于 3.10 时不生成、报错）；`/ink` 替你启动服务时用的是 `.venv/bin/python`。生成插件、执行钩子写进了 GitHub 上 macOS 的自动测试（还没有跑过）；在 Mac 的 Antigravity 里还没有人试过。
+Mac 和 Linux 上常常只有 `python3`，请改用仓库环境里的 Python 运行 `.venv/bin/python tools/agy_plugin.py install`（卸载同样用它）。在这两个系统上，插件里的钩子、后台进程和 MCP 服务器记下的是这个 Python 的完整路径（低于 3.10 时不生成、报错）；`/ink` 替你启动服务时用的是 `.venv/bin/python`。生成插件、执行钩子已在 GitHub 上 macOS 的自动测试里跑，最新结果看仓库的 Actions 页；在 Mac 的 Antigravity 里还没有人试过。
 
 然后重启 Antigravity 桌面程序。安装会改用户主目录下的全局设置：插件放到 `.gemini/config/plugins/inkpad`，在 `.gemini/config/config.json` 里启用 `inkpad/bridge`。已有的同名插件和设置会先备份。只想生成一份查看，用 `python tools\agy_plugin.py <输出文件夹>`。插件指回仓库，之后请保留仓库的位置（Mac 和 Linux 上还要保留那个环境）。以前单独登记过 MCP 服务器的，桌面程序改用插件后用 `agy mcp remove inkpad` 撤下旧登记，免得两个 MCP 服务器同时取页。
 
@@ -648,7 +648,7 @@ Claude 每次回的时候，会交上你的红笔和它这次回应到的那几�
 
 ### 往来稿
 
-在 `inkthink\config.json` 里加一项 `"paper_dir"`，填一个对话的文件夹，比如 `"paper_dir": "D:\\草稿纸导出"`（JSON 里的反斜杠要写两个），重启服务。之后每本写过东西的本子，在这个文件夹里有一个以本子名命名的子文件夹，里面两份 PDF：
+在 `inkthink\config.json` 里加一项 `"paper_dir"`，填导出用的文件夹，比如 `"paper_dir": "D:\\草稿纸导出"`（JSON 里的反斜杠要写两个），重启服务。之后每本写过东西的本子，在这个文件夹里有一个以本子名命名的子文件夹，里面两份 PDF：
 
 - `原稿.pdf`：只有你写的黑字和红字，没有蓝字。
 - `往来.pdf`：再加上 Claude 的蓝字。长回答和平板上一样：收着的在纸上只是圈号，摊在纸上的就是那段字（公式写成 LaTeX 源码，PDF 里排不出平板上的样子）；全文都另起一页「第 N 页的回答」，紧跟在那一页后面。
@@ -738,7 +738,7 @@ Claude 每次回的时候，会交上你的红笔和它这次回应到的那几�
 
 删掉的本子：笔迹还在 `data\notebooks\` 里（文件夹名前面加了 `_deleted-`），PDF 在 `books\_已删除\`。
 
-交给 Claude 的图只作为你自己的 Claude Code 对话内容发出去。草稿纸不做统计、不上报；页面不从互联网加载东西，服务只和你的平板、同一台电脑上的程序（Claude Code，用到的话还有 Zotero）通信。
+页面图像只作为你自己那个对话的内容，发给你接上的那家 AI 的提供方（接 Claude Code 是 Anthropic，接 Codex 是 OpenAI，接 Antigravity 或 Gemini CLI 是 Google）。草稿纸不做统计、不上报；页面不从互联网加载东西，服务只和你的平板、同一台电脑上你接上的 AI 客户端（用到的话还有 Zotero）通信。
 
 ## 出了问题
 

@@ -488,7 +488,7 @@ def plan(page, groups, mine, crop, since=None, only=False, verdicts=(), click=No
         if keys:
             wanted.add(min(keys, key=lambda k: (by_id[k].get("t0") or 0, int(k[1:]))))
     return dict(height=h, regions=regions, links=links, tiers=tiers, tiles=tiles, sheet=sheet,
-                label_scope=[g["id"] for g in eligible], overview_labels=[k for k in by_id if k in wanted],
+                label_scope=[g["id"] for g in eligible if not pages.fully_erased(g)], overview_labels=[k for k in by_id if k in wanted],
                 overview_only=overview, overview_marks=[k for k in overview if k in marks])
 
 
@@ -556,11 +556,15 @@ def _render_images(plan, directory, crop, page, groups, base_h, bg, verdicts, fr
                           scale, clip, blank=True, zoom=True, ink_ids=ink_ids, prepared=shared[i])
 
 
-def render_window(tile, directory, page, groups, base_h, bg, verdicts, blank, scope=None, prepared=None):
+def render_window(tile, directory, page, groups, base_h, bg, verdicts, blank, scope=None, prepared=None, aside=()):
+    # aside：贴着印刷字的组（按主图判的，server.save_submission），这张图上也不标、算没标上。
     clip, sc = tile["clip"], tile["scale"]
     labels = [g for g in groups if (scope is None or g["id"] in scope) and pages.box_dist(g["bbox"], clip) == 0]
     labels += [v for v in verdicts if v.get("bbox") and pages.box_dist(v["bbox"], clip) == 0]
+    # 记下这张图要标哪些 g 组（像放大图的清单），对号条按它算哪张图上标上了；拼接时 plan 已经记了，不改
+    tile.setdefault("groups", [g["id"] for g in labels if str(g.get("id", "")).startswith("g")])
     # 窗口中邻组的笔也要画，纸边外留白；对齐原点，不能拉伸裁到半页的窗口。
     size = tuple(max(1, min(1600, ceil((clip[i+2] - clip[i]) * sc))) for i in (0, 1))
     tile["label_missing"] = pages.render_page(page, str(directory / tile["file"]), base_h, bg, labels,
-                                             sc, clip, blank=blank, zoom=True, pixel_size=size, prepared=prepared)
+                                             sc, clip, blank=blank, zoom=True, pixel_size=size, prepared=prepared,
+                                             aside=aside)

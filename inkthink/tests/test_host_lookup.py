@@ -3,7 +3,7 @@
 /bridge/hello、/bridge/status 的回话里都要算平板地址（tablet_url → lan_ips），它一慢，连服务的测试就一个个等满超时。
 2026-12-08 GitHub 的 Mac 机器上按本机名查地址要等 35 秒（第二次跑的日志里量出 35.0 秒，往 /etc/hosts 写本机名也没用），
 连服务的测试一串失败、跑满 30 分钟被掐。12-09 改成：查名字最多等 LAN_LOOKUP_TIMEOUT 秒，等不到只用出口网卡的地址；
-算出的结果记 LAN_CACHE_SECONDS 秒。
+算出的结果记 LAN_CACHE_SECONDS 秒。同日晚些又改成：连着没等到，服务日志只记第一次，等到过一次以后再没等到时再记。
 
 这台 Windows 上按本机名查地址本来就快，拿真机测，去掉限时也照样过：所以这里把查名字、「往外连一下」都换成假的
 （地址都是文档专用的段 192.0.2.x、198.51.100.x，不是谁的地址），不靠跑测试那台机器的网络。"""
@@ -115,8 +115,9 @@ class LanIpsTest(unittest.TestCase):
             self.assertEqual((net.lookups, net.opened), (2, 2))
 
     def test_stuck_lookup_does_not_pile_up_threads(self):
-        """上一次查名字还卡着、记着的又过期了：这次不再起新的查名字线程，直接只用出口网卡的地址，也不再等。
-        每次超时都再起一个线程（查名字次数变成 2）或者又等满限时，会报错。"""
+        """上一次查名字还卡着、记着的又过期了：这次不再起新的查名字线程，直接只用出口网卡的地址，也不再等；
+        这是连着第二次没等到，日志不再记（2026-12-09 起）。
+        每次超时都再起一个线程（查名字次数变成 2）、又等满限时、或连着没等到每次都记，会报错。"""
         net = FakeNet(self, slow=True)
         now = [1000.0]
         with mock.patch.object(server, "_lan_now", lambda: now[0]):
@@ -129,7 +130,30 @@ class LanIpsTest(unittest.TestCase):
         self.assertEqual(net.opened, 2)            # 出口网卡的地址照样重查
         self.assertEqual(ips, [ROUTE_IP])
         self.assertLess(took, server.LAN_LOOKUP_TIMEOUT / 2, f"上一次还卡着时又等了 {took:.1f} 秒")
-        self.assertIn("按本机名查地址超过", log)
+        self.assertEqual(log, "")
+
+    def test_miss_logged_once_until_an_answer_comes(self):
+        """日志只记连着没等到的第一次（2026-12-09，暂定）：没等到（记）→ 又没等到（不记）→ 等到了（不记）
+        → 再没等到（又记）。每次没等到都记、记过一次就再也不记、或等到了不清掉，会报错。"""
+        net = FakeNet(self, answer=["198.51.100.7"], slow=True)
+        now = [1000.0]
+        logs = []
+        with mock.patch.object(server, "_lan_now", lambda: now[0]):
+            for step in ("miss", "miss again", "answer", "miss after answer"):
+                if step == "answer":
+                    net.release.set()                       # 卡着的那次放开，等它的线程结束，下一次查名字马上答
+                    server._LAN_CACHE["lookup"].join(5)
+                    net.slow = False
+                elif step == "miss after answer":
+                    net.slow = True
+                    net.release.clear()
+                now[0] += server.LAN_CACHE_SECONDS + 1     # 记着的过期，每一步都重算
+                ips, log = self.call()
+                logs.append((step, log.count("按本机名查地址超过")))
+                if step == "answer":
+                    self.assertEqual(ips, [ROUTE_IP, "198.51.100.7"])
+        self.assertEqual(logs, [("miss", 1), ("miss again", 0), ("answer", 0), ("miss after answer", 1)])
+        self.assertEqual(net.lookups, 3)                    # 第二次时第一次还卡着，不另起
 
     def test_quick_answer_is_merged_and_sorted_as_before(self):
         """查名字限时内答了：地址照旧并进来，过滤、排序和原来一样（出口网卡的在最前、.1 结尾的往后，

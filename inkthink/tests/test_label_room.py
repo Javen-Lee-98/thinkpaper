@@ -3,9 +3,11 @@ import math
 from pathlib import Path
 from statistics import median
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from PIL import Image, ImageDraw
 
@@ -15,8 +17,18 @@ import prompt
 import stitch
 from tools import label_audit
 from tests.test_stitch import fixture, glyph, make_plan
+from tests.test_zoom_block import group
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_server as ts  # noqa: E402
 
 FIXTURE = Path(__file__).parent / "fixtures" / "label_room.json"
+
+
+def erase(strokes, t=50000):
+    for s in strokes:
+        s["erasedAt"] = t
+    return strokes
 
 
 def dense_page():
@@ -161,6 +173,93 @@ class PlacementTest(unittest.TestCase):
         normal = label_room.layout(c["groups"], c["strokes"], [], crop)
         bad = [[c["groups"][0]["bbox"][2], c["groups"][0]["bbox"][1], c["groups"][0]["bbox"][2] - 41, c["groups"][0]["bbox"][3]]]
         self.assertEqual(label_room.layout(c["groups"], c["strokes"], bad, crop), normal)
+
+
+class ErasedGroupTest(unittest.TestCase):
+    """整组擦光的组不画号、不算没标上；只擦了一部分的照旧标（2026-12-10 乙的第 6 条，暂定）。"""
+
+    def test_fully_erased_rule(self):
+        self.assertTrue(pages.fully_erased(dict(n=2, erased=2)))
+        self.assertTrue(pages.fully_erased(dict(n=2, erased=3)))
+        self.assertFalse(pages.fully_erased(dict(n=2, erased=1)))
+        self.assertFalse(pages.fully_erased(dict(n=0, erased=0)))
+        self.assertFalse(pages.fully_erased(dict(id="P1", bbox=[0, 0, 1, 1])))  # P 框、s 号没有笔数
+
+    def render(self, page, groups, path):
+        calls, real = [], label_room.layout
+
+        def spy(*args, **kwargs):
+            placed = real(*args, **kwargs)
+            calls.append(([g["id"] for g in args[0]], [p["id"] for p in placed]))
+            return placed
+        with patch.object(label_room, "layout", spy):
+            missing = pages.render_page(page, str(path), 700, None, groups, 1, [40, 50, 400, 200],
+                                        blank=True, pixel_size=(360, 150))
+        return missing, calls
+
+    def test_fully_erased_group_gets_no_label_and_is_not_missing(self):
+        # g1 擦光、在图里；g2 只擦了一笔；g3 没擦；g4 擦光、在图外（交上来的组里有它，标的话放不下）。
+        rows = [glyph("a", 100, 100, 100, 30), glyph("b", 5000, 200, 100, 30),
+                glyph("c", 9000, 300, 100, 30), glyph("d", 13000, 100, 600, 30)]
+        erase(rows[0])
+        erase(rows[1][1:])
+        erase(rows[3])
+        groups = [group(i, ss) for i, ss in enumerate(rows, 1)]
+        for g, ss in zip(groups, rows):
+            g["erased"] = sum(1 for s in ss if s.get("erasedAt"))
+        page = dict(strokes=sum(rows, []))
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            missing, calls = self.render(page, groups, d / "all.png")
+            self.assertEqual(missing, [])
+            self.assertEqual(calls, [(["g2", "g3"], ["g2", "g3"])])
+            # 图上也没有擦光的组的号：和压根不交 g1、g4 画出来的一模一样
+            self.render(page, groups[1:3], d / "live.png")
+            with Image.open(d / "all.png") as a, Image.open(d / "live.png") as b:
+                self.assertEqual(a.tobytes(), b.tobytes())
+            # 前提：g1、g4 没擦光时，g1 会标上、g4 放不下进 missing（上面那几项不是白过的）
+            for g in (groups[0], groups[3]):
+                g["erased"] -= 1
+            missing, calls = self.render(page, groups, d / "partial.png")
+            self.assertEqual(missing, ["g4"])
+            self.assertEqual(calls[0][0], ["g1", "g2", "g3", "g4"])
+            self.assertIn("g1", calls[0][1])
+
+    def test_stitch_overview_does_not_count_fully_erased_group_as_missing(self):
+        rows = [glyph(str(i), t, x, y, 28, red) for i, (x, y, t, red) in enumerate([
+            (100, 150, 10, False), (100, 200, 500, False), (100, 250, 800, True),
+            (1050, 150, 600, False), (1050, 200, 3000, False)])]
+        erase(rows[1])
+        erase(rows[2][1:])
+        page, groups, mine = fixture(rows)
+        groups[1]["erased"], groups[2]["erased"] = 2, 1
+        self.assertNotIn("g2", mine)
+        crop = dict(x0=0, y0=0, scale=.25, x1=1200, y1=320)
+        plan = stitch.plan(page, groups, mine, crop, 2000)
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan["label_scope"], ["g1", "g3", "g4", "g5"])
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            Image.new("RGB", (300, 80), "white").save(d / "crop.jpg")
+            stitch.render(plan, d, crop, page, groups, mine, 400, None, [])
+            details = prompt.stitch_lines(plan, str(d / "crop.jpg"), "")[1]
+        self.assertNotIn("g2", plan["label_missing"])
+        self.assertEqual([line for line in details if "没标编号" in line and "g2" in line], [])
+
+    def test_submission_drops_fully_erased_from_tablet_missing(self):
+        # 旧页面还会把擦光的组报成没标上；服务只认还有笔的组。书写过程里照旧有它。
+        req = dict(ts.send_payload(), label_missing=["g1", "g2", "g3"])
+        self.assertEqual([pages.fully_erased(g) for g in req["groups"]], [False, False, True])
+        with tempfile.TemporaryDirectory() as tmp:
+            app = ts.make_app(tmp)
+            with patch.object(ts.server.recognize, "AVAILABLE", False):
+                sub_id, text = app.save_submission(req)
+            meta = json.loads((app.data / "submissions" / sub_id / "meta.json").read_text("utf-8"))
+        self.assertEqual(meta["label_missing"], ["g1", "g2"])
+        line, = [line for line in text.splitlines() if "没标编号的组" in line]
+        self.assertIn("g2", line)
+        self.assertNotIn("g3", line)
+        self.assertIn("g3", text.replace(line, ""))
 
 
 class AuditTest(unittest.TestCase):

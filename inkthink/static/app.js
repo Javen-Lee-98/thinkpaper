@@ -946,6 +946,9 @@
     return groups;
   }
 
+  // 整组擦光：组里的笔全擦掉了。交给 AI 的图上不标它的号，也不算没标上；书写过程里照旧写它（和服务端 pages.fully_erased 一样）
+  function fullyErased(g) { return g.n > 0 && g.erased >= g.n; }
+
   // 整页：页面上所有内容（书页/推送页连同印刷内容），页边写了东西就带上页边
   function wholePageSel(tight = false) {
     const blank = blankNb();
@@ -2136,7 +2139,7 @@
   // 只画一张：交的这一块（消息里列的就是它，Claude 给的 box 也按它的像素算）。以前另画的整页概览已去掉。
   // extra：再标上的编号（发送时列出的旧批注 a1、a2……）
   function renderForAI(sel, groups, extra, mark, whole = false, baseForReads = false) {
-    const labelled = groups.filter((g) => whole || g.inSel).concat(extra || []);
+    const labelled = groups.filter((g) => (whole || g.inSel) && !fullyErased(g)).concat(extra || []);
     // 长边最多 1200 像素（认字看字帖，这张看版面和上下文），最多放大 3 倍
     const cw = sel.x1 - sel.x0, ch = sel.y1 - sel.y0;
     const sc0 = Math.min(3, 1200 / Math.max(cw, ch));
@@ -2158,9 +2161,11 @@
     for (const st of inkStrokes()) if (!st.erasedAt) drawStrokeForAI(kc, st, inkOf(st));
     paintAiForModel(kc, items);
     const cropInfo = { ...sel, scale: sc, w: k.width, h: k.height };
-    // 服务在交稿时才决定哪些组改标段号，底图沿用平板原画的笔触、书页和批注。
-    const base = baseForReads && S.page.reads.some(r => r?.fix) ? k.toDataURL('image/png') : undefined;
-    const missing = paintLabels(kc, labelled, cropInfo, items);
+    // 文档页、推送页、书里插的空白纸（不是空白本子）：号一律由服务画（让开印刷字，2026-12-10 乙，暂定），这里交不带号的图。
+    // 空白本子照旧在这里画号；服务在交稿时才决定哪些组改标段号，底图沿用平板原画的笔触、书页和批注。
+    const unlabeled = !blank;
+    const base = !unlabeled && baseForReads && S.page.reads.some(r => r?.fix) ? k.toDataURL('image/png') : undefined;
+    const missing = unlabeled ? undefined : paintLabels(kc, labelled, cropInfo, items);
     if (mark) { // 更正卡片与确认截图一样，用虚线指出有疑问的字；只画在截图上。
       kc.strokeStyle = AI;
       kc.lineWidth = 2.5;
@@ -2174,6 +2179,7 @@
       base,
       cropInfo: { ...cropInfo, x0: r1(sel.x0), y0: r1(sel.y0), x1: r1(sel.x1), y1: r1(sel.y1) },
       missing,
+      unlabeled,
     };
   }
 
@@ -2364,7 +2370,7 @@
       nb: S.nb.id, page: S.idx, include_process: true, now: Date.now(),
       key: curKey() || undefined, // 这一页的键（2026-11-17）：服务按它找这一页现在是第几页，页序在别处改过也交对那一页
       sel: { x0: sel.x0, y0: sel.y0, x1: sel.x1, y1: sel.y1 },
-      crop: imgs.cropInfo, label_missing: imgs.missing,
+      crop: imgs.cropInfo, label_missing: imgs.missing, unlabeled: imgs.unlabeled || undefined, // 文档页：图上没号，服务来画
       page_size: { w: S.W, tw: S.TW, margin: M, h: S.pageH, x0: S.X0, y0: S.Y0 },
       rot: S.page.rot || 0, // Claude 看到的图是这一页转到多少度时画的
       // 有回头补的笔画的组另带 late（补了几笔）、lateAt（最后一次补的时刻）、tw（不算补的、写完的时刻），和服务端 pages.compute_groups 一样：

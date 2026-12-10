@@ -3,6 +3,8 @@ tests/fixtures/grouping.json 比两边），把任意一页连同笔迹画成图
 
 用于「整本检测」和「确认字迹」：平板没开着时，也能看到任何一页写了什么、某组笔迹在哪。
 """
+import hashlib
+import io
 import math
 import os
 import re
@@ -11,6 +13,7 @@ import unicodedata
 from contextlib import contextmanager
 from functools import lru_cache, reduce
 
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageChops
 
 import label_room
@@ -376,6 +379,13 @@ def compute_groups(strokes):
             g.update(late=gr["late"], lateAt=gr["lateAt"], tw=gr["tw"])
         out.append(g)
     return out
+
+
+def fully_erased(g):
+    """整组擦光：组里的笔全擦掉了（n > 0 且 erased >= n）。交给 AI 的图上不标它的号，也不算没标上；书写过程里照旧写它。
+    组号按第一笔的时间编，所以不在分组里删它（平板 app.js 的 fullyErased 一样）。P 框、s 号没有 n，不算。"""
+    n, erased = g.get("n"), g.get("erased")
+    return isinstance(n, (int, float)) and isinstance(erased, (int, float)) and n > 0 and erased >= n
 
 
 def last_touch(page):
@@ -1675,14 +1685,163 @@ def shared_views(page, base_h, bg, blank, views, submission_ink):
             shared.clear()
 
 
+def _pixels_at(vector, ox, oy, crop):
+    # 和 _render_page 里 pixel_size 那条路一样对齐：像素网格从 (x0, y0) 起，纸外补白。
+    w, h, scale = int(crop["w"]), int(crop["h"]), crop["scale"]
+    x0, y0 = crop["x0"], crop["y0"]
+    requested = fitz.Rect(x0 + ox, y0 + oy, x0 + w / scale + ox, y0 + h / scale + oy)
+    area = requested & vector.rect
+    image = Image.new("RGB", (w, h), "white")
+    if area.is_empty:
+        return image
+    matrix = fitz.Matrix(scale, scale)
+    matrix.pretranslate(-requested.x0, -requested.y0)
+    pix = vector.get_pixmap(matrix=matrix, clip=area, alpha=False)
+    if pix.width and pix.height:
+        image.paste(Image.frombytes("RGB", (pix.width, pix.height), pix.samples), (pix.x, pix.y))
+    return image
+
+
+def render_view(page, base_h, bg, clip, scale, size, blank=False, prepared=None):
+    """把 clip 这一块画成 RGB 图（size 像素，像素网格从 clip 左上角起，纸外补白），不画号、不存文件：对号条用
+    （label_strips）。笔迹照交稿的图画（擦掉的画淡），和 render_page(…, zoom=True, pixel_size=size) 一样，只是不经过
+    画号那一步。prepared：shared_views(…, submission_ink=True) 编好的那一份，None 时单画。"""
+    crop = dict(x0=clip[0], y0=clip[1], scale=scale, w=size[0], h=size[1])
+    with FITZ_LOCK:
+        if prepared is not None:
+            return _pixels_at(*prepared, crop)
+        with fitz.open() as doc:
+            pg, _, _, ox, oy = _draw_page(doc, page, base_h, bg, blank=blank, ink_clip=clip, submission_ink=True,
+                                          ai_clips=[_view_clip(clip, scale)])
+            return _pixels_at(pg.get_displaylist(), ox, oy, crop)
+
+
+PRINT_DARK = 235     # 灰度比这个暗算深色（白底的页就按它判，和 P 框那段 blocked 一样）
+PRINT_CONTRAST = 21   # 底色偏深的页：还要比四周最亮的那个暗这么多（四周有白纸 255 时，就是「< 235」）
+PRINT_RADIUS = 7      # 四周 = 以这个像素为中心 15×15
+DARK_BACKGROUND_SHARE = .5  # 整页底图里深色（< 235）的像素占这么多以上，算底色偏深的页
+_DARK_BG = {}  # 底图字节的摘要 → 是不是底色偏深（dark_background 的缓存）
+
+
+def dark_background(bg):
+    """这一页是不是底色偏深的页（照片、彩色幻灯片）：整页底图缩小解码（JPEG 按 1/4），灰度 < 235 的像素占一半以上。
+    只由 bg 的字节定，所以同一次交稿里印刷字遮罩、主图、窗口图、放大图都用同一种判法（2026-12-10 乙，暂定）：
+    白底的页（False）印刷字就是「< 235」，偏深的页（True）用 print_pixels 的对比判法。bg 是 None、解不开时 False。"""
+    if not bg:
+        return False
+    key = hashlib.blake2b(bg, digest_size=16).digest()
+    dark = _DARK_BG.get(key)
+    if dark is None:
+        try:
+            with Image.open(io.BytesIO(bg)) as im:
+                im.draft("L", (im.width // 4, im.height // 4))
+                a = np.asarray(im.convert("L"))
+            dark = bool((a < PRINT_DARK).mean() >= DARK_BACKGROUND_SHARE)
+        except (OSError, ValueError, Image.DecompressionBombError):
+            dark = False
+        if len(_DARK_BG) >= 256:
+            _DARK_BG.clear()
+        _DARK_BG[key] = dark
+    return dark
+
+
+def _window_max(a, axis, r):
+    """沿 axis 取以每个像素为中心、宽 2r+1 的最大值，大小不变；图外补 0（不影响最大值）。
+    倍增：宽 1→2→4→…→k（不超过 2r+1 的最大的 2 的幂），再取错开 2r+1-k 的两段宽 k 的最大值。"""
+    def part(start, stop):
+        index = [slice(None)] * a.ndim
+        index[axis] = slice(start, stop)
+        return tuple(index)
+    width = 2 * r + 1
+    pad = [(0, 0)] * a.ndim
+    pad[axis] = (r, r)
+    m = np.pad(a, pad)
+    k = 1
+    while 2 * k <= width:
+        n = m.shape[axis]
+        m = np.maximum(m[part(0, n - k)], m[part(k, n)])
+        k *= 2
+    n, shift = m.shape[axis], width - k
+    return np.maximum(m[part(0, n - shift)], m[part(shift, n)])
+
+
+def print_pixels(gray, contrast, within=None):
+    """像印刷字那样的深色像素。输入 L 图，返回同样大小、0/1 的 L 图。
+    contrast=False（白底的页，见 dark_background）：灰度 < 235。
+    contrast=True（底色偏深的页）：灰度 < 235，并且比四周 15×15（上下左右各 7 像素）里最亮的那个暗 21 以上；整片的底色
+    不算，只算比四周明显深的字和线。within（0/1 的 numpy 数组，可不给）：只有它是 1 的像素能算，「四周最亮」也只在这些
+    像素里找。对比判法已知的空子：比 15 像素宽的整块深色，离边 7 像素以上的里面不算；深底上的浅字不算。"""
+    a = np.asarray(gray if gray.mode == "L" else gray.convert("L"))
+    dark = a < PRINT_DARK
+    if contrast:
+        seen = a if within is None else np.where(within, a, 0)
+        peak = _window_max(_window_max(seen, 0, PRINT_RADIUS), 1, PRINT_RADIUS)
+        dark &= peak.astype(np.int16) - a >= PRINT_CONTRAST
+        if within is not None:
+            dark &= within.astype(bool)
+    return Image.fromarray(dark.astype(np.uint8))
+
+
+def printed_mask(page, base_h, bg, crop):
+    """文档页底图上的印刷字（print_pixels 判的深色像素，判法由 dark_background(bg) 定）：0/1 的 L 图，大小 (w, h)。
+    bg 是 None 时返回 None。像素 (px, py) 对页面坐标 (x0 + px / scale, y0 + py / scale)，和 label_room.pixels 一样。
+    只画纸和底图，不画笔迹、蓝字；再减去只画纸那一层的深色（右栏的分隔线不算印刷字）。"""
+    if not bg:
+        return None
+    contrast = dark_background(bg)
+    shots = []
+    with FITZ_LOCK:
+        for back in (bg, None):
+            with fitz.open() as doc:
+                pg, _, _, ox, oy = _draw_paper(doc, page, base_h, back, False, "skip", None)
+                shots.append(_pixels_at(pg.get_displaylist(), ox, oy, crop).convert("L"))
+    within = None
+    if contrast:
+        # 对比判法只看底图盖住的像素：底图（页面坐标 0..PAGE_W × 0..base_h）整个盖住、只画纸那层又是白纸的。
+        # 不然底图的边挨着右栏、分隔线、底图外的纸时，边上那一条会比旁边暗，被当成印刷字。
+        w, h, s = int(crop["w"]), int(crop["h"]), crop["scale"]
+        within = np.zeros((h, w), bool)
+        l, r = max(0, math.ceil(-crop["x0"] * s)), min(w, math.floor((PAGE_W - crop["x0"]) * s))
+        t, b = max(0, math.ceil(-crop["y0"] * s)), min(h, math.floor((base_h - crop["y0"]) * s))
+        if l < r and t < b:
+            within[t:b, l:r] = True
+        within &= np.asarray(shots[1]) == 255
+    return ImageChops.subtract(print_pixels(shots[0], contrast, within), print_pixels(shots[1], contrast))
+
+
+# True 时贴着印刷字的组（touching_print）这次交稿哪张图上都不标（乙的第 2 条）。2026-12-10 在真实页上量了：
+# 9 次文档页交稿里有 6 次一半以上的组都贴着，所以默认关，等用户定。关着时号照旧让开印刷字（printed_mask）。
+SET_ASIDE_TOUCHING = False
+
+
+def touching_print(mask, groups, crop, margin=10):
+    """贴着印刷字的 g 组：组的像素框（和放号一样取整）四边各外扩 margin 像素、夹到图内，碰到 mask 里的 1 就算。
+    margin 10 出自 2026-12-09 第一轮试验（label-exp\\PREREG.md 第 24 行），暂定。返回组号的列表，次序照 groups。"""
+    if mask is None:
+        return []
+    out = []
+    for g in groups:
+        gid = str(g.get("id"))
+        if not gid.startswith("g") or fully_erased(g):
+            continue
+        bbox = [math.floor(v + .5) for v in g["bbox"]]
+        l, t, r, b = [math.floor(v + .5) for v in label_room.pixels(bbox, crop)]
+        l, t = max(0, l - margin), max(0, t - margin)
+        r, b = min(mask.width - 1, r + margin), min(mask.height - 1, b + margin)
+        if l <= r and t <= b and mask.crop((l, t, r + 1, b + 1)).getbbox():
+            out.append(gid)
+    return out
+
+
 def _render_page(page, out_png, base_h, bg=None, label_groups=(), scale=0.8, clip=None, mark=None, blank=False, zoom=False,
-                 ink_ids=None, pixel_size=None, prepared=None):
+                 ink_ids=None, pixel_size=None, prepared=None, aside=(), boxes=None):
     """把一页画成 PNG：底图（书页/推送页）、笔迹（黑/红）、Claude 写回的批注、笔迹分组编号。
 
     page：页面 JSON（strokes、ai、h、rot）；base_h：底图高度（页面坐标；页面转过时为转后的高度）；bg：底图字节；
     clip：只画 [x0,y0,x1,y1] 这一块（页面坐标）；mark：在这个框外画一圈虚线；blank：空白本子（见 _draw_page）。
     图里的像素 (px, py) 对应页面坐标 (clip[0] + px / scale, clip[1] + py / scale)——clip 在这一页里面时（调用的地方都按
     content_origin / content_extent / paper_rect 取，都在里面）；Claude 回的 box 就按这个换回页面坐标（整本检测记下的 crop）。
+    文档页上（有 bg、不是 blank）g 号让开印刷字；aside：贴着印刷字、这一次交稿哪张图上都不标的组；boxes 见 paint_submission_labels。
     """
     if prepared is None:
         with fitz.open() as doc:
@@ -1717,13 +1876,23 @@ def _render_page(page, out_png, base_h, bg=None, label_groups=(), scale=0.8, cli
         x0 += pix.x / scale
         y0 += pix.y / scale
     crop = dict(x0=x0, y0=y0, scale=scale, w=image.width, h=image.height)
-    missing = paint_submission_labels(image, page, label_groups, crop)
+    printed = printed_mask(page, base_h, bg, crop) if label_groups and bg and not blank else None
+    contrast = printed is not None and dark_background(bg)
+    missing = paint_submission_labels(image, page, label_groups, crop, printed, aside, boxes, contrast)
     image.save(out_png)
     return missing
 
 
-def paint_submission_labels(image, page, label_groups, crop):
+def paint_submission_labels(image, page, label_groups, crop, printed=None, aside=(), boxes=None, contrast=False):
+    """在交给 AI 的图上画号，返回没标上的 g 组号。printed：印刷字遮罩（printed_mask），给了时 g 号让开它和这张图自己的
+    深色像素（遮罩是另画的，和这张图可能差一两个像素）。这张图自己的深色按 print_pixels(…, contrast) 判，contrast 要和
+    遮罩用的判法一样，即 dark_background(bg)。P 框那段的 blocked 照旧按「< 235」，所以底色偏深的页上 P 号会放不下（没修）。
+    aside：这些 g 组不排、算没标上（贴着印刷字的，见 touching_print）。
+    boxes：给一个列表时，把画上的 g 号框记进去 [id, 左, 上, 右, 下]（像素，含两端）。"""
     crop = dict(crop, w=image.width, h=image.height)
+    # 整组擦光的 g 组不画号，也不算没标上（不进返回的 missing）。
+    label_groups = [g for g in label_groups if not (str(g["id"]).startswith("g") and fully_erased(g))]
+    aside = {str(k) for k in aside if str(k).startswith("g")}
     labels = [dict(id=g["id"], bbox=[math.floor(v+.5) for v in g["bbox"]]) for g in label_groups]
     frames = [g for g in labels if g["id"].startswith("P")]
     blocked = None
@@ -1745,7 +1914,15 @@ def paint_submission_labels(image, page, label_groups, crop):
         edge = ImageChops.subtract(edge, blocked)
         image.paste("#c8c8c8", (0, 0, *image.size), edge.point(lambda v: v * 255))
         blocked = ImageChops.lighter(blocked, edge)
-    placed = label_room.layout(labels, ink(page), label_obstacles(page), crop, blocked)
+    avoid = None
+    if printed is not None:
+        if printed.size != image.size:
+            printed = printed.crop((0, 0, *image.size))  # 超出的部分补 0
+        avoid = ImageChops.lighter(printed, print_pixels(image.convert("L"), contrast))
+    placed = label_room.layout([g for g in labels if g["id"] not in aside], ink(page), label_obstacles(page), crop,
+                               blocked, avoid)
+    if boxes is not None:
+        boxes.extend([p["id"], *p["box"]] for p in placed if p["id"].startswith("g"))
     draw = ImageDraw.Draw(image)
     for label in placed:
         if label["line"]:

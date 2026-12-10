@@ -159,7 +159,7 @@ python tools\agy_plugin.py install
 agy plugin enable inkpad
 ```
 
-Then restart Antigravity and type `/ink` in a session in your project; that session is now connected, and if the server is not running, `/ink` starts it (provided `start.bat` above has been run once, so the environment exists). From then on, tapping **AI** on the tablet starts a new turn in the session on its own, and the answer is written back onto the page. `/ink here` switches the notebook open on the tablet to the current session, `/ink off` removes this session from the tablet's list, and `/ink stop` stops the server.
+Then restart Antigravity and type `/ink` in a session in your project; that session is now connected, and if the server is not running, `/ink` starts it (provided `start.bat` above has been run once, so the environment exists). From then on, tapping **AI** on the tablet starts a new turn in the session on its own, and the answer is written back onto the page. `/ink here` switches the notebook open on the tablet to the current session, `/ink status` shows the current status, `/ink off` removes this session from the tablet's list, and `/ink stop` stops the server.
 
 The installer changes global settings under `.gemini/config/` in your home folder and puts the plugin there; existing settings are backed up first. The plugin points back to this repository, so do not move the repository afterwards. On Windows it needs `python` (3.10 or later) on your PATH; for a Mac or Linux, see "macOS and Linux" below. To uninstall, run `python tools\agy_plugin.py uninstall` and restart Antigravity.
 
@@ -301,7 +301,7 @@ From the `inkthink` folder (on a Mac or on Linux, replace `.venv\Scripts\python.
 
 ```
 .venv\Scripts\python.exe -m unittest discover -s tests
-node --test tests/test_brush.mjs tests/test_gesture.mjs tests/test_turn.mjs
+node --test tests/test_answer_tiers.mjs tests/test_brush.mjs tests/test_gesture.mjs tests/test_lasso.mjs tests/test_paragraphs.mjs tests/test_straight.mjs tests/test_turn.mjs
 node tests/run_browser.mjs <an-empty-temp-folder>
 claude plugin test ..\inkpad-plugin\inkpad
 ```

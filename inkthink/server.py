@@ -46,6 +46,7 @@ import backup
 import folders
 from keep import Keeper, KeepError, next_name
 import label_room
+import label_strips
 import layout
 import pages
 import paragraphs
@@ -3045,10 +3046,11 @@ class App:
             self.number_submitted_reads(nb, meta["page_key"], page)
         only = meta.get("only") and not snapshot
         if "label_missing" in meta:
-            # 过期页面或重发请求可能带旧编号；只认这一轮实际提交的组。
+            # 过期页面或重发请求可能带旧编号；只认这一轮实际提交的组。整组擦光的不算没标上（旧页面还会把它报上来）。
             missing = meta["label_missing"]
             ids = {s for s in missing if isinstance(s, str) and re.fullmatch(r"g[0-9]+", s)} if isinstance(missing, list) else set()
-            meta["label_missing"] = [g["id"] for g in groups if g.get("id") in ids and (not only or g.get("inSel"))]
+            meta["label_missing"] = [g["id"] for g in groups if g.get("id") in ids and (not only or g.get("inSel"))
+                                     and not pages.fully_erased(g)]
         for g in groups:
             g.pop("aside", None)  # 只对本次未圈中的红笔生效，不认平板带来的标记。
             g.pop("ocr", None)  # 重发旧请求时也只保存 Windows 读法。
@@ -3085,6 +3087,8 @@ class App:
         meta.pop("zooms", None)
         meta.pop("stitch", None)
         meta.pop("window", None)
+        for key in ("label_aside", "label_strips", "label_strip_overflow"):  # 由服务现算，不认请求里带来的
+            meta.pop(key, None)
         viewport = meta.pop("viewport", None)
         crop = label_room.image_crop(meta)
         click = None
@@ -3140,6 +3144,34 @@ class App:
             if blank:
                 detail = [r["group"] for r in rows if r["pid"] and r["keep"]]
                 plan = stitch.plan(page, groups, mine, crop, since if first is False else None, only, verdicts, click, omit, detail)
+            # 文档页上平板交不带号的图（unlabeled，2026-12-10 乙）：号由服务画在 crop.jpg 上，g 号让开印刷字；贴着印刷字的组
+            # （按主图判，每组只判一次）这一次交稿哪张图上都不标（aside），要在把窗口图、放大图交给线程池之前算好。
+            # 有 P 框时也走这里（以前那段）：带 P 框的组不标 g 号，标 P 号。拼接（plan）只在空白本子上有，这里不管。
+            unlabeled = bool(meta.get("unlabeled"))
+            draw_main = bool(frames or unlabeled) and not plan
+            labels, printed, aside, contrast = [], None, [], False
+            if draw_main:
+                # 挑哪些组和平板一样（app.js 的 prepare、renderForAI）：整页交标所有组和带框的 s 号；套索、快照只标圈中的组。
+                whole_page = not snapshot and not only
+                labels = [g for g in groups if g["id"] not in frames and (whole_page or g.get("inSel"))]
+                labels += list(frames.values()) + ([v for v in verdicts if v.get("bbox")] if whole_page else [])
+            if draw_main and unlabeled and not blank:
+                try:
+                    base_h, bg = self.page_base(nb, i, page)
+                    with Image.open(d / "crop.jpg") as src:
+                        main_crop = dict(crop, w=src.width, h=src.height)
+                    printed = pages.printed_mask(page, base_h, bg, main_crop)
+                    contrast = pages.dark_background(bg)  # 底色偏深的页用对比判法（遮罩里也是按它）
+                    # 带 P 框的组也判：主图上它们标 P 号（不受影响），窗口图、放大图上贴着印刷字就不标 g 号。
+                    # 开关（pages.SET_ASIDE_TOUCHING）默认关：关着时不判，aside 是空的，贴着印刷字的组照常排号。
+                    if pages.SET_ASIDE_TOUCHING:
+                        aside = pages.touching_print(printed, [g for g in groups if whole_page or g.get("inSel")],
+                                                     main_crop)
+                except Exception as e:  # noqa: BLE001 - 底图取不到（推送页的图不在了）等：号照旧画，只是不让开印刷字
+                    print(f"[组号] 印刷字没算成，号照旧画：{type(e).__name__}")
+                    printed, aside, contrast = None, [], False
+            if unlabeled:
+                meta["label_aside"] = aside
             drawings = None
             if plan:
                 meta["stitch"] = plan
@@ -3148,25 +3180,30 @@ class App:
             elif click:
                 meta["window"] = click
                 base_h, bg = self.page_base(nb, i, page)
-                drawings = pool.submit(stitch.render_window, click, d, page, groups, base_h, bg, verdicts, self.blank_nb(nb))
+                drawings = pool.submit(stitch.render_window, click, d, page, groups, base_h, bg, verdicts, self.blank_nb(nb),
+                                       aside=aside)
             elif zoom_needed:
-                drawings = pool.submit(self.attach_zooms, meta, page, d)
-            if frames and not plan:
-                labels = [g for g in groups if g["id"] not in frames and (not only or g.get("inSel"))]
-                labels += list(frames.values()) + [v for v in verdicts if v.get("bbox")]
+                drawings = pool.submit(self.attach_zooms, meta, page, d, aside)
+            if draw_main:
+                boxes = []  # 主图上画上的 g 号框 [id, 左, 上, 右, 下]（像素，含两端），测试和对照工具用
                 base = b64_of(imgs.get("base"))
-                if base:
-                    with Image.open(BytesIO(base64.b64decode(base))) as src:
+                if base or unlabeled:
+                    # 平板交来的底图（有更正过的读法时）或不带号的截图：沿用平板原画的笔触、书页和批注，只加号。
+                    with Image.open(BytesIO(base64.b64decode(base)) if base else d / "crop.jpg") as src:
                         image = src.convert("RGB")
-                    meta["label_missing"] = pages.paint_submission_labels(image, page, labels, crop)
-                    image.save(d / "crop.jpg", quality=92)
+                    meta["label_missing"] = pages.paint_submission_labels(image, page, labels, crop, printed, aside,
+                                                                          boxes, contrast)
+                    # 色度不降采样（4:4:4）：平板交的已经压过一次（浏览器 4:2:0），再按 4:2:0 压，细的红字、蓝字会褪成灰。
+                    # optimize：按这张图算哈夫曼表（浏览器也这样），白底多的页能小一半
+                    image.save(d / "crop.jpg", quality=92, subsampling=0, optimize=True)
                 else:
                     base_h, bg = self.page_base(nb, i, page)
                     with Image.open(d / "crop.jpg") as src:
                         size = src.size
                     clip = [crop[k] for k in ("x0", "y0", "x1", "y1")]
                     meta["label_missing"] = pages.render_page(page, str(d / "crop.jpg"), base_h, bg, labels,
-                        crop["scale"], clip, blank=blank, pixel_size=size)
+                        crop["scale"], clip, blank=blank, pixel_size=size, boxes=boxes)
+                meta["label_boxes"] = boxes
             sheet_start = time.perf_counter()
             picked = inksheet.pick(groups, page, mine)
             if omit:
@@ -3186,6 +3223,8 @@ class App:
                 result = drawings.result()
                 if not plan and not click:
                     meta["zooms"] = result
+            # 对号条要在主图、窗口图、放大图、拼接的图都画完以后算：哪张图上都没标上号的组才进
+            self.attach_strips(meta, page, d, crop)
         elapsed = time.perf_counter() - t0
         meta["reco_prepared"] = reco_stats.get("prepared", [])
         if elapsed > 1:
@@ -3236,6 +3275,8 @@ class App:
         files = (inksheet.sheet_path(d / "sheet.png", k) for k in range(1, inksheet.MAX_SHEETS + 1))
         paths["sheets"] = [str(p) for p in files if p.is_file()]
         paths["zooms"] = [str(d / z["file"]) for z in meta.get("zooms", [])]
+        strips = (s.get("file") for s in meta.get("label_strips") or [] if isinstance(s, dict))
+        paths["strips"] = [str(d / f) for f in strips if f in label_strips.FILES and (d / f).is_file()]
         e = self.page_entry(nb, i) if nb.startswith("book:") else {}
         src = (str(self.book_path(nb[5:])), e["pdf"] + 1) if "pdf" in e else None
         return prompt.build_message(meta, paths, self.page_label(nb, i, reader), book_text,
@@ -3563,7 +3604,30 @@ class App:
                 out[i] = n
         return out
 
-    def attach_zooms(self, meta, page, directory):
+    def attach_strips(self, meta, page, directory, crop):
+        """对号条（2026-12-10 乙）：这一次交稿哪张图上都没标上号的组，每组一条放大了画在 label-strips.png（第二张
+        label-strips-2.png）上，meta["label_strips"] 记每张的文件名和组号；排不进的组记在 meta["label_strip_overflow"]，
+        消息里照旧列成「没标编号的组」。没有这样的组时两个键都不写。画不出来时也不写（这些组照旧在消息里列出）。"""
+        groups = meta.get("groups") or []
+        by_id = {g.get("id"): g for g in groups}
+        labels = [by_id[k] for k in label_strips.missing_everywhere(meta) if k in by_id and not pages.fully_erased(by_id[k])]
+        if not labels:
+            return
+        nb, i = meta["nb"], meta["page"]
+        try:
+            with Image.open(directory / "crop.jpg") as src:
+                main = dict(crop, w=src.width, h=src.height)
+            sp = label_strips.plan(page, labels, main, stitch=bool(meta.get("stitch")))
+            base_h, bg = self.page_base(nb, i, page)
+            sheets = label_strips.render(sp, directory, page, base_h, bg, self.blank_nb(nb))
+        except Exception as e:  # noqa: BLE001 - 画不出来就不附对号条，这些组照旧在消息里列出
+            print(f"[对号条] 没画成：{e}")
+            return
+        meta["label_strips"] = sheets
+        meta["label_strip_overflow"] = sp["overflow"]
+
+    def attach_zooms(self, meta, page, directory, aside=()):
+        # aside：贴着印刷字的组（按主图判的，见 save_submission），放大图上也不标、算没标上。
         nb, i, groups = meta["nb"], meta["page"], meta.get("groups") or []
         # 只有这个对话确实看过这页，才用它看到的最后一笔作界线；别的对话看过不算。
         since, first = self.page_baselines(nb, meta.get("target")).get(meta["page_key"], (0, True))
@@ -3598,7 +3662,7 @@ class App:
                 marks = [v for v in meta.get("verdicts") or [] if v.get("bbox") and pages.box_dist(v["bbox"], clip) == 0]
                 name = "zoom-2.png" if manifest else "zoom.png"
                 missing = pages.render_page(page, str(directory / name), base_h, bg, labels + marks, scale, clip,
-                                            blank=blank, zoom=True, prepared=shared[k])
+                                            blank=blank, zoom=True, prepared=shared[k], aside=aside)
                 manifest.append({"file": name, "clip": clip, "scale": scale, "groups": [g["id"] for g in labels], "label_missing": missing})
         return manifest
 
@@ -5716,11 +5780,12 @@ LAN_LOOKUP_TIMEOUT = 1.0
 LAN_CACHE_SECONDS = 30
 _lan_now = time.monotonic      # 量时间用它：测试里换成假的时钟，把时间往后拨
 _LAN_LOCK = threading.Lock()   # 服务是多线程的：同一时刻只有一个在算，别的排队等着拿算好的
-_LAN_CACHE = {}                # "at" 算好的时刻、"ips" 结果、"lookup" 还没回来的那次查名字（线程）
+_LAN_CACHE = {}                # "at" 算好的时刻、"ips" 结果、"lookup" 还没回来的那次查名字（线程）、
+                               # "miss_logged" 这一串没等到的已经记过日志
 
 
 def lan_cache_clear():
-    """忘掉记着的地址和还没回来的那次查名字（测试用：每项从头算）。"""
+    """忘掉记着的地址、还没回来的那次查名字和记没记过日志（测试用：每项从头算）。"""
     with _LAN_LOCK:
         _LAN_CACHE.clear()
 
@@ -5766,9 +5831,13 @@ def _lan_ips_now():
     ips = set()
     found = _host_lookup()
     if found is None:
+        # 连着没等到只记第一次；哪次等到了，下次再没等到时再记（2026-12-09，暂定）。
         # 不写地址和电脑名（不打印内网地址和电脑名的规矩）
-        print(f"[网络] 按本机名查地址超过 {LAN_LOOKUP_TIMEOUT:g} 秒，这次只用了出口网卡的地址", flush=True)
+        if not _LAN_CACHE.get("miss_logged"):
+            _LAN_CACHE["miss_logged"] = True
+            print(f"[网络] 按本机名查地址超过 {LAN_LOOKUP_TIMEOUT:g} 秒，这次只用了出口网卡的地址", flush=True)
     else:
+        _LAN_CACHE.pop("miss_logged", None)
         ips.update(found)
     route_ip = None
     try:

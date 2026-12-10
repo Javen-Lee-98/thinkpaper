@@ -88,10 +88,27 @@ async function writeAndSend(dense) {
   const message = readFileSync(join(dir,'message.txt'),'utf8');
   if (dense) {
     assert.ok(missing.length>0 && result.shown.length>0);
-    assert.ok(message.includes('没标编号的组'));
+    // 平板放不下号的组进对号条（2026-12-10 乙）：对号条里的、排不进的、窗口图上标上了的，合起来正好是平板没标上的组
+    const win = meta.window || {}, winMissing = win.label_missing || [];
+    const onWindow = (win.groups || []).filter(id=>!winMissing.includes(id));
+    const stripped = (meta.label_strips || []).flatMap(s=>s.groups), overflow = meta.label_strip_overflow || [];
+    assert.ok(stripped.length>0);
+    assert.deepEqual([...stripped, ...overflow, ...missing.filter(id=>onWindow.includes(id))].sort(), [...missing].sort());
+    // 只比 submissions\<交稿号>\<文件名> 这一截：服务把数据目录 resolve 成长路径，临时目录给的可能是带 ~1 的 8.3 短名
+    for (const s of meta.label_strips) assert.ok(message.includes(join('submissions',sub.id,s.file)), s.file);
+    // 「没标编号」里只剩不在对号条里的组（组号连着的写成 g3–g5；组多时中间省掉，那时不逐个查）
+    const listed = message.split('\n').filter(l=>l.includes('没标编号的组')).join('\n');
+    const rest = [...missing, ...winMissing].filter(id=>!stripped.includes(id));
+    assert.equal(Boolean(listed), rest.length>0, listed);
+    if (!listed.includes('……')) {
+      const ids = new Set();
+      for (const [, a, b] of listed.matchAll(/g(\d+)(?:–g(\d+))?/g)) for (let k=+a; k<=+(b||a); k++) ids.add('g'+k);
+      assert.deepEqual(stripped.filter(id=>ids.has(id)),[]);
+    }
   } else {
     assert.deepEqual(missing,[]);
     assert.ok(!message.includes('没标编号的组'));
+    assert.ok(!meta.label_strips);
   }
   T.ok(dense ? 'Dense crop preserves ink and reports missing IDs' : 'Sparse crop labels every group',true);
 }

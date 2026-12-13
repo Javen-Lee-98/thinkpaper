@@ -26,6 +26,15 @@ export default {
                 }
               }
             },
+            "language": {
+              "@host": {
+                "codex": {
+                  "type": "string",
+                  "enum": ["en", "zh"],
+                  "description": "Set to en for English conversations or zh for Chinese. Match the user's requested language for connection status, wake messages and replies. Omit to keep the current setting (initially zh)."
+                }
+              }
+            },
             "about": {
               "type": "string",
               "description": "一句话说这个对话在做什么，二十个字以内，例如『整理第三章的证明』。显示在用户平板的对话列表里，帮用户认出这个对话。不要写用户的隐私、密钥、路径。"

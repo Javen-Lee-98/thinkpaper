@@ -94,6 +94,27 @@ OFFLINE_MAC_LINUX = ("草稿纸服务没有运行（连不上）。请用户在�
                      "运行 .venv/bin/python launch.py。启动以后这里会自己连上，到时再调一次就行；在那之前不用反复调。")
 WINDOWS = os.name == "nt"  # 服务连不上时说哪一句（OFFLINE 还是 OFFLINE_MAC_LINUX），用的时候按这个选（测试里改它，不改 os.name）
 NOTHING_YET = "还没有新的投递（等了 {n} 秒）。要接着等就再调一次 ink_wait。用户在对话里说了话，先回应用户。"
+NO_PENDING = "现在没有排着的页。"
+ENGLISH = {
+    WAKE_MESSAGE: ("ThinkPaper | New tablet input. Call ink_wait now. Follow the paper rules. "
+                   "Use ink_reply in English as needed. Stop when empty."),
+    CONNECTED: "ThinkPaper is connected. End this turn and wait for a notification.",
+    CONNECT_HEAD: "ThinkPaper connected to {ai} ({label}). ",
+    TABLET_OPEN: "Tablet online. ",
+    TABLET_CLOSED: "No tablet page is open. ",
+    TARGET_HERE: "Notebook '{nb}' sends pages here. ",
+    TARGET_LOCAL: "Local only. Select this session next to AI. ",
+    TARGET_UNSET: "Select this session next to AI. ",
+    TARGET_OTHER: "A different session is selected. Select this session next to AI. ",
+    CONNECT_QUEUED: "{n} pending. Call ink_wait now and reply on the page. Stop when empty.",
+    CONNECT_WAKE: "No pending pages. Tap AI to send a page. End this turn now.",
+    CONNECT_MANUAL: "No pending pages. End this turn. Call ink_wait when the user asks you to check the page.",
+    WAKE_REFUSED: "The previous notification failed. ",
+    WAKE_UNLIKELY: "This session may not support notifications. ",
+    WAKE_ADVICE: "Use local Codex or ask to check the page manually.",
+    NOTHING_YET: "No new input after {n} seconds. Call ink_wait again to keep waiting unless the user spoke.",
+    NO_PENDING: "No pending pages. ",
+}
 CRASHED = "草稿纸的 MCP 服务器出错，没有完成这次操作。"
 LATE = "late-"  # 自己存下的迟到回答的编号开头（Link.stash）：不是服务给的投递，不向服务确认
 LATE_HEAD = "【草稿纸·回答】刚才等卡片回答的那次调用没把回答交到你手里。用户在平板上是这样答的：\n"
@@ -281,6 +302,7 @@ class Link:
         self.online = None  # 还没试过：第一次连上或连不上都记一笔日志
         self.registered_ai = None  # 当前编号上次登记用的 AI 名字
         self.ink = False  # 这个对话调过 ink_connect，以后重新登记也带上
+        self.language = "zh"  # Local to this connection, independent of the tablet UI.
         self.about = ""  # 最近一次接上时模型给的概括，重新登记时也报给平板
         self.connecting = set()  # 正在办的 ink_connect 调用（见 tool_started、wake_if_idle）
         self.registration = threading.RLock()  # 换编号、登记、取页、退出按顺序办，读输入的线程不用这把锁
@@ -310,6 +332,9 @@ class Link:
         self.lock = threading.Lock()
         self.settling = threading.Lock()  # 一页的结果写给客户端到向服务确认完这一段（见 McpServer.run_tool、round_over）
 
+    def message(self, text):
+        return ENGLISH[text] if self.language == "en" else text
+
     def wants_wake(self):
         return self.wake == "auto" and self.client_ai in ("", "Codex") and bool(self.thread_id) and self.turn_trigger != "exec"
 
@@ -328,13 +353,13 @@ class Link:
                 return ""
             result = self.wake_results.get(sid)
             if result is not None:
-                return "" if result[1] else WAKE_REFUSED + WAKE_ADVICE
+                return "" if result[1] else self.message(WAKE_REFUSED) + self.message(WAKE_ADVICE)
             try:
                 work_like = uuid.UUID(sid).version == 8
             except ValueError:  # 编号不是这种写法（比如还没换成真编号的临时号）：不猜
                 work_like = False
             if self.wake == "auto" and self.turn_trigger != "exec" and work_like:
-                return WAKE_UNLIKELY + WAKE_ADVICE
+                return self.message(WAKE_UNLIKELY) + self.message(WAKE_ADVICE)
             return ""
 
     def tool_started(self, call, meta, name=None):
@@ -431,7 +456,7 @@ class Link:
                              name="inkpad-queue", daemon=True).start()
 
     def queue_message(self, thread_id, attempt):
-        args = ["queue", "--thread=" + thread_id, "--message=" + WAKE_MESSAGE]
+        args = ["queue", "--thread=" + thread_id, "--message=" + self.message(WAKE_MESSAGE)]
         if self.codex_version >= (0, 166, 0):
             args.append("--resume")
         try:
@@ -755,7 +780,12 @@ class Tools:
         return max(1.0, min(cap, t if t > 0 else default))
 
     def ink_connect(self, args, cancel):
+        msg = self.link.message
         with self.link.registration:
+            if "language" in args:
+                if args["language"] not in ("en", "zh"):
+                    raise ToolError("language must be en or zh")
+                self.link.language = args["language"]
             about = args.get("about")
             if isinstance(about, str) and (about := " ".join(about.split())[:40]):
                 self.link.about = about
@@ -768,31 +798,32 @@ class Tools:
         if not r.ok:
             raise ToolError("没能查到草稿纸的连接状态。")
         # 状态还含有访问地址和访问码。只取组句所需的字段，只有发往本对话才读书名。
-        text = CONNECT_HEAD.format(ai=self.link.ai, label=self.link.label)
+        text = msg(CONNECT_HEAD).format(ai=self.link.ai, label=self.link.label)
         if r.data.get("tabletOnline"):
-            text += TABLET_OPEN
+            text += msg(TABLET_OPEN)
             if r.data.get("isTarget"):
-                text += TARGET_HERE.format(nb=r.data.get("targetNb", ""))
+                text += msg(TARGET_HERE).format(nb=r.data.get("targetNb", ""))
             elif r.data.get("targetLocal"):
-                text += TARGET_LOCAL
+                text += msg(TARGET_LOCAL)
             elif r.data.get("targetUnset"):
-                text += TARGET_UNSET
+                text += msg(TARGET_UNSET)
             else:
-                text += TARGET_OTHER
+                text += msg(TARGET_OTHER)
         else:
-            text += TABLET_CLOSED
+            text += msg(TABLET_CLOSED)
         with self.link.cond:
             n = len(self.link.inbox)
             notice = self.link.wake_notice()
             self.link.connecting.discard(cancel)  # 数完了：这以后到的页照常叫醒（cancel 就是 tool_started 记下的那次调用）
             if n:
-                return Out(text + notice + CONNECT_QUEUED.format(n=n))
+                return Out(text + notice + msg(CONNECT_QUEUED).format(n=n))
             if notice:
-                return Out(text + "现在没有排着的页。" + notice)
-            return Out(text + (CONNECT_WAKE if self.link.may_wake() else CONNECT_MANUAL))
+                return Out(text + msg(NO_PENDING) + notice)
+            return Out(text + (msg(CONNECT_WAKE) if self.link.may_wake() else msg(CONNECT_MANUAL)))
 
     # -- 等平板交来的下一页（新的，插件那边由插件自己取、交进对话）
     def ink_wait(self, args, cancel):
+        msg = self.link.message
         timeout = self.wait_timeout(args)
         if not self.link.may_wake():
             self.link.round_over()  # 仍靠等待的对话，又来等就算上一轮结束
@@ -806,8 +837,8 @@ class Tools:
                 raise Offline()
             notice = self.link.wake_notice()
             if notice:
-                return Out("现在没有排着的页。" + notice)
-            return Out(CONNECTED if wake else NOTHING_YET.format(n=int(round(timeout))))
+                return Out(msg(NO_PENDING) + notice)
+            return Out(msg(CONNECTED) if wake else msg(NOTHING_YET).format(n=int(round(timeout))))
         # 每个进程第一次等到：固定规则附在前面（不是每家客户端都把 instructions 给模型看）
         first, self.rules_given = not self.rules_given, True
         return Out(item.text, item.text, first=first, taken=item.id)
@@ -828,6 +859,10 @@ class Tools:
                 self.link.done_after = time.monotonic() + ROUND_IDLE_S
         later = "" if r.data.get("tabletOnline") else "（平板现在没打开草稿纸，下次打开那一页时会出现）"
         notes = [s for s in r.data.get("notes") or [] if isinstance(s, str) and s]
+        if self.link.language == "en":
+            later = "" if r.data.get("tabletOnline") else " The tablet is offline. Reopen the page to see the result."
+            return Out(f"Written to {r.data.get('page', '')} ({r.data.get('count')} items).{later}"
+                       + "".join("\n" + s for s in notes))
         return Out(f"已写到草稿纸：{r.data.get('page', '')}，共 {r.data.get('count')} 条{later}" + "".join("\n" + s for s in notes))
 
     def ink_show(self, args, cancel):
@@ -1245,6 +1280,8 @@ class McpServer:
                     body += "\n\n回完这一条就结束这一轮，下次会有新消息叫你来取。"
                 else:
                     body += "\n\n回完这一条，用户没让你停，就再调 ink_wait 等下一页。"
+                if self.link.language == "en":
+                    body += "\n\nUse English on the page and in chat unless the user asks for another language."
             return {"content": [{"type": "text", "text": body}] + images}, o, True
         except ToolError as e:
             return {"content": [{"type": "text", "text": for_ai(str(e))}], "isError": True}, o, False

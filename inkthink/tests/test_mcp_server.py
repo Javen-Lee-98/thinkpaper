@@ -864,6 +864,40 @@ class McpServerTest(unittest.TestCase):
                 self.fail(why)
             time.sleep(0.05)
 
+    def test_language_is_local_and_switchable(self):
+        srv, _ = self.inproc("--wake", "off")
+        connect = srv.tools.ink_connect
+        for args, suffix in [({"language": "en"}, "End this turn."),
+                             ({}, "End this turn."), ({"language": "zh"}, "这一轮可以结束。")]:
+            result = connect(args, threading.Event()).text
+            self.assertIn(suffix, result)
+            if "language" in args and args["language"] == "en":
+                self.assertEqual(srv.link.message(mcp_server.WAKE_MESSAGE), mcp_server.ENGLISH[mcp_server.WAKE_MESSAGE])
+                self.assertEqual(mcp_server.WAKE_MESSAGE[:5], "【草稿纸】")
+        with self.assertRaises(mcp_server.ToolError):
+            connect({"language": "invalid"}, threading.Event())
+        self.assertEqual(srv.link.language, "zh")
+
+    def test_english_notification(self):
+        cmd = self.fake_codex()
+        c, _ = self.connected("--codex", str(cmd))
+        result = text_of(c.tool("ink_connect", {"language": "en"}, meta=USER_META))
+        self.assertIn("ThinkPaper connected", result)
+        self.assertIn("No pending pages", result)
+        sub = self.send_page(THREAD_ID)
+        self.until(lambda: len(self.calls_to(cmd)) >= 2, "No wake message")
+        message = self.calls_to(cmd)[1][2]
+        self.assertTrue(message.isascii())
+        self.assertIn("ink_wait", message)
+        self.assertIn("ink_reply", message)
+        self.assertIn("1 pending", text_of(c.tool("ink_connect", meta=USER_META)))
+
+        page = text_of(c.tool("ink_wait", meta=QUEUE_META))
+        self.assertIn(sub, page)
+        self.assertIn("Use English on the page", page)
+        args = {"submission": sub, "items": [{"type": "note", "anchor": "g2", "text": "Correct."}]}
+        self.assertIn("Written to", text_of(c.tool("ink_reply", args, meta=QUEUE_META)))
+
     def test_wake_queue_and_drain(self):
         cmd = self.fake_codex()
         c, _ = self.connected("--codex", str(cmd))

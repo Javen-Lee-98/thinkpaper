@@ -1,6 +1,6 @@
 # ThinkPaper 草稿纸
 
-**中文** | [English](README.en.md)
+**中文** | [English](README.en.md) | [iPad 与 Codex 双屏演示（英文，25 秒）](assets/thinkpaper-codex.mp4)
 
 平板上的手写草稿纸，接在你电脑上正在进行的 AI 编程对话里：在纸上写，在纸上问，回答也写回这张纸。
 
@@ -88,7 +88,7 @@ Mac 和 Linux 上和 Windows 不一样的有三处：没有本机手写识别（
 |---|---|---|---|
 | Claude Code（命令行或 VS Code 扩展） | 插件 `inkpad` | 这一页自动进对话 | 作者天天在用。WSL 里的 Claude Code 也能接。 |
 | Antigravity 桌面程序（Gemini） | 插件 `inkpad-agents` | 对话自己开始新的一轮 | 在作者两台 Windows 电脑的真实窗口里用过（2026-11-21）；演示视频录的就是它。 |
-| Codex（命令行，或桌面程序的「本机 Codex」模式） | MCP 服务器 | 对话空着时会被提醒来取页；没被叫醒时，到对话里说一句「看草稿纸」 | 用真的 Codex 命令行（0.161.0）把最简单的流程跑通过一次（2026-11-17），是在非交互模式下试的。自动提醒只在桌面程序的本机模式里试过一次（2026-11-20）。 |
+| Codex（命令行，或桌面程序的「本机 Codex」模式） | MCP 服务器 | 对话空着时会被提醒来取页；没被叫醒时，到对话里说一句「看草稿纸」 | 用真的 Codex 命令行（0.161.0）把最简单的流程跑通过一次（2026-11-17），是在非交互模式下试的。英文视频展示了 iPad 与桌面程序本机模式的自动提醒（2026-12-13，录制时使用本地英文演示设置）。 |
 | Gemini CLI、Antigravity 命令行 `agy` | MCP 服务器 | 到对话里说一句「看草稿纸」，或者事先让它等着 | 各把最简单的流程跑通过一次（Gemini CLI 0.68.0，2026-11-17；`agy` 1.5.12，2026-11-19），都是在非交互模式下试的。 |
 | 别的支持 MCP 的客户端 | | | 没试过。 |
 
@@ -164,6 +164,8 @@ agy plugin enable inkpad
 这一步会改你主目录下 `.gemini/config/` 里的全局设置，并把插件放进去，已有的设置会先备份。插件用的是这个仓库里的文件，装好以后不要挪动仓库。在 Windows 上，它要求命令行里能直接运行 `python`（3.10 或更高）；Mac 和 Linux 见下面的「macOS 和 Linux」。卸载时运行 `python tools\agy_plugin.py uninstall`，再重启 Antigravity。
 
 ### Codex
+
+可以说「用中文连接草稿纸」或 “Connect to ThinkPaper in English.”。Codex 调用 `ink_connect` 时可将 `language` 设为 `zh` 或 `en`，切换当前连接的状态提示和自动唤醒消息。英文模式还会提示 Codex 用英文回复。省略参数时沿用上次选择，初始为中文。重启 MCP 进程后需要重新选择。平板界面语言单独设置，部分内部指令和报错仍为中文。
 
 在 `%USERPROFILE%\.codex\config.toml` 里加上：
 

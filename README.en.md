@@ -8,9 +8,15 @@ A tablet scratchpad for handwriting, wired to the AI coding session already runn
 
 Write in black for your own work, and switch to red when you want the AI's help. Tap **AI** to send the page to the session you chose for that notebook. The AI reads the ink directly and answers on the page in blue: correction marks on your strokes, short notes beside your writing, typeset formulas, and small sketches. Longer answers stay off the page: a numbered badge appears next to your question in red, and tapping it opens the answer on a card floating over the page. On your computer, the session only gets a one-line note.
 
-<p align="center"><img src="assets/demo.gif" width="440" alt="One-minute demo: handwriting a question on the tablet and getting the answer in blue on the page"></p>
+### One Codex conversation, two screens
 
-*A one-minute demo with Chinese captions ([video file](assets/demo.mp4)). In the video the page goes to Gemini in the Antigravity desktop app; with Claude Code or another assistant, writing, asking and reading answers on the page work the same way.*
+[**Watch the 25-second demo**](assets/thinkpaper-codex.mp4) · [Download the MP4](https://raw.githubusercontent.com/Javen-Lee-98/thinkpaper/main/assets/thinkpaper-codex.mp4)
+
+<p align="center"><a href="assets/thinkpaper-codex.mp4"><img src="assets/thinkpaper-codex.gif" width="440" alt="Watch ThinkPaper and Codex together. Codex spots a missing minus sign and writes the correction in blue beside the handwritten equations."></a></p>
+
+Write a spring equation on the iPad and tap **AI**. Codex marks the missing minus sign. Ask for a picture in red, and the same session sketches the motion on the page. Both screens run continuously at 7.5× speed, with a magnified detail below and a brief hold at the end. This recording used a local English demo setup.
+
+[Watch the one-minute Gemini demo in Antigravity (Chinese captions)](assets/demo.mp4)
 
 ![A handwritten page: notes in black, questions in red, and Claude's blue notes written beside them](assets/demo.png)
 
@@ -87,8 +93,8 @@ On a Mac and on Linux, three things differ from Windows: there is no local handw
 | Assistant | Connector | After you tap AI | How far it has been tried |
 |---|---|---|---|
 | Claude Code (CLI or VS Code extension) | The `inkpad` plugin | The page is delivered to the session automatically | In daily use by the author. Claude Code under WSL can be connected too. |
-| Antigravity desktop app (Gemini) | The `inkpad-agents` plugin | The session starts a new turn on its own | Used in the actual desktop app on the author's two Windows computers (2026-11-21). The demo video was recorded with it. |
-| Codex (CLI, or the desktop app in local mode) | The MCP server | An idle session is nudged to fetch the page; if the nudge does not get through, type `ink` in the session | The simplest case ran end to end once with the real Codex CLI (0.161.0, 2026-11-17), in a non-interactive run. The automatic nudge has been tried once, in the desktop app's local mode (2026-11-20). |
+| Antigravity desktop app (Gemini) | The `inkpad-agents` plugin | The session starts a new turn on its own | Used in the actual desktop app on the author's two Windows computers (2026-11-21). The Chinese-captioned demo uses this integration. |
+| Codex (CLI, or the desktop app in local mode) | The MCP server | An idle session is nudged to fetch the page; if the nudge does not get through, type `ink` in the session | The simplest case ran end to end once with the real Codex CLI (0.161.0, 2026-11-17), in a non-interactive run. The English demo shows automatic notifications in a local desktop session with an iPad (2026-12-13). |
 | Gemini CLI, the Antigravity CLI `agy` | The MCP server | Type `ink` in the session, or tell it beforehand to wait for a page | The simplest case ran end to end once with each (Gemini CLI 0.68.0 on 2026-11-17, `agy` 1.5.12 on 2026-11-19), in non-interactive runs only. |
 | Other MCP clients | | | Not tried. |
 
@@ -164,6 +170,8 @@ Then restart Antigravity and type `/ink` in a session in your project; that sess
 The installer changes global settings under `.gemini/config/` in your home folder and puts the plugin there; existing settings are backed up first. The plugin points back to this repository, so do not move the repository afterwards. On Windows it needs `python` (3.10 or later) on your PATH; for a Mac or Linux, see "macOS and Linux" below. To uninstall, run `python tools\agy_plugin.py uninstall` and restart Antigravity.
 
 ### Codex
+
+For English, ask Codex **“Connect to ThinkPaper in English.”** For Chinese, say **“用中文连接草稿纸”**. Codex can set `language` to `en` or `zh` on `ink_connect`. This selects connection messages and automatic notifications for this session. English mode also asks Codex to reply in English. Omit the option to keep the current choice (initially Chinese). After restarting the MCP process, choose again. The tablet has its own language switch. Some internal instructions and errors remain in Chinese.
 
 Add this to `%USERPROFILE%\.codex\config.toml`:
 

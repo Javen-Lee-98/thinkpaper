@@ -1,6 +1,9 @@
 {
  "name": "ThinkPaper 草稿纸",
  "short_name": "草稿纸",
+ "id": "/",
+ "start_url": "/",
+ "scope": "/",
  "display": "standalone",
  "orientation": "any",
  "background_color": "#e8e5df",

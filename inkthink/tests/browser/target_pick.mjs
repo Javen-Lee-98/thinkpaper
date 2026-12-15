@@ -5,9 +5,9 @@
 // 列表的截图存在 <临时目录>/target-pick/out/ 下。
 // 跑法：node tests/browser/target_pick.mjs [临时目录]；有一项不对退出码 1。
 import { join } from 'node:path';
-import { boot } from '../browser_lib.mjs';
+import { boot, SP } from '../browser_lib.mjs';
 
-const NAME = 'target-pick', SP = process.argv[2] || join((await import('node:os')).tmpdir(), 'inkthink-browser-tests');
+const NAME = 'target-pick';
 const WORK = join(SP, NAME, 'work'), OTHER = join(SP, NAME, 'other');
 // 四个对话：work\idea 里开着两个（A1 打过字、执行过 /ink；A2 还没打过字），work\paper 一个，other\idea 一个（同名、不同地方）
 const SESS = [

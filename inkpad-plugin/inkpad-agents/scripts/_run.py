@@ -13,14 +13,34 @@ def nothing():
     sys.stdout.buffer.write(b'{"decision": "allow"}\n' if pre_tool else b"{}\n")
 
 
+_SETTINGS_ENV_MAP = (
+    ("url", "INKPAD_URL"),
+    ("ai", "INKPAD_AI"),
+    ("data", "INKPAD_DATA"),
+    ("books", "INKPAD_BOOKS"),
+)
+
+
 def run(name, reloading=False):
+    settings_path = Path(__file__).resolve().parents[1] / "settings.json"
     try:
-        config = json.loads((Path(__file__).resolve().parents[1] / "settings.json").read_text("utf-8"))
+        config = json.loads(settings_path.read_text("utf-8"))
         root = Path(config["root"])
         if not root.is_absolute() or not (root / "agybridge" / "__init__.py").is_file():
             raise ValueError
-        if config.get("url"):
-            os.environ.setdefault("INKPAD_URL", config["url"])
+        if "INKPAD_AGY_EXTERNAL_KEYS" not in os.environ:
+            os.environ["INKPAD_AGY_EXTERNAL_KEYS"] = ",".join(
+                env_key for _, env_key in _SETTINGS_ENV_MAP if env_key in os.environ
+            )
+        external = {k for k in os.environ.get("INKPAD_AGY_EXTERNAL_KEYS", "").split(",") if k}
+        os.environ["INKPAD_AGY_SETTINGS"] = str(settings_path)
+        for key, env_key in _SETTINGS_ENV_MAP:
+            if env_key in external:
+                continue
+            if config.get(key):
+                os.environ[env_key] = str(config[key])
+            else:
+                os.environ.pop(env_key, None)
     except (OSError, ValueError, KeyError, TypeError):
         if name == "hook":
             nothing()

@@ -70,7 +70,7 @@ ThinkPaper 本身不调用任何模型接口，也不用你另配密钥：每一
 | 电脑浏览器 + 鼠标 | 能用，适合先看看是什么样。自动测试也在电脑上的 Edge、Chrome 里跑，不过模拟的是 iPad 竖屏和笔，不是鼠标。 |
 | iPhone、安卓平板、别的浏览器 | 没试过。页面没有为手机的窄屏排过版。 |
 
-在 iPad 上，手掌搭在屏幕上不会落墨，双指缩放和单指拖动由页面自己处理，不会触发 Safari 的整页缩放；还可以把页面添加到主屏幕，之后像应用一样全屏打开（做法见[连上平板](#连上平板)）。手写笔如果上报压感，下笔的轻重会体现在笔画粗细上；作者的笔不报压感，这一条只在自动测试里跑过。还没做的有两类：一是 Apple Pencil 的双击切换工具、悬停预览和倾斜；二是离线打开，页面由电脑上的服务提供，要连着电脑才打得开（已经打开的页面断了网，新写的字会先留在平板上，连回同一个地址后补存）。
+在 iPad 上，手掌搭在屏幕上不会落墨，双指缩放和单指拖动由页面自己处理，不会触发 Safari 的整页缩放；还可以把页面添加到主屏幕，之后像应用一样全屏打开（做法见[连上平板](#连上平板)）。手写笔如果上报压感，下笔的轻重会体现在笔画粗细上；作者的笔不报压感，这一条只在自动测试里跑过。还没做的是 Apple Pencil 的双击切换工具、悬停预览和倾斜。离线打开做了第一批，是可选的：默认页面由电脑上的服务提供，要连着电脑才打得开（已经打开的页面断了网，新写的字会先留在平板上，连回同一个地址后补存）；配好一个 HTTPS 地址以后，平板带着最近开过的 5 本和标了「带着走」的本子，没网也能打开、写、新建页，点「AI」先排队，连上电脑后自动发出去。这一套只在电脑上的 Chromium 里自动测过，iPad 上的 Safari 还没试过；配法见使用手册[「出门也能用（可选）」](inkthink/README.md#出门也能用可选)。
 
 ### 跑服务的电脑
 
@@ -102,7 +102,7 @@ Mac 和 Linux 上和 Windows 不一样的有三处：没有本机手写识别（
 
 - 一台电脑，装好 Python 3.10 或更高版本。作者用的是 Windows 11，别的系统见上面的[支持范围](#支持范围)。
 - 上表里的一种 AI 客户端，已经登录、能正常用。
-- 一台配手写笔、带浏览器的平板，与电脑连在同一个 Wi-Fi 下。
+- 一台配手写笔、带浏览器的平板，与电脑连在同一个 Wi-Fi 下。出门也能用，见使用手册[「出门也能用（可选）」](inkthink/README.md#出门也能用可选)。
 
 用得上再装的：
 
@@ -146,26 +146,25 @@ Mac 和 Linux 上和 Windows 不一样的有三处：没有本机手写识别（
 
 ### 别的 AI：先把服务跑起来
 
-克隆本仓库，双击 `inkthink\start.bat`。第一次运行时它会建虚拟环境、安装依赖，然后在一个窗口里运行服务，并在电脑浏览器里打开配对二维码页；关掉这个窗口，服务就停了。Mac、Linux 上照下面「macOS 和 Linux」一节手动的那几行启动服务。根目录的 `install.bat`、`install.sh` 是为 Claude Code 准备的，没装 Claude Code 时不要用它们。
+克隆本仓库，双击 `inkthink\start.bat`。第一次运行时它会建虚拟环境、安装依赖，然后在一个窗口里运行服务，并在电脑浏览器里打开配对二维码页；关掉这个窗口，服务就停了。Mac、Linux 上照下面「macOS 和 Linux」一节手动的那几行启动服务。根目录的 `install.bat`、`install.sh` 不带参数时是为 Claude Code 准备的，没装 Claude Code 时不要这样用；只用 Antigravity 桌面程序的，可以用下面那一节的一步安装。
 
 服务跑起来以后，照你用的那一家往下做：Antigravity 桌面程序装插件；Codex、Gemini CLI 和 `agy` 接的是 MCP 服务器 `inkthink\mcp_server.py`，配置里的 `<仓库所在路径>` 都要换成仓库文件夹的完整路径。已经装了 Claude Code 插件的，不要把这个 MCP 服务器也加进 Claude Code，两边的工具会重名。
 
 ### Antigravity 桌面程序
 
-在仓库的 `inkthink` 文件夹里运行：
+Windows 上在仓库根目录运行 `install.bat --agy`（Mac 上是 `sh install.sh --agy`）。它会建环境、装依赖，装好并启用插件和它的后台进程，再启动服务、打开配对二维码页。Claude Code 和 Antigravity 都用的，改成 `--client all`，两家一起装。环境已经建好、只想装或更新插件的，在仓库的 `inkthink` 文件夹里运行：
 
 ```
-python tools\agy_plugin.py install
-agy plugin enable inkpad
+.venv\Scripts\python.exe tools\agy_plugin.py install
 ```
 
-然后重启 Antigravity，在项目的对话里输入 `/ink`，这个对话就接上了；这时服务没开的话，它会替你启动（前提是上面的 `start.bat` 已经跑过一次，环境已经建好）。之后在平板上点「AI」，对话会自己开始新的一轮，把回答写回纸上。`/ink here` 把平板上开着的本子改发到当前对话，`/ink status` 查看现状，`/ink off` 把这个对话从平板的列表里撤下，`/ink stop` 停掉服务。
+然后重启 Antigravity，在项目的对话里输入 `/ink`，这个对话就接上了；这时服务没开的话，它会替你启动。之后在平板上点「AI」，对话会自己开始新的一轮，把回答写回纸上。`/ink here` 把平板上开着的本子改发到当前对话，`/ink status` 查看现状，`/ink off` 把这个对话从平板的列表里撤下，`/ink stop` 停掉服务。Antigravity 右侧栏里的「草稿纸 ThinkPaper」面板能看到这些状态，也有这几个按钮和配对二维码。
 
-这一步会改你主目录下 `.gemini/config/` 里的全局设置，并把插件放进去，已有的设置会先备份。插件用的是这个仓库里的文件，装好以后不要挪动仓库。在 Windows 上，它要求命令行里能直接运行 `python`（3.10 或更高）；Mac 和 Linux 见下面的「macOS 和 Linux」。卸载时运行 `python tools\agy_plugin.py uninstall`，再重启 Antigravity。
+这一步会改你主目录下 `.gemini/config/` 里的全局设置，并把插件放进去；原来的插件和设置先备份到草稿纸自己的状态文件夹（Windows 上是 `%LOCALAPPDATA%\inkpad-agy`）。插件用的是这个仓库里的文件和环境里的 Python，装好以后不要挪动仓库。平板上这个对话标的 AI 名字按 Antigravity 当时用的模型来，认不出的写 Gemini；想固定成一个名字，用上面那行 `agy_plugin.py install` 装，加 `--ai 名字`。卸载时运行 `.venv\Scripts\python.exe tools\agy_plugin.py uninstall`，再重启 Antigravity：插件文件夹删掉，`.gemini` 里不留草稿纸的插件文件和登记，加 `--purge` 连状态文件夹一起删。Antigravity 开着时插件文件夹删不掉，卸载只撤下登记，退出 Antigravity 后再运行一次就删干净了。Mac 和 Linux 上把 `.venv\Scripts\python.exe` 换成 `.venv/bin/python`，另见下面的「macOS 和 Linux」。
 
 ### Codex
 
-可以说「用中文连接草稿纸」或 “Connect to ThinkPaper in English.”。Codex 调用 `ink_connect` 时可将 `language` 设为 `zh` 或 `en`，切换当前连接的状态提示和自动唤醒消息。英文模式还会提示 Codex 用英文回复。省略参数时沿用上次选择，初始为中文。重启 MCP 进程后需要重新选择。平板界面语言单独设置，部分内部指令和报错仍为中文。
+可以说「用中文连接草稿纸」或 “Connect to ThinkPaper in English.”。Codex 调用 `ink_connect` 时可将 `language` 设为 `zh` 或 `en`，这个对话之后收到的页、工具回话和自动唤醒消息就用这种语言；英文模式还会提示 Codex 用英文回复。省略参数时沿用这个连接上次的选择；从没选过时，按 `config.json` 的 `ai_language`、平板上选的语言、中文的次序定（见下面「语言」）。重启 MCP 进程后需要重新选择。工具说明在 `ink_connect` 之前就装进 Codex 了，只按后面这个次序定。平板界面语言单独设置。
 
 在 `%USERPROFILE%\.codex\config.toml` 里加上：
 
@@ -176,7 +175,9 @@ args = ['<仓库所在路径>\inkthink\mcp_server.py', '--ai', 'Codex']
 tool_timeout_sec = 300
 ```
 
-重新打开 Codex，在项目文件夹里开一个对话，先说一句「接上草稿纸」（只输入 `ink` 也行）；每次打开或重开对话都要说一次。平板上选对话的列表里会多出一个标着 `Codex` 的对话，选它，写完点「AI」。
+Windows 上也可以在仓库的 `inkthink` 文件夹里运行 `.venv\Scripts\python.exe tools\codex_setup.py install`，一次加好这段登记（带下面说的免确认那一行），再装一个 `$ink` 技能，之后任何项目文件夹里的 Codex 对话都能发 `$ink` 接上；卸载用同一行把 `install` 换成 `remove`。细节见[详细手册](inkthink/README.md)的「Codex 快速装卸」。
+
+重新打开 Codex，在项目文件夹里开一个对话，先说一句「接上草稿纸」（只输入 `ink` 也行，装了 `$ink` 的发 `$ink`）；每次打开或重开对话都要说一次。平板上选对话的列表里会多出一个标着 `Codex` 的对话，选它，写完点「AI」。
 
 - 按设计，对话空着时 Codex 会收到一句以【草稿纸】开头的提醒，自己来取这一页。这需要 Codex 0.149.0 或更高版本；在 Codex 桌面程序里，要用「本机 Codex」模式开的对话，「ChatGPT Work」模式的对话叫不醒。这个提醒只在桌面程序的本机模式里试过一次，所以平板上方提示它还没来取这一页时，就到对话里说一句「看草稿纸」（或输入 `ink`）。
 - Codex 默认每调一次草稿纸的工具都要你点批准。不想每次都点，可以在上面那一段里加一行 `default_tools_approval_mode = "approve"`。加了以后这一组工具都不再问，其中包括导入文档和改文件前的那一步，请想清楚再加。
@@ -208,8 +209,8 @@ agy mcp add inkpad -- "<仓库所在路径>\inkthink\.venv\Scripts\python.exe" "
 
 ### 连上平板
 
-1. 让平板和电脑连同一个 Wi-Fi。
-2. 找到配对二维码：在电脑浏览器里打开 `http://127.0.0.1:8765/qr`（只能在这台电脑上打开）。在 VS Code 里用 Claude Code 时，`/ink` 打开的面板上直接就有。
+1. 让平板和电脑连同一个 Wi-Fi（出门也能用，见使用手册[「出门也能用（可选）」](inkthink/README.md#出门也能用可选)）。
+2. 找到配对二维码：在电脑浏览器里打开 `http://127.0.0.1:8765/qr`（只能在这台电脑上打开）。在 VS Code 里用 Claude Code 时，`/ink` 打开的面板上直接就有；Antigravity 右侧栏的「草稿纸 ThinkPaper」面板上也有。
 3. 用平板的相机扫码，在浏览器里打开。看到一整屏白纸、左上角写着「草稿本」，就连上了。
    - Windows 弹出防火墙提示时请点允许。如果平板连不上，请在管理员 PowerShell 中运行 `powershell -ExecutionPolicy Bypass -File "<仓库所在路径>\inkthink\open-firewall.ps1"`（仅对本地子网开放 8765 端口）。
    - 在 iPad 上可以用 Safari 的「分享 → 添加到主屏幕」，之后从主屏幕图标打开，没有地址栏，整屏都是纸。
@@ -267,11 +268,13 @@ AI 需要你确认信息才能继续时，平板顶部会落下一张提问卡�
 
 平板页面和配对页默认跟随浏览器语言：浏览器是中文就显示中文，否则显示英文。想手动切换的话，点侧边栏最下方的「中文 / English」，或者在网址末尾加上 `?lang=zh`、`?lang=en`，当前设备会记住你的选择。你用什么语言写，AI 就用什么语言回在纸上。
 
+送给 AI 读的话（规则、工具说明、交上去的页、工具回话）也有中文和英文两套，按这个次序定，前面的说了算：这个对话自己说了的（Claude Code 里 `/ink en`、`/ink zh`；Codex 见上面）；`inkthink/config.json` 里的 `"ai_language": "en"` 或 `"zh"`；平板上选的语言；都没有就用中文。每页的消息按交上去那一刻的语言；规则在对话第一次接上时定下，工具说明在 AI 启动时定下，之后平板换语言它们不跟着变，开一个新对话就跟上。详见[使用手册](inkthink/README.md)的「设置和语言」。
+
 ## 安全
 
 使用前请先读完这一节。
 
-- 服务在局域网内监听，走的是明文 HTTP。同一个 Wi-Fi 下如果有别人抓包，能看到你的笔迹。
+- 默认服务在局域网内监听，走的是明文 HTTP。同一个 Wi-Fi 下如果有别人抓包，能看到你的笔迹。可选：配上证书后另开一个 HTTPS 端口，出门也能用，见使用手册[「出门也能用（可选）」](inkthink/README.md#出门也能用可选)。不要把服务直接挂到公网上，也不要在电脑上套 nginx 这类转发程序。
 - 身份验证靠配对链接里的访问码。平板首次打开链接时，会用访问码换取一个仅限该设备使用的令牌。
 - **请把访问码当成密码保管，截图和录屏时注意避开。** 别人一旦拿到访问码，就能查看你的本子、浏览已连接对话所在的文件夹，还能往你接上的 AI 对话里发消息，而那个对话有权限改文件、跑命令。
 - 请只在受信任的网络中使用，不用时停掉服务：在二维码页上点「停止服务」，或者在 Claude Code、Antigravity 的对话里输入 `/ink stop`。如果只想在电脑本机访问，可以在 `inkthink/config.json` 里加上 `"host": "127.0.0.1"`（可从 `config.example.json` 复制一份修改）。
@@ -295,7 +298,7 @@ ThinkPaper 不做任何统计和上报。前端页面不从互联网加载任何
 - 把接 AI 的三种接口收成一套，给 AI 的工具说明只留一份，把 Claude Code 以外的几家做稳。
 - 按真实页面对照实验（2026 年 12 月做了第一次）的结论，改随页面交给 AI 的内容：有依据没用的才拿掉。
 - 缩短从点「AI」到第一笔蓝字的等待。初步测下来，大头在模型读图和思考，不在传输。
-- 局域网里的 HTTPS，离线也能打开页面；平板和电脑共用一套处理纸面的代码。
+- 只带平板出门也能用：可选的 HTTPS 和离线打开做了第一批（见使用手册[「出门也能用（可选）」](inkthink/README.md#出门也能用可选)）。还没做的：平板和电脑共用一套处理纸面的代码；家里电脑那头出了问题时，平板上看得出卡在哪一步；要改存盘格式的那部分。
 
 ## 测试
 
@@ -308,7 +311,9 @@ node tests/run_browser.mjs <一个空的临时文件夹>
 claude plugin test ..\inkpad-plugin\inkpad
 ```
 
-浏览器测试都在 `tests/browser/` 里。每个脚本各自在独立端口上用临时数据目录启动服务，用无头模式的 Microsoft Edge 来跑（找不到就用 Chrome，也可以用环境变量 `INK_BROWSER` 指定）；只要有一项检查没过，这个脚本就以 `1` 退出。`run_browser.mjs` 会把它们全跑一遍，有一个没过，整次运行也以 `1` 退出；标着「已知不过」的项会单独列出，不算失败。只想跑名字里带某个词的测试，就在命令后面加 `--only <词>`。
+单元测试也可以分几路同时跑：`.venv\Scripts\python.exe tests/run_unit.py`。结果和上面第一条一样（同样的项数，最后一行同样是 `OK` 或 `FAILED`），快得多；默认按电脑的核数同时跑几个（最多 6 个），想改就加 `--jobs <个数>`；只跑某几个测试文件就把文件名写在后面（比如 `tests/run_unit.py test_server test_pages`）。卡住的测试超过 600 秒会被停掉、记成出错，要改就加 `--timeout <秒数>`。同一台电脑上同时在跑的单元测试、浏览器测试（比如两个文件夹各跑一份）共用一份「同时跑几个」的名额（默认也是按核数、最多 6 个，环境变量 `INK_TEST_SLOTS` 可以改；同时跑的几份要设成一样，设得小的那份会一直抢不到名额，要等设得大的那份差不多跑完），名额满了就等别人空出来，不会把电脑挤爆。
+
+浏览器测试都在 `tests/browser/` 里。每个脚本各自在独立端口上用临时数据目录启动服务，用无头模式的 Microsoft Edge 来跑（找不到就用 Chrome，也可以用环境变量 `INK_BROWSER` 指定）；只要有一项检查没过，这个脚本就以 `1` 退出。`run_browser.mjs` 会把它们全跑一遍，有一个没过，整次运行也以 `1` 退出；标着「已知不过」的项会单独列出，不算失败。只想跑名字里带某个词的测试，就在命令后面加 `--only <词>`。它默认按电脑的核数同时跑几个（最多 6 个），想改就加 `--jobs <个数>`；只跑某几个文件就加 `--files a.mjs,b.mjs`；每个测试最多跑 300 秒，超时的连同它起的服务和浏览器一起停掉、记成没过，要改就加 `--timeout <秒数>`。
 
 推到 GitHub 上以后，`.github/workflows/tests.yml` 会在 Windows、macOS、Linux 上各跑一遍单元测试，并在 macOS、Linux 上真跑一次 `install.sh`、生成 Antigravity 插件并执行它的钩子、跑 Claude Code 插件的测试。浏览器测试不在里面。
 

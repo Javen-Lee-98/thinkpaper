@@ -286,19 +286,21 @@ def encode_ps(script):
 
 class Installer:
     def __init__(self, root=ROOT, runner=None, *, dry_run=False, out=None, env=None, python=None,
-                 py_version=None, platform=None):
+                 py_version=None, platform=None, target="claude", home=None):
         self.root = Path(root)
         self.repo = self.root.parent
         self.plugin_dir = self.repo / "inkpad-plugin"
         self.platform = platform or sys.platform
         self.windows = self.platform == "win32"
+        self.target = target
         self.venv = self.root / ".venv"
         py_parts = ("Scripts", "python.exe") if self.windows else ("bin", "python")
         self.venv_py = self.venv.joinpath(*py_parts)
         # 给人看的话：路径的写法、让人再运行的脚本、改文件用什么
         self.venv_shown = self.where("inkthink", ".venv")
         self.venv_py_shown = self.where("inkthink", ".venv", *py_parts)
-        self.script = "install.bat" if self.windows else "sh install.sh"  # 不写 ./install.sh：公开副本里它没有可执行位
+        base_script = "install.bat" if self.windows else "sh install.sh"  # 不写 ./install.sh：公开副本里它没有可执行位
+        self.script = f"{base_script} --agy" if target == "agy" else base_script
         self.editor = ("记事本", "Notepad") if self.windows else ("文本编辑器", "a text editor")
         self.req = self.root / "requirements.txt"
         self.launch = self.root / "launch.py"
@@ -307,6 +309,9 @@ class Installer:
         self.dry = dry_run
         self.out = out or sys.stdout
         self.env = dict(os.environ if env is None else env)
+        self.home = Path(home) if home is not None else Path(
+            self.env.get("USERPROFILE" if self.windows else "HOME") or Path.home()
+        )
         self.python = python or sys.executable
         self.py_version = tuple(py_version or sys.version_info[:3])
         self.market, self.plugin = self._names()
@@ -918,6 +923,46 @@ class Installer:
                            "again to load it.)")
         return Outcome(DONE, f"服务启动了；打开了配对二维码页 {url}", f"The service started; opened the pairing QR page {url}")
 
+    def step_agy_plugin(self):
+        script = self.root / "tools" / "agy_plugin.py"
+        url = f"http://127.0.0.1:{self.port}"
+        argv = [self.venv_py, script, "install", "--home", str(self.home),
+                "--python", str(self.venv_py), "--url", url]
+        if self.dry:
+            self.show_cmd(argv)
+            return Outcome(
+                PLAN,
+                f"会把 Antigravity 插件装到 {self.home / '.gemini' / 'config' / 'plugins' / 'inkpad'}"
+                f"（使用 {self.venv_py_shown}），并在 config.json 中启用 inkpad 与 inkpad/bridge。",
+                f"Would install the Antigravity plugin into {self.home / '.gemini' / 'config' / 'plugins' / 'inkpad'} "
+                f"(using {self.venv_py_shown}) and enable inkpad and inkpad/bridge in config.json.",
+            )
+        self.say("正在安装并启用 Antigravity 草稿纸插件 ……", "Installing and enabling the Antigravity plugin ...")
+        self.show_cmd(argv)
+        r = self._run(argv, changes=True, cwd=str(self.root), timeout=120,
+                      env=dict(self.env, PYTHONUTF8="1", PYTHONIOENCODING="utf-8"))
+        if r.code != 0:
+            manual = self.cmdline(argv)
+            return Outcome(
+                FAIL,
+                f"安装 Antigravity 插件没成功：\n{tail(r.text, 4)}",
+                f"Installing the Antigravity plugin failed:\n{tail(r.text, 4)}",
+                f"排查原因后重新运行 {self.script}，或手动运行：\n  {manual}",
+                f"Fix the error and run {self.script} again, or run manually:\n  {manual}",
+            )
+        if "mcp_config.json" in r.out:
+            return Outcome(
+                WARN,
+                "已装好并启用 Antigravity 插件（检测到旧的单独 inkpad MCP 登记，请运行 agy mcp remove inkpad 以免重复取页）。",
+                "Installed and enabled the Antigravity plugin (legacy standalone inkpad MCP entry detected; run "
+                "agy mcp remove inkpad to avoid duplicate delivery).",
+            )
+        return Outcome(
+            DONE,
+            "已装好并启用 Antigravity 插件与后台桥（inkpad/bridge）。",
+            "Installed and enabled the Antigravity plugin and background bridge (inkpad/bridge).",
+        )
+
     # ---------- 整个流程
 
     STEPS = (
@@ -932,17 +977,34 @@ class Installer:
         ("start", "启动服务、打开配对二维码页", "Start the service and open the QR page", ("deps",)),
     )
 
+    AGY_STEPS = (
+        ("python", "检查 Python 版本", "Check the Python version", ()),
+        ("venv", "建环境", "Create the environment", ("python",)),
+        ("deps", "装依赖", "Install dependencies", ("venv",)),
+        ("agy_plugin", "安装并启用 Antigravity 插件", "Install and enable the Antigravity plugin", ("venv",)),
+        ("firewall", "查防火墙", "Check the firewall", ("python",)),
+        ("start", "启动服务、打开配对二维码页", "Start the service and open the QR page", ("deps",)),
+    )
+
+    def _active_steps(self):
+        if self.target == "agy":
+            return self.AGY_STEPS
+        if self.target == "all":
+            return (*self.STEPS[:-2], self.AGY_STEPS[3], *self.STEPS[-2:])
+        return self.STEPS
+
     def run_all(self):
-        n = len(self.STEPS)
+        steps = self._active_steps()
+        n = len(steps)
         title = "ThinkPaper 安装（演练：只列出会做什么，什么都不改）" if self.dry else "ThinkPaper 安装"
         title_en = "ThinkPaper install (dry run: nothing will be changed)" if self.dry else "ThinkPaper install"
         print(f"{title}\n{title_en}\n", file=self.out)
         status, cause = {}, {}  # cause：没做的步骤是因为第几步失败
-        for i, (key, zh, en, needs) in enumerate(self.STEPS, 1):
+        for i, (key, zh, en, needs) in enumerate(steps, 1):
             print(f"[{i}/{n}] {zh} / {en}", file=self.out)
             bad = [k for k in needs if status.get(k) in (FAIL, BLOCKED)]
             if bad:
-                cause[key] = j = cause.get(bad[0]) or next(idx for idx, s in enumerate(self.STEPS, 1) if s[0] == bad[0])
+                cause[key] = j = cause.get(bad[0]) or next(idx for idx, s in enumerate(steps, 1) if s[0] == bad[0])
                 res = Outcome(BLOCKED, f"没做：第 {j} 步没成功。", f"Not run: step {j} did not succeed.")
             else:
                 try:
@@ -983,11 +1045,20 @@ class Installer:
                      "Installed, but see the items marked NOTE above.", indent=0)
         else:
             self.say("装好了。", "All set.", indent=0)
-        self.say("下一步：重开 Claude Code（新装的插件和改过的设置重开以后才生效；VS Code 里可以用命令面板的"
-                 "「Developer: Reload Window」），用平板扫二维码配对，然后在对话里输入 /ink。",
-                 "Next: restart Claude Code (a newly installed plugin and changed settings take effect after a "
-                 "restart; in VS Code you can run \"Developer: Reload Window\"), scan the QR code with the tablet, "
-                 "then type /ink in the conversation.", indent=0)
+        if self.target == "agy":
+            self.say("下一步：重启 Antigravity 桌面程序，用平板扫二维码配对，然后在对话里输入 /ink。",
+                     "Next: restart the Antigravity desktop app, scan the QR code with the tablet, "
+                     "then type /ink in the conversation.", indent=0)
+        elif self.target == "all":
+            self.say("下一步：重开 Claude Code 与 Antigravity 桌面程序，用平板扫二维码配对，然后在对话里输入 /ink。",
+                     "Next: restart Claude Code and the Antigravity desktop app, scan the QR code with the tablet, "
+                     "then type /ink in the conversation.", indent=0)
+        else:
+            self.say("下一步：重开 Claude Code（新装的插件和改过的设置重开以后才生效；VS Code 里可以用命令面板的"
+                     "「Developer: Reload Window」），用平板扫二维码配对，然后在对话里输入 /ink。",
+                     "Next: restart Claude Code (a newly installed plugin and changed settings take effect after a "
+                     "restart; in VS Code you can run \"Developer: Reload Window\"), scan the QR code with the tablet, "
+                     "then type /ink in the conversation.", indent=0)
         return 0
 
 
@@ -1001,8 +1072,14 @@ def main(argv=None):
                                              "one-step install (Windows, macOS; also runs on Linux)")
     ap.add_argument("--dry-run", action="store_true",
                     help="只列出会做什么，什么都不改 / only list what would be done; change nothing")
+    ap.add_argument("--agy", action="store_true",
+                    help="安装 Antigravity 桌面程序插件（等价于 --client agy） / install for Antigravity desktop")
+    ap.add_argument("--client", choices=("claude", "agy", "all"), default="claude",
+                    help="要装哪一家的插件（默认 claude） / which client plugin to install (default: claude)")
+    ap.add_argument("--home", type=Path, help="用户主目录（仅供测试或自定义目录） / override user home directory")
     args = ap.parse_args(argv)
-    return Installer(ROOT, Runner(), dry_run=args.dry_run).run_all()
+    target = "agy" if args.agy and args.client == "claude" else args.client
+    return Installer(ROOT, Runner(), dry_run=args.dry_run, target=target, home=args.home).run_all()
 
 
 if __name__ == "__main__":

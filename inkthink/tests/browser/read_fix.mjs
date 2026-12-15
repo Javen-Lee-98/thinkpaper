@@ -3,7 +3,9 @@ import { join } from 'node:path';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { boot } from '../browser_lib.mjs';
 
-const T = await boot({ name: 'read-fix', pages: 2, query: '&lang=en' });
+const T = await boot({ name: 'read-fix', pages: 2, query: '&lang=en',
+  // 平板是英文界面，这个对话明说要中文（AI 读的语言第 1 级压过平板，2026-12-13 起）：下面查的消息照旧是中文
+  sessions: [{ sid: 'S1', label: 'idea', lang: 'zh' }] });
 const js = T.evalJS, ink = 'window.__ink';
 const read = '#aiRoot > .reads > .read';
 const card = '#qcard[data-kind="readFix"]';

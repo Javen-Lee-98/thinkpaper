@@ -12,6 +12,23 @@
 <link rel="manifest" href="/static/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-180.png">
 <title>ThinkPaper 草稿纸</title>
+<!-- 离线副本的退路（2026-12-13 第四步第一批阶段 2a）：写在页面里、排在所有脚本前面，不靠别的文件（坏的可能正是它们）。
+     页面从离线副本打开、却起不来——走完启动（脚本都跑起来、和电脑说上话，或在等电脑）之前页面里报了没接住的错，或 20 秒还没走完——就告诉离线副本（static/sw.js）这一版坏了，
+     下一次打开时它先试网络，通了就作废自己、给网上那一版。走完启动由 app.js 调 window.__inkBooted()。没有离线副本时什么都不做 -->
+<script>
+(function () {
+  var done = false;
+  function tell(type) {
+    try { var c = navigator.serviceWorker && navigator.serviceWorker.controller; if (c) c.postMessage({ type: type }); } catch (e) { /* */ }
+  }
+  function fail() { if (!done) { done = true; tell('bootFailed'); } }
+  window.__inkBooted = function () { if (!done) { done = true; tell('booted'); } };
+  window.__inkBootFailed = fail;
+  window.addEventListener('error', fail);
+  // 20 秒还没走完启动算起不来；页面这时在后台（平板切走了），等它回到前台再从头算
+  (function arm() { setTimeout(function () { if (document.hidden) document.addEventListener('visibilitychange', arm, { once: true }); else fail(); }, 20000); })();
+})();
+</script>
 <link rel="stylesheet" href="/static/style.css">
 <link rel="stylesheet" href="/static/katex/katex.min.css">
 <link rel="preload" href="/static/fonts/xiaolai-gb2312.woff2" as="font" type="font/woff2" crossorigin>
@@ -358,6 +375,11 @@
   <button id="chipAdd" data-icon="addv" aria-label="在这一页后面加一张空白页" hidden></button>
 </div>
 <div id="trouble" role="status" hidden><span id="troubleMsg"></span><button id="troublePad" hidden>把这一页存到平板</button></div>
+<!-- 「出门也能用」的两句提示（2026-12-13 第四步第一批阶段 2a，说法暂定）：从旧的局域网地址打开时说有新地址（附新地址），
+     离线副本登记上了、但不是从主屏幕图标打开时说添加到主屏幕。一次只出一句；点「不再提示」这台设备上就不再出（app.js 的 showAwayTip） -->
+<div id="awayTip" role="status" hidden><span id="awayTipMsg"></span><a id="awayTipLink" hidden data-lang-keep></a><button id="awayTipClose">不再提示</button></div>
+<!-- 离线时点「AI」排着的那几页（2026-12-13 第四步第一批阶段 3，样子暂定）：排着几页、哪一页没交成；点开列出每一页，各带「不交了」 -->
+<div id="sendQ" role="status" hidden><span id="sendQMsg"></span><button id="sendQRetry" hidden>再发一次</button><button id="sendQMore" aria-expanded="false" aria-controls="sendQList">看排队的页</button><ul id="sendQList" hidden></ul></div>
 <div id="tools">
   <span class="fb-grip" id="toolsGrip" role="button" aria-label="按住拖动工具条">⋮⋮</span>
   <button id="toolsBars" aria-label="退出全屏：显示顶栏和左侧工具栏">退出全屏</button>

@@ -22,6 +22,7 @@ import json
 import os
 import re
 import shutil
+import string
 import subprocess
 import sys
 import threading
@@ -47,6 +48,7 @@ VERSION = "0.1.0"
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 POLL_S = 1.5        # 和插件一样每 1.5 秒取一次：服务 20 秒（SESSION_ALIVE_S）没见到就当对话已关
 RETRY_S = 3.0       # 连不上服务时，多久再试一次登记
+PING_LANG_S = 0.8   # initialize、tools/list 时问服务 AI 读的话用什么语言最多等多久（秒；连不上就用中文，暂定）
 WAIT_DEFAULT = 45   # ink_wait 默认等多久（秒）：比老版本 Codex 默认的 60 秒工具时限短
 WAIT_MAX = 290      # 最多等多久：比 Codex 新版默认的 300 秒、Gemini CLI 默认的 600 秒都短
 WAIT_AGY = 170      # agy 的工具时限是 3 分钟（180 秒，2026-11-19 实测）：未指定时默认 170 秒，上限也是 170 秒
@@ -69,6 +71,8 @@ TARGET_UNSET = "平板上开着的那本还没选发往哪个对话：请用户�
 TARGET_OTHER = "平板上开着的那本现在不是发往这个对话：要发到这里，请用户在平板上点「AI」左边的小钮改选。"
 CONNECT_QUEUED = "手边排着 {n} 页：现在调 ink_wait 取（会马上返回），照规则看、用 ink_reply 写回；取完就结束这一轮。"
 CONNECT_WAKE = "现在没有排着的页。之后用户点「AI」交来的页，会有一条以【草稿纸】开头的新消息叫你调 ink_wait 取。这一轮可以结束。"
+RESUME_WARNING = b"message was queued, but could not resume thread"
+WRONG_THREAD = "这个草稿纸连接已属于另一个 Codex 对话。请在当前对话重新启动 MCP 连接，再说「接上草稿纸」。"
 WAKE_REFUSED = "上次交页时，草稿纸没能叫醒这个对话。"
 WAKE_UNLIKELY = "从对话编号看，草稿纸可能叫不醒这个对话。"
 WAKE_ADVICE = "要让草稿纸自动叫醒对话，请在「本机 Codex」模式下开对话。也可以继续用这里，交页后说一声「看草稿纸」就能取页。"
@@ -95,26 +99,6 @@ OFFLINE_MAC_LINUX = ("草稿纸服务没有运行（连不上）。请用户在�
 WINDOWS = os.name == "nt"  # 服务连不上时说哪一句（OFFLINE 还是 OFFLINE_MAC_LINUX），用的时候按这个选（测试里改它，不改 os.name）
 NOTHING_YET = "还没有新的投递（等了 {n} 秒）。要接着等就再调一次 ink_wait。用户在对话里说了话，先回应用户。"
 NO_PENDING = "现在没有排着的页。"
-ENGLISH = {
-    WAKE_MESSAGE: ("ThinkPaper | New tablet input. Call ink_wait now. Follow the paper rules. "
-                   "Use ink_reply in English as needed. Stop when empty."),
-    CONNECTED: "ThinkPaper is connected. End this turn and wait for a notification.",
-    CONNECT_HEAD: "ThinkPaper connected to {ai} ({label}). ",
-    TABLET_OPEN: "Tablet online. ",
-    TABLET_CLOSED: "No tablet page is open. ",
-    TARGET_HERE: "Notebook '{nb}' sends pages here. ",
-    TARGET_LOCAL: "Local only. Select this session next to AI. ",
-    TARGET_UNSET: "Select this session next to AI. ",
-    TARGET_OTHER: "A different session is selected. Select this session next to AI. ",
-    CONNECT_QUEUED: "{n} pending. Call ink_wait now and reply on the page. Stop when empty.",
-    CONNECT_WAKE: "No pending pages. Tap AI to send a page. End this turn now.",
-    CONNECT_MANUAL: "No pending pages. End this turn. Call ink_wait when the user asks you to check the page.",
-    WAKE_REFUSED: "The previous notification failed. ",
-    WAKE_UNLIKELY: "This session may not support notifications. ",
-    WAKE_ADVICE: "Use local Codex or ask to check the page manually.",
-    NOTHING_YET: "No new input after {n} seconds. Call ink_wait again to keep waiting unless the user spoke.",
-    NO_PENDING: "No pending pages. ",
-}
 CRASHED = "草稿纸的 MCP 服务器出错，没有完成这次操作。"
 LATE = "late-"  # 自己存下的迟到回答的编号开头（Link.stash）：不是服务给的投递，不向服务确认
 LATE_HEAD = "【草稿纸·回答】刚才等卡片回答的那次调用没把回答交到你手里。用户在平板上是这样答的：\n"
@@ -130,6 +114,235 @@ INTRO = (
 RULES_HEAD = "（这是这个对话第一次收到草稿纸交来的东西：先附上草稿纸的固定规则，之后不再附。）\n"
 RULES_SEP = "\n\n———— 以下是这次交来的 ————\n\n"
 
+# 工具结果里的固定的话（2026-12-13 从各工具的函数里挪成常量，中文一字不动；英文在下面的 EN 里，键是常量名）
+CONNECT_CHECKING = "还在检查 Codex 能否自动提醒。交页后若没反应，请说「看草稿纸」。"
+CONNECT_NO_CLI = "找不到可用的 Codex 命令行。请检查路径和版本（至少 0.149），重开连接。也可以交页后说「看草稿纸」。"
+LANGUAGE_BAD = "language 只能是 en 或 zh"  # 2026-12-14 改成中文（fccd808 原是英文句子，中文对话也看到英文）
+STATUS_FAILED = "没能查到草稿纸的连接状态。"
+REPLY_FAILED = "没写成：{error}"
+REPLY_DONE = "已写到草稿纸：{page}，共 {count} 条{later}"
+REPLY_LATER = "（平板现在没打开草稿纸，下次打开那一页时会出现）"
+NO_PATH = "缺少 path"
+SHOW_FAILED = "没推送成：{error}"
+PUSH_BOOK = "推送"  # 服务没回本子名时说成哪一本（推送本子没有文件夹时的名字）
+SHOW_LATER = "平板上会弹出提示"
+SHOW_LATER_OFFLINE = "平板现在没打开草稿纸，打开后在「{book}」那本里"
+SHOW_DONE = "已推到平板：「{title}」（「{book}」第 {no} 页），{later}。用户圈画后点「AI」交回来，用 ink_wait 收。"
+IMPORT_FAILED = "没导入成：{error}"
+IMPORT_LATER_OFFLINE = "平板现在没打开草稿纸，打开后在左上角的本子列表里"
+IMPORT_UPDATED = "已原地更新《{title}》（共 {pages} 页，用户的手写保留）：{updated}。平板上改过的页会标出改动处，可对比旧版。{remind}"
+IMPORT_DONE = "已导入：《{title}》，共 {pages} 页，{later}。"
+FETCH_FAILED = "没取到：{error}"
+NO_QUESTIONS = "缺少 questions"
+CONFIRM_FAILED = "没问成：{error}"
+CONFIRM_OFFLINE = "平板现在没打开草稿纸：确认卡片已经留在那一页，用户打开后回答会出现在 ink_wait 等到的结果里。"
+CONFIRM_WAIT_FAILED = "没等到回答：{error}。先按你的理解继续，并在回复里标明哪处是推测的。"
+CARD_WAIT_FAILED = "没等到回答（{error}）。{pending}"
+EDIT_WAIT_FAILED = "没等到用户选（{error}）。{pending}"
+ASK_NEED_ONE = "要给 question（要用户回答的一句话）或 result（纸上放不下的结果）"
+ASK_ONLY_ONE = "question 和 result 只给一个：问问题和给结果分两张卡片"
+ASK_TOO_MANY = "options 最多 4 个"
+ASK_FAILED = "没发成：{error}"
+ASK_OFFLINE = "平板现在没打开草稿纸，卡片没发出去：改在对话里问用户。"
+RESULT_OFFLINE = "平板现在没打开草稿纸，卡片没发出去：把结果直接写在对话里。"
+RESULT_SHOWN = "结果卡片已经显示在平板顶上，用户看完点「知道了」它就消失；不用等。"
+EDIT_NO_PATH = "缺少 path（要改的那个原文件）"
+EDIT_BAD_MODE = "mode 只能是 overwrite（覆盖原文件）或 saveas（另存一份）；不知道用户要哪种就不填，在平板上问"
+EDIT_FAILED = "没办成：{error}"
+IMG_TOO_BIG = "太大（{mb:.1f} MB）"
+IMG_ENOUGH = "这次附的图已经够多"
+DROPPED_HEAD = "\n\n（下面 {n} 张图没有附在结果里：能读本机文件的，按路径读；读不了的，在对话里告诉用户哪几张没看到。）\n"
+DROPPED_ROW = "- {path}：{why}"
+WITHDRAWN = "这一页已被收回或改发。用 ink_wait 取下一页。"
+BAD_ARGUMENTS = "arguments 要是一个对象"
+AFTER_MORE = "\n\n还有 {n} 条在等：回完这一条再调一次 ink_wait，马上返回。"
+AFTER_NOTICE = "\n\n回完这一条就可以结束。"
+AFTER_WAKE = "\n\n回完这一条就结束这一轮，下次会有新消息叫你来取。"
+AFTER_WAIT = "\n\n回完这一条，用户没让你停，就再调 ink_wait 等下一页。"
+# 英文时每页的结果末尾加的一句（fccd808 用户自己加的，中文时没有）
+USE_ENGLISH = "\n\nUse English on the page and in chat unless the user asks for another language."
+
+# 上面这些给 AI 的话的英文（2026-12-13）：按常量名查，占位符和中文一样（tests/test_en_mcp.py 守着）；缺了的退回中文，不报错。
+# 照中文直译（fccd808 原有的英文按中文重新对过，改过的几句见那一批的报告）；标记用 [ThinkPaper]、[ThinkPaper: answer]（CONVENTIONS.md）。
+EN = {
+    "WAKE_MESSAGE": ("[ThinkPaper] The user sent a new page or a card answer from the tablet. Call ink_wait to get it; "
+                     "it returns right away, with the images attached to the result. Follow the ThinkPaper rules when "
+                     "reading it, and use ink_reply when you need to write back. Once you have fetched and answered what is "
+                     "waiting, end this turn; you do not need to call ink_wait again to wait."),
+    "CONNECTED": ("ThinkPaper is connected. When the user taps AI on the tablet to send a page, a new message starting with "
+                  "[ThinkPaper] will ask you to call ink_wait to get it. No need to wait now; you can end this turn."),
+    "CONNECT_HEAD": "ThinkPaper is connected ({ai}, folder \"{label}\").",
+    "TABLET_OPEN": "ThinkPaper is open on the tablet.",
+    "TABLET_CLOSED": "ThinkPaper is not open on the tablet now.",
+    "TARGET_HERE": "The notebook open on the tablet, \"{nb}\", sends to this session.",
+    "TARGET_LOCAL": "The notebook open on the tablet is set to Local only and is not sent to AI.",
+    "TARGET_UNSET": ("The notebook open on the tablet has no session chosen to send to yet: ask the user to tap "
+                     "the small button left of AI on the tablet and choose this session."),
+    "TARGET_OTHER": ("The notebook open on the tablet does not send to this session now: to send here, ask the user to tap "
+                     "the small button left of AI on the tablet and change the choice."),
+    "CONNECT_QUEUED": ("{n} pages are waiting: call ink_wait now to get them (it returns right away), follow the rules when "
+                       "reading them, and write back with ink_reply; once you have fetched them, end this turn."),
+    "CONNECT_WAKE": ("No pages are waiting now. Later, when the user taps AI to send a page, a new message starting with "
+                     "[ThinkPaper] will ask you to call ink_wait to get it. You can end this turn."),
+    "WRONG_THREAD": ("This ThinkPaper connection already belongs to another Codex session. Restart the MCP connection "
+                     "in the current session, then say \"connect ThinkPaper\"."),
+    "WAKE_REFUSED": "Last time a page was sent, ThinkPaper could not wake this session.",
+    "WAKE_UNLIKELY": "Judging by the session ID, ThinkPaper may not be able to wake this session.",
+    "WAKE_ADVICE": ("For ThinkPaper to wake the session automatically, open the session in local Codex mode. You can also "
+                    "keep using this one: after sending a page, say \"check ThinkPaper\" and the page will be fetched."),
+    "CONNECT_MANUAL": ("No pages are waiting now. When the user finishes writing, they will tell you here (or type /ink again); "
+                       "call ink_wait then to get it. There is no need to sit waiting now, unless the user explicitly asks you "
+                       "to wait. You can end this turn."),
+    "CONFIRM_LATE": "Waited about 45 seconds; the user has not answered yet, and the confirmation card is still on the tablet.",
+    "ASK_PENDING": ("The user has not answered yet; the card stays on the tablet. Do not choose for the user, "
+                    "and do not go ahead with any of the options."),
+    "EDIT_PENDING": ("The user has not chosen yet; the card stays at the top of the tablet. Do not touch this file yet; "
+                     "once the choice arrives, call ink_edit again with mode as stated there."),
+    "CARD_WAKE": "When the user answers, a new message will ask you to call ink_wait to get it; stop this turn here.",
+    "CONFIRM_GUESS": "Go on with your own understanding for now, and mark in your reply which parts are guesses.",
+    "CONFIRM_WAKE": "If the user answers later, a new message will ask you to call ink_wait to get it.",
+    "CARD_WAIT": "Call ink_wait to receive the answer that comes later, and do what the result says.",
+    "OFFLINE": ("The ThinkPaper server is not running (cannot connect). Ask the user to start it on the computer: "
+                "run start.bat in the inkthink folder inside the ThinkPaper folder. Once it starts, this will connect "
+                "automatically; call again then. Until then, there is no need to keep retrying."),
+    "OFFLINE_MAC_LINUX": ("The ThinkPaper server is not running (cannot connect). Ask the user to start it on the computer: "
+                          "in a terminal, go to the inkthink folder inside the ThinkPaper folder and run "
+                          ".venv/bin/python launch.py. Once it starts, this will connect automatically; call again then. "
+                          "Until then, there is no need to keep retrying."),
+    "NOTHING_YET": ("No new submission yet (waited {n} seconds). To keep waiting, call ink_wait again. "
+                    "If the user said something in the session, answer the user first."),
+    "NO_PENDING": "No pages are waiting now.",
+    "CRASHED": "The ThinkPaper MCP server hit an error and did not finish this action.",
+    "LATE_HEAD": ("[ThinkPaper: answer] The call that was waiting for the card answer did not get the answer to you. "
+                  "The user answered on the tablet like this:\n"),
+    "INTRO": ("These are the ThinkPaper tools: in ThinkPaper on the tablet, the user writes, draws, and circles things with "
+              "a pen, and taps AI to send a page to this session; you write your answer back on the page in blue ink. "
+              "When the user types /ink or ink, or says \"connect ThinkPaper\", \"link ThinkPaper\" or \"check ThinkPaper\", "
+              "call ink_connect. When the user says \"wait for what I write on ThinkPaper\", when you get a [ThinkPaper] "
+              "message asking you to fetch, or when ink_connect says pages are waiting, call ink_wait. "
+              "The pages and images sent are in the result; follow the rules below when reading them, and write back on "
+              "the page with ink_reply. The result tells you whether more is waiting, and whether you can end this turn or "
+              "should call again to keep waiting. A \"message\" in the rules below means the result returned by "
+              "ink_wait (or ink_snapshot, ink_scan)."),
+    "RULES_HEAD": ("(This is the first time this session receives something from ThinkPaper: the fixed ThinkPaper rules "
+                   "come first; they will not be attached again.)\n"),
+    "RULES_SEP": "\n\n-------- What was sent this time --------\n\n",
+    "LANGUAGE_BAD": "language must be en or zh",
+    "CONNECT_CHECKING": ("Still checking whether Codex can be reminded automatically. If nothing happens after a page is sent, "
+                         "please say \"check ThinkPaper\"."),
+    "CONNECT_NO_CLI": ("No usable Codex command line was found. Please check its path and version (at least 0.149) "
+                       "and reopen the connection. You can also say \"check ThinkPaper\" after sending a page."),
+    "STATUS_FAILED": "Could not get the ThinkPaper connection status.",
+    "REPLY_FAILED": "Not written: {error}",
+    "REPLY_DONE": "Written to ThinkPaper: {page}, {count} items{later}",
+    "REPLY_LATER": " (ThinkPaper is not open on the tablet now; they will appear the next time that page is opened)",
+    "NO_PATH": "path is missing",
+    "SHOW_FAILED": "Not pushed: {error}",
+    "PUSH_BOOK": "Pushed",
+    "SHOW_LATER": "a notice will pop up on the tablet",
+    "SHOW_LATER_OFFLINE": "ThinkPaper is not open on the tablet now; once it is opened, the page is in the notebook \"{book}\"",
+    "SHOW_DONE": ("Pushed to the tablet: \"{title}\" (page {no} of \"{book}\"); {later}. After the user marks it up and "
+                  "taps AI to send it back, receive it with ink_wait."),
+    "IMPORT_FAILED": "Not imported: {error}",
+    "IMPORT_LATER_OFFLINE": "ThinkPaper is not open on the tablet now; once it is opened, it is in the notebook list at the top left",
+    "IMPORT_UPDATED": ("Updated \"{title}\" in place ({pages} pages; the user's handwriting is kept): {updated}. "
+                       "On the tablet, changed pages show where the changes are, and can be compared with the old "
+                       "version.{remind}"),
+    "IMPORT_DONE": "Imported: \"{title}\", {pages} pages; {later}.",
+    "FETCH_FAILED": "Could not get it: {error}",
+    "NO_QUESTIONS": "questions is missing",
+    "CONFIRM_FAILED": "Could not ask: {error}",
+    "CONFIRM_OFFLINE": ("ThinkPaper is not open on the tablet now: the confirmation card stays on that page, and once the user "
+                        "opens it, the answer will show up in a result that ink_wait gets."),
+    "CONFIRM_WAIT_FAILED": ("No answer came: {error}. Go on with your own understanding for now, and mark in your reply which "
+                            "parts are guesses."),
+    "CARD_WAIT_FAILED": "No answer came ({error}). {pending}",
+    "EDIT_WAIT_FAILED": "The user's choice did not come ({error}). {pending}",
+    "ASK_NEED_ONE": "Give question (one sentence for the user to answer) or result (a result that does not fit on the page)",
+    "ASK_ONLY_ONE": "Give only one of question and result: a question and a result go on two separate cards",
+    "ASK_TOO_MANY": "options can have at most 4 items",
+    "ASK_FAILED": "Not sent: {error}",
+    "ASK_OFFLINE": "ThinkPaper is not open on the tablet now, so the card was not sent: ask the user in the session instead.",
+    "RESULT_OFFLINE": "ThinkPaper is not open on the tablet now, so the card was not sent: write the result directly in the session.",
+    "RESULT_SHOWN": ("The result card is now shown at the top of the tablet; it disappears once the user reads it and taps Got it. "
+                     "No need to wait."),
+    "EDIT_NO_PATH": "path is missing (the original file to change)",
+    "EDIT_BAD_MODE": ("mode can only be overwrite (overwrite the original file) or saveas (save a copy); if you do not know "
+                      "which one the user wants, leave it out and ask on the tablet"),
+    "EDIT_FAILED": "Not done: {error}",
+    "IMG_TOO_BIG": "too large ({mb:.1f} MB)",
+    "IMG_ENOUGH": "enough images are already attached this time",
+    "DROPPED_HEAD": ("\n\n(The {n} images below are not attached to the result: if you can read local files, read them by path; "
+                     "if you cannot, tell the user in the session which ones you did not see.)\n"),
+    "DROPPED_ROW": "- {path}: {why}",
+    "WITHDRAWN": "This page was withdrawn or sent elsewhere. Use ink_wait to get the next page.",
+    "BAD_ARGUMENTS": "arguments must be an object",
+    "AFTER_MORE": "\n\n{n} more are waiting: after you answer this one, call ink_wait again; it returns right away.",
+    "AFTER_NOTICE": "\n\nAfter you answer this one, you can stop.",
+    "AFTER_WAKE": "\n\nAfter you answer this one, end this turn; next time a new message will ask you to fetch.",
+    "AFTER_WAIT": "\n\nAfter you answer this one, if the user has not told you to stop, call ink_wait again to wait for the next page.",
+}
+
+
+# 数量是 1 时的英文（2026-12-14，审查查出「1 pages are waiting」）：键是 EN 里带数量的那几条，占位符不多于 EN 那条
+# （tests/test_en_review_fixes.py 守着）；只在 lang 是 en、数量是 1 时用（say_n）。中文不分单复数，不动。
+EN_ONE = {
+    "CONNECT_QUEUED": ("{n} page is waiting: call ink_wait now to get it (it returns right away), follow the rules when "
+                       "reading it, and write back with ink_reply; once you have fetched it, end this turn."),
+    "NOTHING_YET": ("No new submission yet (waited {n} second). To keep waiting, call ink_wait again. "
+                    "If the user said something in the session, answer the user first."),
+    "REPLY_DONE": "Written to ThinkPaper: {page}, {count} item{later}",
+    "IMPORT_UPDATED": ("Updated \"{title}\" in place ({pages} page; the user's handwriting is kept): {updated}. "
+                       "On the tablet, changed pages show where the changes are, and can be compared with the old "
+                       "version.{remind}"),
+    "IMPORT_DONE": "Imported: \"{title}\", {pages} page; {later}.",
+    "DROPPED_HEAD": ("\n\n(The image below is not attached to the result: if you can read local files, read it by path; "
+                     "if you cannot, tell the user in the session that you did not see it.)\n"),
+    "AFTER_MORE": "\n\n{n} more is waiting: after you answer this one, call ink_wait again; it returns right away.",
+}
+
+
+def say(name, lang="zh"):
+    """按名字取一句给 AI 的话：lang 是 "en" 时取 EN[name]，EN 里没有就退回中文（不报错）；别的都是本文件里那个常量的原值。"""
+    zh = globals()[name]
+    return EN.get(name, zh) if lang == "en" else zh
+
+
+def is_one(n):
+    try:
+        return not isinstance(n, bool) and int(n) == 1
+    except (TypeError, ValueError):
+        return False
+
+
+def say_n(name, n, lang="zh"):
+    """带数量 n 的一句：英文、n 是 1 时取 EN_ONE[name]（单数），别的同 say。"""
+    if lang == "en" and name in EN_ONE and is_one(n):
+        return EN_ONE[name]
+    return say(name, lang)
+
+
+def text_lang(text):
+    """一段服务拼好的消息（页、快照、整本……）是哪种语言：看开头的标记，[ThinkPaper 是英文、【草稿纸 是中文（照 agybridge.common.text_lang）；
+    认不出返回 None（调用的地方再用 Link.lang()）。2026-12-14：页的正文按服务拼它那一刻的语言，Codex 加的结尾、for_ai 改写跟着它走。"""
+    head = str(text or "").lstrip()[:12]
+    if head.startswith("[ThinkPaper"):
+        return "en"
+    if head.startswith("【草稿纸"):
+        return "zh"
+    return None
+
+
+def joined(parts, lang="zh"):
+    """几句接成一段：中文直接接（和原来一样）；英文句子之间隔一个空格。"""
+    parts = [p for p in parts if p]
+    if lang != "en":
+        return "".join(parts)
+    out = ""
+    for p in parts:
+        out = p if not out else (out + p if out[-1].isspace() or p[0].isspace() else out + " " + p)
+    return out
+
 
 def log(msg):
     """日志只写 stderr（stdout 只能有 MCP 消息）。不写访问码、地址、配置里的东西。"""
@@ -142,11 +355,126 @@ def log(msg):
 
 # ---------------------------------------------------------------- 给 AI 的文字
 
-def for_ai(text, attached=False):
+# for_ai 的英文改写（2026-12-13）：英文消息、规矩里「用 Read 工具看图」「作为一条新消息送来」的几种写法。只认带动词的整句说法
+# （use / using / with + Read），单独的 Read（路径、书名、用户写的字）不动。tests/test_en_mcp.py 守着几种写法。
+_EN_READ_IMAGES = re.compile(r"\b([Ff]irst )?([Uu]se|[Uu]sing) (?:the )?Read(?: tool)? to (view|look at|read|open|check) "
+                             r"(th(?:is|ese) (?:(?:\d+|one|two|three|four|five|six) )?(?:images?|pictures?))(?: \((\d+)\))?")
+_EN_READ_PAGES = re.compile(r"\b([Oo]ne image per page)(,|;)? (?:[Uu]se|[Uu]sing|[Rr]ead them with|[Vv]iew them with) "
+                            r"(?:the )?Read(?: tool)?(?: to (?:view|read|look at) them)?( page by page)?")
+_EN_READ_LISTED = re.compile(r"\b([Ff]irst )?([Uu]se|[Uu]sing) (?:the )?Read(?: tool)? to (view|look at|read|open|check) "
+                             r"(the images listed in the message)")
+_EN_NEW_MESSAGE = re.compile(r"\b(?:will )?(?:arrive|arrives|come|comes|be sent|is sent|are sent|be delivered|is delivered)"
+                             r"(?: to you)?(?: in the chat)? as a new message,? \(?(?:starting with |that starts with )?"
+                             r"(\[ThinkPaper[^\]]*\])\)?")
+_EN_READ_LEFT = re.compile(r"\b([Uu]se|[Uu]sing) (?:the )?Read(?: tool)? to (\w)|,? (?:with|using) (?:the )?Read(?: tool)?\b")
+EN_ATTACHED = " (attached after this result, in the order listed below; if you can read local files, you can also open them by path)"
+EN_ATTACHED_PAGES = ("{0}{1} view them page by page (the image of each page is attached after this result, in page order; "
+                     "if you can read local files, you can also open them by path)")
+EN_LISTED = "{0} (the results of ink_wait and the other tools attach these images and also give their paths)"
+EN_NEW_MESSAGE = "will reach you through ink_wait (starting with {0}; collect it as the tool result says)"
+
+
+def _cap(word, like):
+    return word[:1].upper() + word[1:] if like[:1].isupper() else word
+
+
+def _en_images(m):
+    """「use Read to view these images (3)」→「view these 3 images (attached after …)」：张数挪到名词前面，括号里只说附在哪
+    （2026-12-14：以前张数的括号留在后面，两个括号挨着）。"""
+    what = m[4] if not m[5] else "this image" if m[5] == "1" else f"these {m[5]} images"
+    return (m[1] or "") + _cap(m[3], "" if m[1] else m[2]) + " " + what + EN_ATTACHED
+
+
+def _for_ai_en(t, attached):
+    if attached:
+        t = _EN_READ_IMAGES.sub(_en_images, t)
+        t = _EN_READ_PAGES.sub(lambda m: EN_ATTACHED_PAGES.format(m[1], m[2] or ","), t)
+    t = _EN_READ_LISTED.sub(lambda m: (m[1] or "") + _cap(m[3], "" if m[1] else m[2]) + " " + EN_LISTED.format(m[4]), t)
+    t = _EN_NEW_MESSAGE.sub(lambda m: EN_NEW_MESSAGE.format(m[1]), t)
+    return _EN_READ_LEFT.sub(lambda m: _cap(m[2], m[1]) if m[1] else "", t)
+
+
+# 只改我们自己写的那几句（2026-12-14，外部审查第 7 条）：工具结果里夹着用户的字（卡片上点的选项、问题、书名、文件夹名、路径、页上的字），
+# 整段套上面那几条正则会把选项 Open with Read 改成 Open。所以工具结果只在对上英文模板（会被 _for_ai_en 改到的那几条，从英文表里自动挑）
+# 的地方改，模板里填进去的值先换成占位（纯数字的张数不换：它要挪到名词前面），改完换回来；别处一字不动。
+_HOLE = re.compile("(\\d+)")
+_en_rewritable = None
+
+
+def _hole(i):
+    return f"{i}"
+
+
+def _walk_texts(v):
+    if isinstance(v, str):
+        yield v
+    elif isinstance(v, dict):
+        for x in v.values():
+            yield from _walk_texts(x)
+    elif isinstance(v, (list, tuple)):
+        for x in v:
+            yield from _walk_texts(x)
+
+
+def _template_pattern(s):
+    """一条英文模板 → 正则：字面照原样，中间的占位符 → (.+?)；打头、收尾的占位符不算进去（填的值整个在对上的那段外面，不改）。"""
+    try:
+        parts = list(string.Formatter().parse(s))
+    except ValueError:
+        return None, ""
+    out, masked = "", ""
+    for i, (lit, field, _, _) in enumerate(parts):
+        out += re.escape(lit)
+        masked += lit
+        if field is not None:
+            masked += _hole(0)
+            if out and i < len(parts) - 1:
+                out += "(.+?)"
+    return (re.compile(out) if out else None), masked
+
+
+def en_rewritable():
+    """会被 _for_ai_en 改到的英文模板（prompt_en.EN 和本文件的 EN、EN_ONE 里挑），编好的正则，第一次用时算。"""
+    global _en_rewritable
+    if _en_rewritable is None:
+        found = []
+        for s in dict.fromkeys(list(_walk_texts(prompt.EN)) + list(_walk_texts(EN)) + list(_walk_texts(EN_ONE))):
+            pat, masked = _template_pattern(s)
+            if pat is not None and any(_for_ai_en(masked, a) != masked for a in (False, True)):
+                found.append(pat)
+        _en_rewritable = found
+    return _en_rewritable
+
+
+def _for_ai_en_ours(t, attached):
+    """工具结果（夹着用户的字）的英文改写：只改对上 en_rewritable() 的那几段，填进去的值原样（见上面的说明）。"""
+    spans = sorted((m.span() + (m,) for pat in en_rewritable() for m in pat.finditer(t)), key=lambda x: (x[0], -x[1]))
+    out, at = [], 0
+    for start, end, m in spans:
+        if start < at:
+            continue  # 和前一段叠着：不改
+        values = {}
+        seg = t[start:end]
+        for i in range(len(m.groups()), 0, -1):  # 从后往前换，前面的下标不变
+            v = m[i]
+            if not v.isdigit():
+                values[i] = v
+                seg = seg[:m.start(i) - start] + _hole(i) + seg[m.end(i) - start:]
+        seg = _HOLE.sub(lambda h: values[int(h[1])], _for_ai_en(seg, attached))
+        out += [t[at:start], seg]
+        at = end
+    out.append(t[at:])
+    return "".join(out)
+
+
+def for_ai(text, attached=False, lang="zh", ours=False):
     """服务拼的消息、固定规则里写的是 Claude Code 的说法：工具名带 mcp__inkpad__ 前缀、「用 Read 看图」。经这里出去的去掉前缀；
     图附在结果里的，「用 Read 看」那几处改成说图附在后面（能读本机文件的照样可以按路径读）；「作为一条新消息送来」改成经 ink_wait 收。
-    prompt.py 给 Claude 的原文不动。"""
+    prompt.py 给 Claude 的原文不动。lang 是 "en" 时按英文的说法改写（_for_ai_en），中文的改写一字不动。
+    ours：text 是工具结果、夹着用户的字——英文的改写只改对上我们英文模板的那几段（_for_ai_en_ours）；固定规则整段都是我们写的，不用。"""
     t = str(text or "").replace("mcp__inkpad__", "")
+    if lang == "en":
+        return _for_ai_en_ours(t, attached) if ours else _for_ai_en(t, attached)
     if attached:
         t = re.sub(r"先用 ?Read ?看这(\S{1,3})张图：",
                    r"先看这\1张图（附在这条结果后面，次序和下面列的一样；能读本机文件的也可以按路径读）：", t)
@@ -158,13 +486,13 @@ def for_ai(text, attached=False):
     return re.sub(r"用 ?Read ?", "", t)
 
 
-def rules():
-    """固定规则（和插件放进系统提示的同一份），工具名去掉前缀。"""
-    return for_ai(prompt.protocol())
+def rules(lang="zh"):
+    """固定规则（和插件放进系统提示的同一份），工具名去掉前缀。lang：这个对话定下的语言（Link.lang）。"""
+    return for_ai(prompt.protocol(lang=lang), lang=lang)
 
 
-def instructions():
-    return INTRO + "\n\n" + rules()
+def instructions(lang="zh"):
+    return say("INTRO", lang) + "\n\n" + rules(lang)
 
 
 AGY_NAME = re.compile(r"(?<![a-z0-9])agy(?![a-z0-9])")
@@ -277,7 +605,7 @@ def run_codex(path, args, *, version=False):
         env = dict(os.environ, INKPAD_CODEX_CMD=path)
         words = " ".join(f'"{a}"' for a in args)
         command = f'"{cmd}" /d /v:off /s /c ""%INKPAD_CODEX_CMD%" {words}"'
-    return subprocess.run(command, env=env, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    return subprocess.run(command, env=env, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE,
                           stdout=subprocess.PIPE if version else subprocess.DEVNULL,
                           timeout=QUEUE_TIMEOUT_S,
                           creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
@@ -302,7 +630,10 @@ class Link:
         self.online = None  # 还没试过：第一次连上或连不上都记一笔日志
         self.registered_ai = None  # 当前编号上次登记用的 AI 名字
         self.ink = False  # 这个对话调过 ink_connect，以后重新登记也带上
-        self.language = "zh"  # Local to this connection, independent of the tablet UI.
+        # AI 读的话用什么语言（2026-12-13 改了次序）：language 是这个对话明说的（ink_connect 的 language；没明说是 None），
+        # 明说的经 hello 的 lang 报给服务；server_lang 是服务回话（hello、status）里的 aiLang。定下的语言见 lang()
+        self.language = None
+        self.server_lang = None
         self.about = ""  # 最近一次接上时模型给的概括，重新登记时也报给平板
         self.connecting = set()  # 正在办的 ink_connect 调用（见 tool_started、wake_if_idle）
         self.registration = threading.RLock()  # 换编号、登记、取页、退出按顺序办，读输入的线程不用这把锁
@@ -321,9 +652,9 @@ class Link:
         self.probe_started = False
         self.codex_version = None  # None 还没查到结果，空元组表示已经查过、不能用
         self.deferred = False   # 查版本期间收到了投递，查完再看是否还要叫
-        self.wake_pending = None  # 最近一次叫醒；AI 来调连接以外的工具就清掉
+        self.wake_pending = None  # 最近一次叫醒；AI 来取页时清掉
         self.wake_count = 0
-        self.wake_results = {}  # 对话编号 -> (第几次叫醒，是否排成功)，只在这个进程里记
+        self.wake_results = {}  # 对话编号 -> (第几次叫醒，给用户的提示，成功时为空)，只在这个进程里记
         self.active_calls = set()
         self.done_after = None  # 当前页已写回，最后一个草稿纸工具结束后开始计时
         self.stop = threading.Event()
@@ -332,8 +663,27 @@ class Link:
         self.lock = threading.Lock()
         self.settling = threading.Lock()  # 一页的结果写给客户端到向服务确认完这一段（见 McpServer.run_tool、round_over）
 
-    def message(self, text):
-        return ENGLISH[text] if self.language == "en" else text
+    def lang(self):
+        """定下的语言：明说的 → 服务回话里的 aiLang → "zh"。"""
+        return self.language or self.server_lang or "zh"
+
+    def note_lang(self, data):
+        """服务回话（hello、status、取到页的 poll）里的 aiLang 记下来。"""
+        if isinstance(data, dict) and data.get("aiLang") in prompt.LANGS:
+            self.server_lang = data["aiLang"]
+
+    def startup_lang(self):
+        """还没 ink_connect 就要定语言的地方（initialize 的 instructions、tools/list）：明说过的 → 服务 /bridge/ping 的 aiLang
+        （等得很短，连不上就算了）→ "zh"。"""
+        if self.language:
+            return self.language
+        r = self.bridge.call("GET", "/bridge/ping", timeout=PING_LANG_S)
+        lang = r.data.get("aiLang") if r.ok else None
+        return lang if lang in prompt.LANGS else "zh"
+
+    def message(self, name, n=None):
+        """按名字取一句给 AI 的话，用这个对话定下的语言（EN 里没有的退回中文，不报错）。n：句子里的数量（英文按它分单复数，见 say_n）。"""
+        return say(name, self.lang()) if n is None else say_n(name, n, self.lang())
 
     def wants_wake(self):
         return self.wake == "auto" and self.client_ai in ("", "Codex") and bool(self.thread_id) and self.turn_trigger != "exec"
@@ -353,13 +703,13 @@ class Link:
                 return ""
             result = self.wake_results.get(sid)
             if result is not None:
-                return "" if result[1] else self.message(WAKE_REFUSED) + self.message(WAKE_ADVICE)
+                return "" if not result[1] else joined([self.message("WAKE_REFUSED"), self.message("WAKE_ADVICE")], self.lang())
             try:
                 work_like = uuid.UUID(sid).version == 8
             except ValueError:  # 编号不是这种写法（比如还没换成真编号的临时号）：不猜
                 work_like = False
             if self.wake == "auto" and self.turn_trigger != "exec" and work_like:
-                return self.message(WAKE_UNLIKELY) + self.message(WAKE_ADVICE)
+                return joined([self.message("WAKE_UNLIKELY"), self.message("WAKE_ADVICE")], self.lang())
             return ""
 
     def tool_started(self, call, meta, name=None):
@@ -370,7 +720,13 @@ class Link:
         agy_conv = meta.get(AGY_CONV_KEY)
         with self.cond:
             old = self.thread_id
-            self.thread_id = thread_id if isinstance(thread_id, str) and THREAD_ID.fullmatch(thread_id) else ""
+            valid = thread_id if isinstance(thread_id, str) and THREAD_ID.fullmatch(thread_id) else ""
+            # 取页、写回和叫醒必须指向同一个对话。拒绝时连正在排的提醒也不能清掉。
+            if (not self.is_agy and self.client_ai in ("", "Codex") and valid
+                    and self.conversation_sid and valid.lower() != self.conversation_sid):
+                log("拒绝来自别的对话编号的草稿纸调用")
+                return False
+            self.thread_id = valid
             self.turn_trigger = turn.get("turn_trigger") if isinstance(turn, dict) else None
             candidate = ""
             if self.is_agy:
@@ -394,11 +750,13 @@ class Link:
                     self.deferred = False
                     self.done_after = None
                 self.active_calls.add(call)
-                self.wake_pending = None
+                if name == "ink_wait":
+                    self.wake_pending = None
             if self.wants_wake() and not self.probe_started:
                 self.probe_started = True
                 threading.Thread(target=self.probe_codex, name="inkpad-version", daemon=True).start()
             self.cond.notify_all()
+            return True
 
     def connect_finished(self, call):
         with self.cond:
@@ -456,30 +814,36 @@ class Link:
                              name="inkpad-queue", daemon=True).start()
 
     def queue_message(self, thread_id, attempt):
-        args = ["queue", "--thread=" + thread_id, "--message=" + self.message(WAKE_MESSAGE)]
+        args = ["queue", "--thread=" + thread_id, "--message=" + self.message("WAKE_MESSAGE")]
         if self.codex_version >= (0, 166, 0):
             args.append("--resume")
+        notice = WAKE_REFUSED + WAKE_ADVICE
         try:
             result = run_codex(self.codex, args)
-            with self.cond:
-                sid = thread_id.lower()
-                previous = self.wake_results.get(sid)
-                if previous is not None and previous[0] > attempt:
-                    return  # 较新的叫醒已经有结果了
-                self.wake_results[sid] = (attempt, result.returncode == 0)
-            if result.returncode == 0:
-                return  # 排进对话只算叫过；只有 ink_wait 的结果写出后才确认投递。
-            log(f"叫醒消息没排进去（退出码 {result.returncode}），投递留着")
+            # 0.170 的 --resume 失败仍返回 0。只认明确的警告，不转发可能含私密信息的 stderr。
+            if result.returncode != 0:
+                log(f"叫醒消息没排进去（退出码 {result.returncode}），投递留着")
+            else:
+                notice = ""
+                if "--resume" in args and RESUME_WARNING in (result.stderr or b"").lower():
+                    # 正在运行的桌面对话仍可消费已排好的提醒。保持 queued，等实际取页确认。
+                    log("提醒已排队，Codex 报告恢复警告，等待对话取页")
         except subprocess.TimeoutExpired:
             log("排叫醒消息超时，投递留着")
-        except Exception:  # noqa: BLE001 - 这一次没叫成，投递留着
+        except Exception:  # noqa: BLE001
             log("没能运行 Codex 排叫醒消息，投递留着")
         with self.cond:
+            sid = thread_id.lower()
+            previous = self.wake_results.get(sid)
+            if previous is not None and previous[0] > attempt:
+                return
+            self.wake_results[sid] = (attempt, notice)
+            if not notice or self.wake_pending != attempt:
+                return
+            self.wake_pending = None
             if not os.path.isfile(self.codex):
                 self.codex_version = ()
                 log("已找不到 Codex，这次用 ink_wait 等")
-            if self.wake_pending == attempt:
-                self.wake_pending = None
             # 只报手边还没交给 AI 的页（已经交到 AI 手里、等确认的不算没送到）。本地暂存的卡片回答没有 sid。
             # 取出清单就放开锁，报进展不能挡住 ink_wait。
             pending = [item for item in self.inbox if item.sid]
@@ -530,8 +894,11 @@ class Link:
                        "ai": ai, "started": self.started, "ink": self.ink}
             if self.about:
                 payload["hint"] = self.about
+            if self.language:  # 这个对话明说的语言（没明说不带：服务按 config、平板定）
+                payload["lang"] = self.language
             r = self.bridge.call("POST", "/bridge/hello", payload, timeout=10)
             if r.ok:
+                self.note_lang(r.data)
                 # 回话里还有访问码、地址、二维码：一概不碰，只取投递的文件夹
                 self.subdir = str(r.data.get("submissionsDir") or "")
                 self.registered_ai = ai
@@ -594,7 +961,8 @@ class Link:
         """向服务报到并取一条。返回服务这次给没给投递（给了的不一定是新的：已在手边的不再收，交过的只补确认）。"""
         sid = self.sid
         self.discard_withdrawn()
-        r = self.bridge.call("GET", "/bridge/poll?sid=" + urllib.parse.quote(sid) + "&ack=1", timeout=15)
+        # aiLang=1：没有页的回话里也带这个对话此刻的语言（平板换了语言、还没交页时，ink_wait 等不到那句和本地的回话也跟上）
+        r = self.bridge.call("GET", "/bridge/poll?sid=" + urllib.parse.quote(sid) + "&ack=1&aiLang=1", timeout=15)
         if r.offline:
             self.set_online(False)
             return False
@@ -606,8 +974,13 @@ class Link:
             return False
         sub = r.data.get("submission")
         if not isinstance(sub, dict) or not sub.get("id"):
+            self.note_lang(r.data)
             return False
         sub_id = str(sub["id"])
+        # 取到页时记下语言（平板后来换了语言也跟上；在叫醒之前记下，叫醒的话和页一致）：先看页开头的标记（几台平板时页按交它的那台拼），
+        # 认不出再用服务带来的这个对话此刻的 aiLang
+        marked = text_lang(sub.get("text"))
+        self.note_lang({"aiLang": marked} if marked else r.data)
         item = Delivery(sub_id, str(sub.get("text") or ""), sid)
         with self.cond:
             again = sub_id in self.handed
@@ -703,7 +1076,7 @@ class Link:
     def stash(self, text):
         """卡片上的回答服务已经给了，可是那次调用被客户端取消了、话没送到 AI：存下来，下次 ink_wait 交给它。"""
         with self.cond:
-            self.inbox.append(Delivery(LATE + uuid.uuid4().hex[:8], LATE_HEAD + text, ""))
+            self.inbox.append(Delivery(LATE + uuid.uuid4().hex[:8], self.message("LATE_HEAD") + text, ""))
             self.wake_if_idle()
             self.cond.notify_all()
 
@@ -722,6 +1095,18 @@ TOOLS = tools_for("codex")
 _reply_schema = next(t["inputSchema"] for t in TOOLS if t["name"] == "ink_reply")
 REPLY_TYPES = _reply_schema["properties"]["items"]["items"]["properties"]["type"]["enum"]
 TOOL_NAMES = [t["name"] for t in TOOLS]
+_tools_en = None
+
+
+def tools(lang="zh"):
+    """tools/list 回的工具清单：中文是上面模块加载时算好的 TOOLS；英文读 tool_text.en.ts（第一次用到时算，之后不再读）。
+    清单在这个对话 ink_connect 之前就发出去了，之后改语言也改不到它。"""
+    global _tools_en
+    if lang != "en":
+        return TOOLS
+    if _tools_en is None:
+        _tools_en = tools_for("codex", "en")
+    return _tools_en
 
 
 def is_num(x):
@@ -782,9 +1167,10 @@ class Tools:
     def ink_connect(self, args, cancel):
         msg = self.link.message
         with self.link.registration:
-            if "language" in args:
+            # null、空串当没给（照 ink_edit 的 mode；不少客户端对没填的可选参数发 null）
+            if args.get("language") not in (None, ""):
                 if args["language"] not in ("en", "zh"):
-                    raise ToolError("language must be en or zh")
+                    raise ToolError(msg("LANGUAGE_BAD"))
                 self.link.language = args["language"]
             about = args.get("about")
             if isinstance(about, str) and (about := " ".join(about.split())[:40]):
@@ -796,30 +1182,41 @@ class Tools:
             self.link.drain()
             r = self.call("GET", "/bridge/status?sid=" + urllib.parse.quote(self.link.sid))
         if not r.ok:
-            raise ToolError("没能查到草稿纸的连接状态。")
+            raise ToolError(msg("STATUS_FAILED"))
+        self.link.note_lang(r.data)
+        lang = self.link.lang()
         # 状态还含有访问地址和访问码。只取组句所需的字段，只有发往本对话才读书名。
-        text = msg(CONNECT_HEAD).format(ai=self.link.ai, label=self.link.label)
+        parts = [msg("CONNECT_HEAD").format(ai=self.link.ai, label=self.link.label)]
         if r.data.get("tabletOnline"):
-            text += msg(TABLET_OPEN)
+            parts.append(msg("TABLET_OPEN"))
             if r.data.get("isTarget"):
-                text += msg(TARGET_HERE).format(nb=r.data.get("targetNb", ""))
+                parts.append(msg("TARGET_HERE").format(nb=r.data.get("targetNb", "")))
             elif r.data.get("targetLocal"):
-                text += msg(TARGET_LOCAL)
+                parts.append(msg("TARGET_LOCAL"))
             elif r.data.get("targetUnset"):
-                text += msg(TARGET_UNSET)
+                parts.append(msg("TARGET_UNSET"))
             else:
-                text += msg(TARGET_OTHER)
+                parts.append(msg("TARGET_OTHER"))
         else:
-            text += msg(TABLET_CLOSED)
+            parts.append(msg("TABLET_CLOSED"))
         with self.link.cond:
+            # 首次接上时版本探测可能还在跑。有页就直接交，空着时短等，避免误报能叫醒。
+            if self.link.wants_wake() and not self.link.inbox and self.link.codex_version is None:
+                self.link.cond.wait_for(lambda: self.link.codex_version is not None or self.link.inbox
+                                        or cancel.is_set(), PROBE_WAIT_S)
             n = len(self.link.inbox)
             notice = self.link.wake_notice()
+            if not notice and self.link.wants_wake() and not self.link.codex_version:
+                if self.link.codex_version is None:
+                    notice = msg("CONNECT_CHECKING")
+                else:
+                    notice = msg("CONNECT_NO_CLI")
             self.link.connecting.discard(cancel)  # 数完了：这以后到的页照常叫醒（cancel 就是 tool_started 记下的那次调用）
             if n:
-                return Out(text + notice + msg(CONNECT_QUEUED).format(n=n))
+                return Out(joined(parts + [notice, msg("CONNECT_QUEUED", n).format(n=n)], lang))
             if notice:
-                return Out(text + msg(NO_PENDING) + notice)
-            return Out(text + (msg(CONNECT_WAKE) if self.link.may_wake() else msg(CONNECT_MANUAL)))
+                return Out(joined(parts + [msg("NO_PENDING"), notice], lang))
+            return Out(joined(parts + [msg("CONNECT_WAKE") if self.link.may_wake() else msg("CONNECT_MANUAL")], lang))
 
     # -- 等平板交来的下一页（新的，插件那边由插件自己取、交进对话）
     def ink_wait(self, args, cancel):
@@ -837,8 +1234,8 @@ class Tools:
                 raise Offline()
             notice = self.link.wake_notice()
             if notice:
-                return Out(msg(NO_PENDING) + notice)
-            return Out(msg(CONNECTED) if wake else msg(NOTHING_YET).format(n=int(round(timeout))))
+                return Out(joined([msg("NO_PENDING"), notice], self.link.lang()))
+            return Out(msg("CONNECTED") if wake else msg("NOTHING_YET", int(round(timeout))).format(n=int(round(timeout))))
         # 每个进程第一次等到：固定规则附在前面（不是每家客户端都把 instructions 给模型看）
         first, self.rules_given = not self.rules_given, True
         return Out(item.text, item.text, first=first, taken=item.id)
@@ -851,42 +1248,41 @@ class Tools:
         sub = args.get("submission")
         r = self.call("POST", "/bridge/reply", self.body(submission=sub if isinstance(sub, str) and sub else None,
                                                           page=args.get("page") if is_num(args.get("page")) else None, items=items))
+        msg = self.link.message
         if not r.ok:
-            raise ToolError(f"没写成：{r.error}")
+            raise ToolError(msg("REPLY_FAILED").format(error=r.error))
         # 客户端可能一看到上一页的结果就写回，这时先等它的 ack 和 reading 都办完。
         with self.link.settling, self.link.cond:
             if self.link.may_wake() and self.link.current and (not sub or sub == self.link.current.id):
                 self.link.done_after = time.monotonic() + ROUND_IDLE_S
-        later = "" if r.data.get("tabletOnline") else "（平板现在没打开草稿纸，下次打开那一页时会出现）"
+        later = "" if r.data.get("tabletOnline") else msg("REPLY_LATER")
         notes = [s for s in r.data.get("notes") or [] if isinstance(s, str) and s]
-        if self.link.language == "en":
-            later = "" if r.data.get("tabletOnline") else " The tablet is offline. Reopen the page to see the result."
-            return Out(f"Written to {r.data.get('page', '')} ({r.data.get('count')} items).{later}"
-                       + "".join("\n" + s for s in notes))
-        return Out(f"已写到草稿纸：{r.data.get('page', '')}，共 {r.data.get('count')} 条{later}" + "".join("\n" + s for s in notes))
+        return Out(msg("REPLY_DONE", r.data.get('count')).format(page=r.data.get('page', ''), count=r.data.get('count'), later=later)
+                   + "".join("\n" + s for s in notes))
 
     def ink_show(self, args, cancel):
+        msg = self.link.message
         path = args.get("path")
         if not isinstance(path, str) or not path:
-            raise ToolError("缺少 path")
+            raise ToolError(msg("NO_PATH"))
         self.link.ensure()
         r = self.call("POST", "/bridge/show", self.body(path=self.abspath(path), page=args.get("page") if is_num(args.get("page")) else None,
                                                          title=args.get("title") if isinstance(args.get("title"), str) else None), timeout=120)
         if not r.ok:
-            raise ToolError(f"没推送成：{r.error}")
-        book = r.data.get("nbTitle") if isinstance(r.data.get("nbTitle"), str) and r.data.get("nbTitle") else "推送"
-        later = "平板上会弹出提示" if r.data.get("tabletOnline") else f"平板现在没打开草稿纸，打开后在「{book}」那本里"
+            raise ToolError(msg("SHOW_FAILED").format(error=r.error))
+        book = r.data.get("nbTitle") if isinstance(r.data.get("nbTitle"), str) and r.data.get("nbTitle") else msg("PUSH_BOOK")
+        later = msg("SHOW_LATER") if r.data.get("tabletOnline") else msg("SHOW_LATER_OFFLINE").format(book=book)
         try:
             no = int(r.data.get("page")) + 1
         except (TypeError, ValueError):
             no = "?"
-        return Out(f"已推到平板：「{r.data.get('title')}」（「{book}」第 {no} 页），{later}。"
-                   "用户圈画后点「AI」交回来，用 ink_wait 收。")
+        return Out(msg("SHOW_DONE").format(title=r.data.get('title'), book=book, no=no, later=later))
 
     def ink_import(self, args, cancel):
+        msg = self.link.message
         path = args.get("path")
         if not isinstance(path, str) or not path:
-            raise ToolError("缺少 path")
+            raise ToolError(msg("NO_PATH"))
         self.link.ensure()
         self.link.working()
         rep = args.get("replace")
@@ -894,19 +1290,19 @@ class Tools:
                                                            replace=rep if isinstance(rep, str) and rep else None, as_new=args.get("as_new") is True),
                       timeout=280)
         if not r.ok:
-            raise ToolError(f"没导入成：{r.error}")
-        later = "平板上会弹出提示" if r.data.get("tabletOnline") else "平板现在没打开草稿纸，打开后在左上角的本子列表里"
+            raise ToolError(msg("IMPORT_FAILED").format(error=r.error))
+        later = msg("SHOW_LATER") if r.data.get("tabletOnline") else msg("IMPORT_LATER_OFFLINE")
         if isinstance(r.data.get("updated"), str):
             remind = "\n" + r.data["remind"] if isinstance(r.data.get("remind"), str) and r.data.get("remind") else ""
-            return Out(f"已原地更新《{r.data.get('title')}》（共 {r.data.get('pages')} 页，用户的手写保留）：{r.data['updated']}。"
-                       f"平板上改过的页会标出改动处，可对比旧版。{remind}")
-        return Out(f"已导入：《{r.data.get('title')}》，共 {r.data.get('pages')} 页，{later}。")
+            return Out(msg("IMPORT_UPDATED", r.data.get('pages')).format(title=r.data.get('title'), pages=r.data.get('pages'),
+                                                    updated=r.data['updated'], remind=remind))
+        return Out(msg("IMPORT_DONE", r.data.get('pages')).format(title=r.data.get('title'), pages=r.data.get('pages'), later=later))
 
     def ink_snapshot(self, args, cancel):
         self.link.ensure()
         r = self.call("POST", "/bridge/snapshot", self.body(wait=15), timeout=40)
         if not r.ok:
-            raise ToolError(f"没取到：{r.error}")
+            raise ToolError(self.link.message("FETCH_FAILED").format(error=r.error))
         text = str(r.data.get("text") or "")
         return Out(text, text)
 
@@ -919,43 +1315,44 @@ class Tools:
             only_new=args.get("only_new") is True,
             region=region if isinstance(region, list) and len(region) == 2 else None), timeout=280)
         if not r.ok:
-            raise ToolError(f"没取到：{r.error}")
+            raise ToolError(self.link.message("FETCH_FAILED").format(error=r.error))
         text = str(r.data.get("text") or "")
         return Out(text, text)
 
     def ink_confirm(self, args, cancel):
+        msg, lang = self.link.message, self.link.lang()
         qs = args.get("questions")
         if not isinstance(qs, list) or not qs:
-            raise ToolError("缺少 questions")
+            raise ToolError(msg("NO_QUESTIONS"))
         self.link.ensure()
         sub = args.get("submission")
         r = self.call("POST", "/bridge/confirm", self.body(submission=sub if isinstance(sub, str) and sub else None,
                                                             page=args.get("page") if is_num(args.get("page")) else None, questions=qs), timeout=60)
         if not r.ok:
-            raise ToolError(f"没问成：{r.error}")
+            raise ToolError(msg("CONFIRM_FAILED").format(error=r.error))
         cid = str(r.data.get("id"))
         if not r.data.get("tabletOnline"):
             self.call("POST", "/bridge/confirm-wait", {"id": cid, "wait": 0, "last": True})
-            return Out("平板现在没打开草稿纸：确认卡片已经留在那一页，用户打开后回答会出现在 ink_wait 等到的结果里。"
-                       + self.card_followup(confirm=True))
+            return Out(joined([msg("CONFIRM_OFFLINE"), self.card_followup(confirm=True)], lang))
         # 共等约 45 秒（25 + 20），和插件的 waitConfirm 一样；被客户端取消了也记一下「不等了」，之后的回答经 ink_wait 收
         for k, wait in enumerate((25, 20)):
             stop = cancel.is_set()
             last = k == 1 or stop
             w = self.link.bridge.call("POST", "/bridge/confirm-wait", {"id": cid, "wait": 0 if stop else wait, "last": last}, timeout=wait + 15)
             if not w.ok:
-                return Out(f"没等到回答：{w.error}。先按你的理解继续，并在回复里标明哪处是推测的。")
+                return Out(msg("CONFIRM_WAIT_FAILED").format(error=w.error))
             if isinstance(w.data.get("text"), str):
                 return Out(w.data["text"], keep=True)  # 用户答了：这次调用要是被取消了，回答存下来经 ink_wait 交
             if last:
                 break
-        return Out(CONFIRM_LATE + self.card_followup(confirm=True))
+        return Out(joined([msg("CONFIRM_LATE"), self.card_followup(confirm=True)], lang))
 
     def card_followup(self, confirm=False):
+        msg = self.link.message
         wake = self.link.can_wake() and not self.link.wake_notice()
         if confirm:
-            return CONFIRM_GUESS + (CONFIRM_WAKE if wake else CARD_WAIT)
-        return CARD_WAKE if wake else CARD_WAIT
+            return joined([msg("CONFIRM_GUESS"), msg("CONFIRM_WAKE") if wake else msg("CARD_WAIT")], self.link.lang())
+        return msg("CARD_WAKE") if wake else msg("CARD_WAIT")
 
     def wait_card(self, path, cid, pending_text, cancel, edit=False):
         """问话卡片、「覆盖还是另存」卡片：一次最多挂 25 秒，连着等几次，共约一分半（插件的 waitAsk、waitEdit）。
@@ -970,8 +1367,8 @@ class Tools:
                 again = None if last else self.link.bridge.call("POST", path, {"id": cid, "wait": 0, "last": True}, timeout=15)
                 if again is not None and again.ok and isinstance(again.data.get("text"), str):
                     return again.data["text"], True
-                who = "用户选" if edit else "回答"
-                return f"没等到{who}（{r.error}）。{pending_text}", False
+                return self.link.message("EDIT_WAIT_FAILED" if edit else "CARD_WAIT_FAILED").format(
+                    error=r.error, pending=pending_text), False
             if isinstance(r.data.get("text"), str):
                 if not edit or not r.data.get("pending"):
                     return r.data["text"], True  # 答了（或选了、已留底或另存好）、忽略了、或卡片撤下了
@@ -981,56 +1378,59 @@ class Tools:
         return pending or pending_text, False
 
     def ink_ask(self, args, cancel):
+        msg, lang = self.link.message, self.link.lang()
         q = args.get("question").strip() if isinstance(args.get("question"), str) else ""
         res = args.get("result").strip() if isinstance(args.get("result"), str) else ""
         if not q and not res:
-            raise ToolError("要给 question（要用户回答的一句话）或 result（纸上放不下的结果）")
+            raise ToolError(msg("ASK_NEED_ONE"))
         if q and res:
-            raise ToolError("question 和 result 只给一个：问问题和给结果分两张卡片")
+            raise ToolError(msg("ASK_ONLY_ONE"))
         opts = [o for o in args.get("options") or [] if isinstance(o, str) and o.strip()] if isinstance(args.get("options"), list) else []
         if len(opts) > 4:
-            raise ToolError("options 最多 4 个")
+            raise ToolError(msg("ASK_TOO_MANY"))
         self.link.ensure()
         body = self.body(question=q, options=opts, handwrite=args.get("handwrite") is not False) if q else self.body(result=res)
         r = self.call("POST", "/bridge/ask", body)
         if not r.ok:
-            raise ToolError(f"没发成：{r.error}")
+            raise ToolError(msg("ASK_FAILED").format(error=r.error))
         if r.data.get("offline"):
-            return Out("平板现在没打开草稿纸，卡片没发出去：改在对话里问用户。" if q else "平板现在没打开草稿纸，卡片没发出去：把结果直接写在对话里。")
+            return Out(msg("ASK_OFFLINE") if q else msg("RESULT_OFFLINE"))
         if res:
-            return Out("结果卡片已经显示在平板顶上，用户看完点「知道了」它就消失；不用等。")
-        text, answered = self.wait_card("/bridge/ask-wait", str(r.data.get("id")), ASK_PENDING, cancel)
+            return Out(msg("RESULT_SHOWN"))
+        text, answered = self.wait_card("/bridge/ask-wait", str(r.data.get("id")), msg("ASK_PENDING"), cancel)
         if not answered:
-            text += self.card_followup()
+            text = joined([text, self.card_followup()], lang)
         return Out(text, text, keep=answered)  # 手写的回答：那张图附在结果里
 
     def ink_edit(self, args, cancel):
+        msg, lang = self.link.message, self.link.lang()
         path = args.get("path")
         if not isinstance(path, str) or not path:
-            raise ToolError("缺少 path（要改的那个原文件）")
+            raise ToolError(msg("EDIT_NO_PATH"))
         mode = args.get("mode") if args.get("mode") in ("overwrite", "saveas") else None
         if args.get("mode") not in (None, "") and not mode:
-            raise ToolError("mode 只能是 overwrite（覆盖原文件）或 saveas（另存一份）；不知道用户要哪种就不填，在平板上问")
+            raise ToolError(msg("EDIT_BAD_MODE"))
         self.link.ensure()
         self.link.working()
         r = self.call("POST", "/bridge/edit", self.body(path=self.abspath(path), mode=mode), timeout=120)
         if not r.ok:
-            raise ToolError(f"没办成：{r.error}")
+            raise ToolError(msg("EDIT_FAILED").format(error=r.error))
         if isinstance(r.data.get("ask"), str) and r.data.get("ask"):
-            text, answered = self.wait_card("/bridge/edit-wait", r.data["ask"], EDIT_PENDING, cancel, edit=True)
+            text, answered = self.wait_card("/bridge/edit-wait", r.data["ask"], msg("EDIT_PENDING"), cancel, edit=True)
             if not answered:
-                if text == prompt.EDIT_PENDING:
-                    text = EDIT_PENDING
-                text += self.card_followup()
+                # 服务回的「还没选」（prompt 那句，说的是插件的收法）换成这里的说法（经 ink_wait 收）。两种语言的都认
+                if text in (prompt.EDIT_PENDING, prompt.text("EDIT_PENDING", lang)):
+                    text = msg("EDIT_PENDING")
+                text = joined([text, self.card_followup()], lang)
             return Out(text, keep=answered)
         return Out(r.data.get("text") or "")
 
 
 # ---------------------------------------------------------------- 附图
 
-def attach_images(text, subdir):
+def attach_images(text, subdir, lang="zh"):
     """消息里列的图（只认草稿纸投递文件夹里的 png/jpg），读出来作为 MCP 的 image 内容附上。
-    返回 (内容列表, 没附上的 [(路径, 为什么)])。太大的、超过张数或总大小的不附，只在文字里说明。"""
+    返回 (内容列表, 没附上的 [(路径, 为什么)])。太大的、超过张数或总大小的不附，只在文字里说明（「为什么」按 lang）。"""
     if not text or not subdir:
         return [], []
     flags = re.IGNORECASE if os.name == "nt" else 0
@@ -1053,10 +1453,10 @@ def attach_images(text, subdir):
             continue
         size = os.path.getsize(real)
         if size > IMG_MAX:
-            dropped.append((p, f"太大（{size / 1048576:.1f} MB）"))
+            dropped.append((p, say("IMG_TOO_BIG", lang).format(mb=size / 1048576)))
             continue
         if len(out) >= IMG_COUNT or total + size > IMG_TOTAL:
-            dropped.append((p, "这次附的图已经够多"))
+            dropped.append((p, say("IMG_ENOUGH", lang)))
             continue
         try:
             raw = Path(real).read_bytes()
@@ -1068,11 +1468,11 @@ def attach_images(text, subdir):
     return out, dropped
 
 
-def dropped_note(dropped):
+def dropped_note(dropped, lang="zh"):
     if not dropped:
         return ""
-    rows = "\n".join(f"- {p}：{why}" for p, why in dropped)
-    return (f"\n\n（下面 {len(dropped)} 张图没有附在结果里：能读本机文件的，按路径读；读不了的，在对话里告诉用户哪几张没看到。）\n" + rows)
+    rows = "\n".join(say("DROPPED_ROW", lang).format(path=p, why=why) for p, why in dropped)
+    return say_n("DROPPED_HEAD", len(dropped), lang).format(n=len(dropped)) + rows
 
 
 # ---------------------------------------------------------------- MCP（stdio 上的 JSON-RPC 2.0）
@@ -1171,10 +1571,12 @@ class McpServer:
             self.result(mid, {})
         elif method == "tools/list":
             self.link.start()
-            self.result(mid, {"tools": TOOLS})
+            self.result(mid, {"tools": tools(self.link.startup_lang())})
         elif method == "tools/call":
             key, ev = json.dumps(mid), threading.Event()
-            self.link.tool_started(ev, params.get("_meta"), params.get("name"))
+            if not self.link.tool_started(ev, params.get("_meta"), params.get("name")):
+                self.result(mid, {"content": [{"type": "text", "text": self.link.message("WRONG_THREAD")}], "isError": True})
+                return
             self.link.start()
             self.cancels[key] = ev
             threading.Thread(target=self.run_tool, args=(mid, key, ev, params), name="inkpad-tool", daemon=True).start()
@@ -1200,7 +1602,8 @@ class McpServer:
                 self.link.done_after = None
             self.link.cond.notify_all()
         self.result(mid, {"protocolVersion": version, "capabilities": {"tools": {}},
-                          "serverInfo": {"name": NAME, "version": VERSION}, "instructions": instructions()})
+                          "serverInfo": {"name": NAME, "version": VERSION},
+                          "instructions": instructions(self.link.startup_lang())})
 
     def run_tool(self, mid, key, ev, params):
         name, args = params.get("name"), params.get("arguments")
@@ -1213,7 +1616,7 @@ class McpServer:
                 args = {}
             o, whole = None, False
             if not isinstance(args, dict):
-                res = {"content": [{"type": "text", "text": "arguments 要是一个对象"}], "isError": True}
+                res = {"content": [{"type": "text", "text": self.link.message("BAD_ARGUMENTS")}], "isError": True}
             else:
                 res, o, whole = self.call_tool(name, args, ev)
             if o is not None and o.taken:
@@ -1224,7 +1627,7 @@ class McpServer:
                         if o.first:
                             self.tools.rules_given = False
                         if not ev.is_set():
-                            self.result(mid, {"content": [{"type": "text", "text": "这一页已被收回或改发。用 ink_wait 取下一页。"}]})
+                            self.result(mid, {"content": [{"type": "text", "text": self.link.message("WITHDRAWN")}]})
                         return
                     self.settle(o, whole and not ev.is_set() and self.result(mid, res))
                 return
@@ -1262,34 +1665,38 @@ class McpServer:
             o = getattr(self.tools, name)(args, ev)
             if not isinstance(o, Out):
                 o = Out(o)
-            images, dropped = attach_images(o.images_from, self.link.subdir) if o.images_from else ([], [])
+            # 这一次结果里的话用的语言：服务拼好的消息（ink_wait 取到的页、快照、整本）按它开头的标记，Codex 加的改写、结尾跟正文一致；
+            # 别的按 Link.lang()（ink_connect 可能刚改过，所以在工具办完以后取）
+            lang = (None if name == "ink_connect" else text_lang(o.text)) or self.link.lang()
+            images, dropped = attach_images(o.images_from, self.link.subdir, lang) if o.images_from else ([], [])
             # 连接回话已经是固定措辞；书名、文件夹名里即使含有 Read 也要照原样给。
-            body = o.text if name == "ink_connect" else for_ai(o.text, attached=bool(images)) + dropped_note(dropped)
+            body = o.text if name == "ink_connect" else for_ai(o.text, attached=bool(images), lang=lang, ours=True) + dropped_note(dropped, lang)
             if o.first:
-                body = RULES_HEAD + rules() + RULES_SEP + body
+                body = say("RULES_HEAD", lang) + rules(lang) + say("RULES_SEP", lang) + body
             if o.taken:
                 with self.link.cond:
                     remaining = len(self.link.inbox)
                     notice = self.link.wake_notice()
                     wake = self.link.can_wake()
                 if remaining:
-                    body += f"\n\n还有 {remaining} 条在等：回完这一条再调一次 ink_wait，马上返回。"
+                    body += say_n("AFTER_MORE", remaining, lang).format(n=remaining)
                 elif notice:
-                    body += "\n\n回完这一条就可以结束。" + notice
+                    body += joined([say("AFTER_NOTICE", lang), notice], lang)
                 elif wake:
-                    body += "\n\n回完这一条就结束这一轮，下次会有新消息叫你来取。"
+                    body += say("AFTER_WAKE", lang)
                 else:
-                    body += "\n\n回完这一条，用户没让你停，就再调 ink_wait 等下一页。"
-                if self.link.language == "en":
-                    body += "\n\nUse English on the page and in chat unless the user asks for another language."
+                    body += say("AFTER_WAIT", lang)
+                if lang == "en":
+                    body += USE_ENGLISH
             return {"content": [{"type": "text", "text": body}] + images}, o, True
         except ToolError as e:
-            return {"content": [{"type": "text", "text": for_ai(str(e))}], "isError": True}, o, False
+            return {"content": [{"type": "text", "text": for_ai(str(e), lang=self.link.lang(), ours=True)}], "isError": True}, o, False
         except Offline:
-            return {"content": [{"type": "text", "text": OFFLINE if WINDOWS else OFFLINE_MAC_LINUX}], "isError": True}, o, False
+            return {"content": [{"type": "text", "text": self.link.message("OFFLINE" if WINDOWS else "OFFLINE_MAC_LINUX")}],
+                    "isError": True}, o, False
         except Exception:  # noqa: BLE001
             log(f"{name} 出错：" + traceback.format_exc().strip().splitlines()[-1])
-            return {"content": [{"type": "text", "text": CRASHED}], "isError": True}, o, False
+            return {"content": [{"type": "text", "text": self.link.message("CRASHED")}], "isError": True}, o, False
 
 
 def options(argv=None):

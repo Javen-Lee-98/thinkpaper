@@ -561,7 +561,10 @@ class McpServerTest(unittest.TestCase):
                 srv.handle({"method": "tools/call", "id": 2, "params": {"name": "ink_snapshot", "_meta": {"threadId": AGY_CONV_ID}}})
                 srv.handle({"method": "ping", "id": 3})
                 self.assertIn({"jsonrpc": "2.0", "id": 3, "result": {}}, out.msgs)
-                self.assertEqual(len(link.active_calls), 2)
+                self.assertEqual(len(link.active_calls), 1)
+                rejected = next(m["result"] for m in out.msgs if m.get("id") == 2)
+                self.assertTrue(rejected["isError"])
+                self.assertIn("另一个 Codex 对话", rejected["content"][0]["text"])
             finally:
                 resume.set()
             self.until(lambda: not link.active_calls, "两次工具调用没结束")
@@ -569,9 +572,9 @@ class McpServerTest(unittest.TestCase):
             self.assertEqual(self.queue_becomes(old, []), [])
             changes = [(c.args[1], c.args[2]["sid"]) for c in calls.call_args_list
                        if c.args[1] in ("/bridge/bye", "/bridge/hello", "/bridge/snapshot")]
-            self.assertEqual(changes, [("/bridge/bye", old), ("/bridge/hello", THREAD_ID), ("/bridge/snapshot", THREAD_ID)])
+            self.assertEqual(changes, [("/bridge/bye", old), ("/bridge/hello", THREAD_ID)])
         self.assertEqual([s["sid"] for s in self.sessions()], [THREAD_ID])
-        self.assertEqual(link.thread_id, AGY_CONV_ID)  # 叫醒仍按最近一次调用
+        self.assertEqual(link.thread_id, THREAD_ID)  # 不能叫醒另一个对话
 
     def test_late_initialize_and_unknown_poll_use_the_current_sid(self):
         c = self.client("--wake", "off")
@@ -712,9 +715,9 @@ class McpServerTest(unittest.TestCase):
         attach = mcp_server.attach_images
         new = []
 
-        def replace_during_attach(text, subdir):
+        def replace_during_attach(text, subdir, *rest):  # rest：语言（2026-12-13 加的）
             new.append(self.send_page(sid))
-            return attach(text, subdir)
+            return attach(text, subdir, *rest)
 
         with mock.patch.object(mcp_server, "attach_images", side_effect=replace_during_attach):
             self.run_wait(srv, 1)
@@ -826,7 +829,7 @@ class McpServerTest(unittest.TestCase):
             self.assertIn("http://主机:端口", err.getvalue(), bad)
 
     # ------------------------------------------------------------ 用假的 Codex 试叫醒
-    def fake_codex(self, version="0.170.0", code=0, queue_delay=0):
+    def fake_codex(self, version="0.170.0", code=0, queue_delay=0, warning=""):
         folder = self.proj / "假的 Codex" / version
         folder.mkdir(parents=True)
         (folder / "queue-code").write_text(str(code), encoding="ascii")
@@ -839,6 +842,7 @@ class McpServerTest(unittest.TestCase):
             "if sys.argv[1:] == ['--version']:\n"
             f"    print('codex-cli {version}')\n"
             "else:\n"
+            f"    print({warning!r}, file=sys.stderr)\n"
             f"    time.sleep({queue_delay})\n"
             "    sys.exit(int((folder / 'queue-code').read_text(encoding='ascii')))\n", encoding="utf-8")
         if os.name == "nt":
@@ -864,39 +868,101 @@ class McpServerTest(unittest.TestCase):
                 self.fail(why)
             time.sleep(0.05)
 
+    def test_wake_follows_tablet_language_switched_after_connect(self):
+        """2026-12-14（审查 A）：Codex 连上时是中文，平板后来换成英文、交页：叫醒的话和页一样是英文（取到页时记下服务回的 aiLang）。"""
+        cmd = self.fake_codex()
+        c, _ = self.connected("--codex", str(cmd))
+        self.assertIn("已接上草稿纸", text_of(c.tool("ink_connect", meta=USER_META)))
+        self.app.bridge.tablet_lang = "en"
+        self.send_page(THREAD_ID)
+        self.until(lambda: len(self.calls_to(cmd)) >= 2, "No wake message")
+        self.assertIn(mcp_server.EN["WAKE_MESSAGE"], self.calls_to(cmd)[1][2])
+
+    def test_page_marker_wins_over_poll_ailang(self):
+        """2026-12-14（审查 A、C）：几台平板时，poll 回话里的 aiLang 是这一刻的（可能跟着另一台中文平板），页是按交它的那台拼的：
+        取到页时先认页开头的标记，叫醒的话、结尾跟页一致。"""
+        srv, _ = self.inproc("--wake", "off")
+        real = srv.link.bridge.call
+
+        def other_tablet_said_zh(method, path, body=None, timeout=30.0):
+            r = real(method, path, body, timeout)
+            if path.startswith("/bridge/poll") and isinstance(r.data.get("submission"), dict):
+                r.data["aiLang"] = "zh"
+            return r
+        srv.link.bridge.call = other_tablet_said_zh
+        self.app.bridge.tablet_lang = "en"
+        sid = srv.link.sid
+        self.send_page(sid)
+        self.until(lambda: srv.link.inbox, "No page")
+        self.assertTrue(srv.link.inbox[0].text.startswith("[ThinkPaper"), srv.link.inbox[0].text[:30])
+        self.assertEqual(srv.link.server_lang, "en")
+
     def test_language_is_local_and_switchable(self):
+        """2026-12-13 改了次序：这个对话明说的（ink_connect 的 language，报进 hello）→ 服务回话里的 aiLang → zh。
+        不带 language 的再连一次沿用上次明说的；从没明说过的跟服务（这里服务跟平板）。"""
         srv, _ = self.inproc("--wake", "off")
         connect = srv.tools.ink_connect
-        for args, suffix in [({"language": "en"}, "End this turn."),
-                             ({}, "End this turn."), ({"language": "zh"}, "这一轮可以结束。")]:
+        session = lambda: self.app.bridge.sessions[srv.link.sid]  # noqa: E731
+        self.app.bridge.tablet_lang = "en"  # 从没明说过：跟服务
+        self.assertIn("You can end this turn.", connect({}, threading.Event()).text)
+        self.assertIsNone(srv.link.language)
+        self.assertIsNone(session()["lang"])
+        self.app.bridge.tablet_lang = "zh"
+        self.assertIn("这一轮可以结束。", connect({}, threading.Event()).text)
+        for args, suffix, said in [({"language": "en"}, "You can end this turn.", "en"),
+                                   ({}, "You can end this turn.", "en"),  # 沿用上次明说的，平板是中文也一样
+                                   ({"language": "zh"}, "这一轮可以结束。", "zh")]:
             result = connect(args, threading.Event()).text
             self.assertIn(suffix, result)
-            if "language" in args and args["language"] == "en":
-                self.assertEqual(srv.link.message(mcp_server.WAKE_MESSAGE), mcp_server.ENGLISH[mcp_server.WAKE_MESSAGE])
+            self.assertEqual(session()["lang"], said)  # 明说的报进了 hello
+            if said == "en":
+                self.assertEqual(srv.link.message("WAKE_MESSAGE"), mcp_server.EN["WAKE_MESSAGE"])
                 self.assertEqual(mcp_server.WAKE_MESSAGE[:5], "【草稿纸】")
         with self.assertRaises(mcp_server.ToolError):
             connect({"language": "invalid"}, threading.Event())
         self.assertEqual(srv.link.language, "zh")
 
+    def test_language_before_connect_comes_from_ping(self):
+        """initialize 的 instructions、tools/list 在 ink_connect 之前：按服务 /bridge/ping 的 aiLang；连不上就是中文，等得很短。"""
+        srv, _ = self.inproc("--wake", "off")
+        self.app.bridge.tablet_lang = "en"
+        self.assertEqual(srv.link.startup_lang(), "en")
+        with mock.patch.object(mcp_server, "tools", wraps=mcp_server.tools) as tools, \
+                mock.patch.object(mcp_server, "instructions", wraps=mcp_server.instructions) as instr:
+            srv.handle({"jsonrpc": "2.0", "id": 7, "method": "tools/list", "params": {}})
+            srv.handle({"jsonrpc": "2.0", "id": 8, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})
+        tools.assert_called_once_with("en")
+        instr.assert_called_once_with("en")
+        self.assertEqual(mcp_server.tools("zh"), mcp_server.TOOLS)
+        self.assertEqual([t["name"] for t in mcp_server.tools("en")], mcp_server.TOOL_NAMES)
+        srv.link.language = "zh"  # 明说过的压过服务，不再问
+        with mock.patch.object(srv.link.bridge, "call") as call:
+            self.assertEqual(srv.link.startup_lang(), "zh")
+        call.assert_not_called()
+        dead = mcp_server.Link(mcp_server.Bridge(f"http://127.0.0.1:{free_port()}"), "x", "paper", str(self.proj), "Codex")
+        t0 = time.monotonic()
+        self.assertEqual(dead.startup_lang(), "zh")
+        self.assertLess(time.monotonic() - t0, 3)
+
     def test_english_notification(self):
         cmd = self.fake_codex()
         c, _ = self.connected("--codex", str(cmd))
         result = text_of(c.tool("ink_connect", {"language": "en"}, meta=USER_META))
-        self.assertIn("ThinkPaper connected", result)
-        self.assertIn("No pending pages", result)
+        self.assertIn("ThinkPaper is connected", result)
+        self.assertIn("No pages are waiting now", result)
         sub = self.send_page(THREAD_ID)
         self.until(lambda: len(self.calls_to(cmd)) >= 2, "No wake message")
         message = self.calls_to(cmd)[1][2]
         self.assertTrue(message.isascii())
         self.assertIn("ink_wait", message)
         self.assertIn("ink_reply", message)
-        self.assertIn("1 pending", text_of(c.tool("ink_connect", meta=USER_META)))
+        self.assertIn("1 page is waiting", text_of(c.tool("ink_connect", meta=USER_META)))  # 12-14 起单复数分开（审查 E）
 
         page = text_of(c.tool("ink_wait", meta=QUEUE_META))
         self.assertIn(sub, page)
         self.assertIn("Use English on the page", page)
         args = {"submission": sub, "items": [{"type": "note", "anchor": "g2", "text": "Correct."}]}
-        self.assertIn("Written to", text_of(c.tool("ink_reply", args, meta=QUEUE_META)))
+        self.assertIn("Written to ThinkPaper", text_of(c.tool("ink_reply", args, meta=QUEUE_META)))
 
     def test_wake_queue_and_drain(self):
         cmd = self.fake_codex()
@@ -925,11 +991,11 @@ class McpServerTest(unittest.TestCase):
         sub2 = self.send_page(sid, page=1)
         self.until(lambda: "queued" in self.app._rounds[sub2], "第二页没排队")
         self.assertEqual(self.calls_to(cmd), [["--version"], args])
-        self.assertTrue(c.tool("ink_show", meta=QUEUE_META)["result"]["isError"])  # 调连接以外的工具才算来过
+        self.assertTrue(c.tool("ink_show", meta=QUEUE_META)["result"]["isError"])  # 看别的工具还没有取页
         self.assertEqual(self.j("POST", "/api/notebook/addpage?nb=scratch", b"")[0], 200)
         sub3 = self.send_page(sid, page=2)
-        self.until(lambda: len(self.calls_to(cmd)) >= 3, "第三页没再叫醒")
-        self.assertEqual(self.calls_to(cmd), [["--version"], args, args])
+        self.until(lambda: "queued" in self.app._rounds[sub3], "第三页没排队")
+        self.assertEqual(self.calls_to(cmd), [["--version"], args])
         for i, item in enumerate((sub, sub2, sub3)):
             r = c.tool("ink_wait", meta=QUEUE_META)
             self.assertIn(item, text_of(r))
@@ -938,7 +1004,7 @@ class McpServerTest(unittest.TestCase):
             if i < 2:
                 self.assertTrue(text_of(r).endswith(f"还有 {2-i} 条在等：回完这一条再调一次 ink_wait，马上返回。"))
         self.assertEqual(self.queue_becomes(sid, []), [])
-        self.assertEqual(self.calls_to(cmd), [["--version"], args, args])
+        self.assertEqual(self.calls_to(cmd), [["--version"], args])
 
     def test_wake_options_and_path(self):
         cmd = self.fake_codex()
@@ -983,6 +1049,47 @@ class McpServerTest(unittest.TestCase):
                 else:
                     self.assertEqual(calls, [] if version == "missing" else [["--version"]])
                 c.close()
+
+    def test_connect_does_not_promise_wake_with_missing_cli(self):
+        c, _ = self.connected("--codex", str(self.proj / "missing.exe"))
+        status = text_of(c.tool("ink_connect", meta=USER_META))
+        self.assertIn("检查路径和版本", status)
+        self.assertIn("看草稿纸", status)
+        self.assertNotIn("新消息叫你", status)
+
+    def test_resume_warning_keeps_one_reminder_and_both_pages(self):
+        cmd = self.fake_codex(warning="Warning: message was queued, but could not resume thread PRIVATE")
+        c, _ = self.connected("--codex", str(cmd))
+        c.tool("ink_connect", meta=USER_META)
+        first = self.send_page(THREAD_ID)
+        self.until(lambda: any("提醒已排队" in line for line in c.err), "没有识别恢复警告")
+        self.assertNotIn("没能恢复", text_of(c.tool("ink_connect", meta=USER_META)))
+        c.tool("ink_snapshot", meta=USER_META)
+        self.assertEqual(self.j("POST", "/api/notebook/addpage?nb=scratch", b"")[0], 200)
+        second = self.send_page(THREAD_ID, page=1)
+        self.until(lambda: "queued" in self.app._rounds.get(second, ()), "后来的页没有排队")
+        self.assertEqual(len(self.calls_to(cmd)), 2)
+        self.assertEqual(self.app.bridge.queues[THREAD_ID], [first, second])
+        for sub in (first, second):
+            self.assertNotIn("delivered", self.app._rounds[sub])
+            response = text_of(c.tool("ink_wait", meta=QUEUE_META))
+            self.assertIn(sub, response)
+            self.assertNotIn("没能恢复", response)
+            self.until(lambda: "reading" in self.app._rounds[sub], "取页后没有进入在看")
+            self.assertNotIn("unreachable", self.app._rounds[sub])
+        self.assertEqual(self.queue_becomes(THREAD_ID, []), [])
+        c.close()
+        self.assertNotIn("PRIVATE", c.everything())
+
+    def test_unrelated_stderr_is_not_resume_failure(self):
+        cmd = self.fake_codex(warning="Warning: unrelated")
+        c, _ = self.connected("--codex", str(cmd))
+        c.tool("ink_connect", meta=USER_META)
+        sub = self.send_page(THREAD_ID)
+        self.until(lambda: len(self.calls_to(cmd)) == 2, "没叫醒")
+        self.assertNotIn("没能恢复", text_of(c.tool("ink_wait", meta=QUEUE_META)))
+        self.assertEqual(self.queue_becomes(THREAD_ID, []), [])
+        self.assertNotIn("unreachable", self.app._rounds.get(sub, ()))
 
     def test_failed_queue_reports_unreachable_before_wait_takes_page(self):
         cmd = self.fake_codex(code=9)
@@ -1530,10 +1637,10 @@ class McpServerTest(unittest.TestCase):
         entered, proceed = threading.Event(), threading.Event()
         real_attach = mcp_server.attach_images
 
-        def paused_attach(text, subdir):
+        def paused_attach(text, subdir, *rest):
             entered.set()
             proceed.wait(5)
-            return real_attach(text, subdir)
+            return real_attach(text, subdir, *rest)
 
         agy_meta = {mcp_server.AGY_CONV_KEY: AGY_CONV_ID, "progressToken": 4}
         with mock.patch.object(mcp_server, "attach_images", side_effect=paused_attach):

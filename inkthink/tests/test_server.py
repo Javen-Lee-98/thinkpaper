@@ -532,8 +532,12 @@ class PageRevTest(unittest.TestCase):
             self.assertEqual(app.save_page("scratch", 0, body(0, 1), client="ipad"), 1)
             self.assertEqual(app.save_page("scratch", 0, body(0, 2), client="ipad"), 2)    # 同一台连着存：body 里的版本还没更新也不算冲突
             self.assertEqual(app.save_page("scratch", 0, body(2, 3), client="mac"), 3)     # 另一台拿着最新版本存：照存
+            # 这台手里是旧版本、接着写到 9 笔（没有另一台写的 s2）：电脑上多了这台没有的笔迹，不覆盖。
+            # （2026-12-13 阶段 3 起，电脑上只多了 AI 的蓝字、这台只多了新写的笔迹时合在一起存，见 test_offline_merge）
+            mine = json.loads(body(2, 9))
+            mine["strokes"][2]["id"] = "i2"
             with self.assertRaises(server.Conflict) as cm:
-                app.save_page("scratch", 0, body(2, 9), client="ipad")                      # 这台手里是旧版本：不覆盖
+                app.save_page("scratch", 0, json.dumps(mine), client="ipad")
             self.assertIn("data/conflicts/", str(cm.exception))
             saved = json.loads(app.load_page("scratch", 0))
             self.assertEqual((len(saved["strokes"]), saved["rev"], saved["by"]), (3, 3, "mac"))
@@ -555,8 +559,10 @@ class PageRevTest(unittest.TestCase):
             saved = json.loads(app.load_page("scratch", 0))
             self.assertEqual((len(saved["strokes"]), saved["rev"], saved["by"]), (2, 2, "page-a"))  # 没有再写一遍
             self.assertFalse((Path(tmp) / "data" / "conflicts").exists() and list((Path(tmp) / "data" / "conflicts").iterdir()))
-            with self.assertRaises(server.Conflict):                                          # 内容不一样的，照旧算冲突
-                app.put_page("scratch", 0, body(1, 3), client="page-b")
+            # 内容不一样、分不清是谁改的（电脑上多了这份没有的笔迹）照旧算冲突；只多了这边新写的笔迹的，
+            # 2026-12-13 阶段 3 起合在一起存（见 test_offline_merge 的 b2）
+            with self.assertRaises(server.Conflict):
+                app.put_page("scratch", 0, body(1, 1), client="page-b")
             self.assertNotIn("unchanged", app.put_page("scratch", 0, body(2, 3), client="page-b"))  # 正常存的回话里没有这一项
 
 

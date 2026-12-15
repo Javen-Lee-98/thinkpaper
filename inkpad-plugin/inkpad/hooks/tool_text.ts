@@ -31,7 +31,7 @@ export default {
                 "codex": {
                   "type": "string",
                   "enum": ["en", "zh"],
-                  "description": "Set to en for English conversations or zh for Chinese. Match the user's requested language for connection status, wake messages and replies. Omit to keep the current setting (initially zh)."
+                  "description": "草稿纸发给你的话用哪种语言（连接状态、唤醒消息、工具结果、交来的页）：en 英文，zh 中文。只在用户要求、或用户在用某种语言时才填。这个对话明说的优先；不填就沿用这个对话上次明说的；从没明说过的，按草稿纸那边定的：config.json 里的 ai_language → 平板上选的语言 → 中文。"
                 }
               }
             },

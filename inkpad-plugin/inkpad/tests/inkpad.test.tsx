@@ -1,6 +1,10 @@
 ﻿import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { routeGateway, toWindows, toWsl, translateReply, translateText } from '../hooks/wsl'
+import { PLUGIN_TEXT } from '../hooks/register'
+
+// 汉字和全角标点（英文那一套里不该有的）
+const HAN = /[　-〿一-鿿＀-￯]/
 import TOOLS_SAMPLE from './tools_sample'
 import NATIVE_PROTOCOL from './protocol_native'
 import WSL_PROTOCOL from './protocol_wsl'
@@ -27,11 +31,23 @@ type World = {
   tabletUp: boolean // 平板开着草稿纸（/bridge/ask 不在线时回 offline）
   local?: boolean // 平板上开着的是「只在本地」的本子：状态里不带名字，带 targetLocal
   unset?: boolean // 平板上开着的那本还没选过对话、连着不止一个对话：状态里带 targetUnset
+  away?: boolean // 服务开着「出门也能用」：url 是 https 的页面地址、没有 stableUrl（2026-12-13）
   edited: number // 「覆盖还是另存」卡片：还要等几次（edit-wait 回 pending）才选；Infinity 是一直不选
   editReply: Record<string, unknown> // edit-wait 选了时回什么
   editFail: string // /bridge/edit 出错时的话（比如备份没做成）；空的不出错
   remind: string // /bridge/import 带的提醒
   replyNotes: unknown // /bridge/reply 带的 notes（服务把关时查出来的话）
+  aiLang?: string // /bridge/ping 回的 aiLang（2026-12-13：AI 读的话用什么语言）；不给就不带
+  order: string[] // 先后：'ping'、'register'（看注册工具前是不是先问了语言）
+  pingTimeouts: unknown[] // 每次 /bridge/ping 交给 http.fetch 的 timeoutMs
+  en?: boolean // 英文的服务（2026-12-13）：hello、status 回 aiLang en，回话里服务自己的字也是英文
+  rulesLang?: string // hello、status 回的 rulesLang（固定规则钉住的语言）；不给就不带
+  rulesPinned?: boolean // hello、status 回的 rulesPinned（rulesLang 是不是钉住了的，2026-12-14）；不给就不带
+  statusUnknown?: boolean // status 回 known: false（服务刚重启、还不认得这个对话）
+  other?: boolean // 平板上开着的那本发往别的对话（带固定地址）
+  freshImport?: boolean // /bridge/import 回的是新导入（没有 updated）
+  importPages?: number // /bridge/import 回的页数，默认 2
+  waitFail?: string // 各种 *-wait 出错时的话；空的不出错
 }
 
 const HELLO = {
@@ -51,7 +67,7 @@ function world(on: On, inspect?: (url: URL, headers: Record<string, string>) => 
     calls: [], queue: [], prompts: [], tools: [], schemas: {}, descs: {}, specs: [], up: true, runs: [], files: {}, listed: [], answered: 2, cwd: 'E:\\proj\\idea',
     asked: 2, askReply: { answer: { choice: '另存' }, text: '我点了「另存」。' }, tabletUp: true,
     edited: 2, editReply: { done: true, mode: 'saveas', target: 'E:\\proj\\idea\\清单 v2.md', text: '已经另存了一份：E:\\proj\\idea\\清单 v2.md', chose: '另存' },
-    editFail: '', remind: '', replyNotes: undefined,
+    editFail: '', remind: '', replyNotes: undefined, order: [], pingTimeouts: [],
   }
   on('process.run', (_, e) => {
     w.runs.push([...e.argv])
@@ -66,36 +82,47 @@ function world(on: On, inspect?: (url: URL, headers: Record<string, string>) => 
     const body = e.init?.body ? (JSON.parse(String(e.init.body)) as Record<string, unknown>) : undefined
     w.calls.push({ path: url.pathname, body })
     const json = (obj: unknown) => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify(obj) } })
-    if (url.pathname === '/bridge/ping') return json({ ok: true, app: 'inkthink' })
-    if (url.pathname === '/bridge/hello' || url.pathname === '/bridge/status')
-      return json(w.local ? { ...HELLO, isTarget: false, targetLabel: '', targetNb: '', targetLocal: true }
-        : w.unset ? { ...HELLO, isTarget: false, targetLabel: '', targetNb: '论文稿', targetUnset: true, sessions: 2 } : HELLO)
+    if (url.pathname === '/bridge/ping') {
+      w.order.push('ping')
+      w.pingTimeouts.push((e.init as { timeoutMs?: unknown } | undefined)?.timeoutMs)
+      return json({ ok: true, app: 'inkthink', ...(w.aiLang ? { aiLang: w.aiLang } : {}) })
+    }
+    if (url.pathname === '/bridge/hello' || url.pathname === '/bridge/status') {
+      const lang = { ...(w.en ? { aiLang: 'en' } : {}), ...(w.rulesLang ? { rulesLang: w.rulesLang } : {}),
+        ...(w.rulesPinned === undefined ? {} : { rulesPinned: w.rulesPinned }),
+        ...(w.statusUnknown && url.pathname === '/bridge/status' ? { known: false } : {}) }
+      return json({ ...(w.local ? { ...HELLO, isTarget: false, targetLabel: '', targetNb: '', targetLocal: true }
+        : w.unset ? { ...HELLO, isTarget: false, targetLabel: '', targetNb: w.en ? 'Thesis' : '论文稿', targetUnset: true, sessions: 2 }
+        : w.other ? { ...HELLO, isTarget: false, targetLabel: 'paper', targetNb: 'Notes', stableUrl: 'http://pad.local:8765/?k=abc' }
+        : w.away ? { ...HELLO, url: 'https://pad.example.com:8766/?k=abc', stableUrl: null } : HELLO), ...lang })
+    }
+    if (w.waitFail && url.pathname.endsWith('-wait')) return { value: { status: 500, ok: false, headers: {}, text: JSON.stringify({ error: w.waitFail }) } }
     if (url.pathname === '/bridge/poll') return json(w.queue.length ? { submission: w.queue.shift() } : {})
     if (url.pathname === '/bridge/reply') {
       const items = (body?.items as unknown[]) ?? []
-      return json({ ok: true, count: items.length, page: '草稿本第 1 页（空白草稿纸）', tabletOnline: true, ...(w.replyNotes === undefined ? {} : { notes: w.replyNotes }) })
+      return json({ ok: true, count: items.length, page: w.en ? 'Scratchpad page 1 (blank page)' : '草稿本第 1 页（空白草稿纸）', tabletOnline: w.tabletUp, ...(w.replyNotes === undefined ? {} : { notes: w.replyNotes }) })
     }
-    if (url.pathname === '/bridge/scan') return json({ id: 'scan1', pages: 2, text: '【草稿纸·整本】……' })
+    if (url.pathname === '/bridge/scan') return json({ id: 'scan1', pages: 2, text: w.en ? '[ThinkPaper: notebook] …' : '【草稿纸·整本】……' })
     // 推页面（2026-11-17 起进这个对话所在项目文件夹自己的那本，服务回本子名）
-    if (url.pathname === '/bridge/show') return json({ ok: true, nb: 'board:1a2b3c4d', nbTitle: '推送 · idea', page: 1, title: '一周气温', tabletOnline: w.tabletUp })
+    if (url.pathname === '/bridge/show') return json({ ok: true, nb: 'board:1a2b3c4d', nbTitle: w.en ? 'Pushed · idea' : '推送 · idea', page: 1, title: w.en ? 'Weekly temperatures' : '一周气温', tabletOnline: w.tabletUp })
     if (url.pathname === '/bridge/import') {
-      return json({ ok: true, id: 'book:汇报.pdf', title: '汇报', pages: 2, updated: '第 2 页有改动', tabletOnline: true, remind: w.remind || null })
+      return json({ ok: true, id: 'book:汇报.pdf', title: w.en ? 'Report' : '汇报', pages: w.importPages ?? 2, ...(w.freshImport ? {} : { updated: w.en ? 'page 2 changed' : '第 2 页有改动' }), tabletOnline: w.tabletUp, remind: w.remind || null })
     }
     if (url.pathname === '/bridge/edit') {
       if (w.editFail) return { value: { status: 400, ok: false, headers: {}, text: JSON.stringify({ error: w.editFail }) } }
-      if (body?.mode) return json({ done: true, mode: body.mode, target: body.path, text: `可以改了：改 ${String(body.path)} 本身（${String(body.mode)}）` })
-      return json(w.tabletUp ? { ask: 'e1', name: '清单.md' } : { offline: true, text: '平板现在没打开草稿纸，没法弹卡片：在对话里问用户，改《清单.md》是覆盖原文件还是另存一份，再带上 mode 调一次 ink_edit。' })
+      if (body?.mode) return json({ done: true, mode: body.mode, target: body.path, text: w.en ? `Ready: edit ${String(body.path)} itself (${String(body.mode)})` : `可以改了：改 ${String(body.path)} 本身（${String(body.mode)}）` })
+      return json(w.tabletUp ? { ask: 'e1', name: '清单.md' } : { offline: true, text: w.en ? 'ThinkPaper is not open on the tablet: ask the user in the session, then call ink_edit with mode.' : '平板现在没打开草稿纸，没法弹卡片：在对话里问用户，改《清单.md》是覆盖原文件还是另存一份，再带上 mode 调一次 ink_edit。' })
     }
     if (url.pathname === '/bridge/edit-wait') {
-      const pending = { pending: true, tabletOnline: true, text: '用户还没选（卡片留在平板顶上）。这一轮就停在这里等着：不要替用户选，也不要先动这个文件。' }
+      const pending = { pending: true, tabletOnline: true, text: w.en ? 'The user has not chosen yet (the card stays at the top of the tablet).' : '用户还没选（卡片留在平板顶上）。这一轮就停在这里等着：不要替用户选，也不要先动这个文件。' }
       if (body?.wait === 0) return json(pending)
       w.edited--
       return json(w.edited > 0 ? pending : w.editReply)
     }
-    if (url.pathname === '/bridge/confirm') return json({ id: 'c1', tabletOnline: true })
+    if (url.pathname === '/bridge/confirm') return json({ id: 'c1', tabletOnline: w.tabletUp })
     if (url.pathname === '/bridge/confirm-wait') {
       w.answered--
-      return json(w.answered > 0 ? { pending: true } : { answers: [{ text: 'ρ' }], text: '1. g3：这是？ → 是「ρ」。' })
+      return json(w.answered > 0 ? { pending: true } : { answers: [{ text: 'ρ' }], text: w.en ? '1. g3: what is this? → "ρ".' : '1. g3：这是？ → 是「ρ」。' })
     }
     if (url.pathname === '/bridge/ask') return json(w.tabletUp ? { id: 'q1', tabletOnline: true } : { offline: true })
     if (url.pathname === '/bridge/ask-wait') {
@@ -114,6 +141,7 @@ function world(on: On, inspect?: (url: URL, headers: Record<string, string>) => 
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   for (const tool of ['Read', 'Edit']) on('tool.call', { tool }, () => ({ result: 'ok' }))
   on('tool.register', (_, e) => {
+    w.order.push('register')
     w.tools.push(e.name)
     w.schemas[e.name] = e.inputSchema
     w.descs[e.name] = String((e as { description?: unknown }).description ?? '')
@@ -340,6 +368,17 @@ test('面板在每个界面都画得出来，VS Code 里有二维码', async ($,
     if (surface !== 'terminal') expect(await ui.find({ type: 'Svg' })).toBeDefined()
     await ui.unmount()
   }
+})
+
+test('出门也能用开着：/ink 给页面地址，不说「同一个 Wi-Fi」', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on)
+  w.away = true
+  await $.session.start({ cwd: 'E:\\proj\\idea', surface: 'vscode', isInteractive: false })
+  await clock.settle()
+  const out = JSON.stringify(await $.command.run({ command: 'ink', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } }))
+  expect(out).toContain('平板浏览器打开 https://pad.example.com:8766/?k=abc（在家和出门都用这个地址）')
+  expect(out).not.toContain('Wi-Fi')
 })
 
 test('平板上开着的是只在本地的本子：/ink 和面板说它只在本地，不说发往谁，也没有「改发到这个对话」', async ($, on) => {
@@ -1042,9 +1081,317 @@ test('WSL 自填服务地址，服务停了只连接', { options: { token_file: 
   const w = world(on, url => { origins.push(url.origin) })
   await $.session.start({ cwd: '/home/me', surface: null, isInteractive: false })
   await clock.settle()
-  expect(origins).toEqual(['http://192.0.2.8:8791', 'http://192.0.2.8:8791'])
+  // 注册工具前问语言的 ping（2026-12-13 加）、连上时的 ping、hello：都只发到自填的地址
+  expect(origins).toEqual(['http://192.0.2.8:8791', 'http://192.0.2.8:8791', 'http://192.0.2.8:8791'])
   w.up = false
   const r = await $.command.run({ command: 'ink', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
   expect(r.text).toContain('请先在 Windows 上启动服务')
   expect(w.runs).toEqual([])
 })
+
+// AI 读的话用什么语言（2026-12-13，阶段 A：只铺管道）：注册工具前先问服务（等得很短），按回的 aiLang 选一份工具说明；
+// /ink en、/ink zh 是这个对话明说的，之后每次登记都带 lang；没说过的登记不带（服务按 config、平板定）
+test('注册工具前先短等一次 ping 拿语言；英文时注册英文那份说明（工具和中文的一样，说明里没有汉字）', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on)
+  w.aiLang = 'en'
+  await $.session.start({ cwd: 'E:\\proj\\idea', surface: null, isInteractive: false })
+  await clock.settle()
+  expect(w.order[0]).toBe('ping')
+  expect(w.order.indexOf('register')).toBeGreaterThan(0)
+  expect(typeof w.pingTimeouts[0]).toBe('number')
+  expect((w.pingTimeouts[0] as number) <= 2000).toBe(true)
+  expect(w.tools).toEqual(['ink_reply', 'ink_show', 'ink_snapshot', 'ink_import', 'ink_scan', 'ink_confirm', 'ink_ask', 'ink_edit'])
+  expect(w.calls.find(c => c.path === '/bridge/hello')?.body).toEqual({ sid: 'sess-1', label: 'idea', cwd: 'E:\\proj\\idea' })
+  const specs = JSON.stringify(w.specs)
+  expect(HAN.test(specs)).toBe(false)
+  expect(w.descs.ink_reply.startsWith('Writes your answer back onto ThinkPaper')).toBe(true)
+})
+
+test('/ink en、/ink zh：这个对话明说的语言带进 hello，之后重新登记也带', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on)
+  await $.session.start({ cwd: 'E:\\proj\\idea', surface: null, isInteractive: false })
+  await clock.settle()
+  const run = (args: string) => $.command.run({ command: 'ink', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  const hellos = () => w.calls.filter(c => c.path === '/bridge/hello').map(c => c.body?.lang)
+  expect(hellos()).toEqual([undefined])
+  const out = await run('en')
+  // 2026-12-13 起 /ink 的输出跟这个对话的语言走：明说了 en 就是英文
+  expect(JSON.stringify(out)).toContain('ThinkPaper: open http://192.0.2.5:8765/?k=abc in the tablet browser')
+  expect(hellos()).toEqual([undefined, 'en'])
+  w.queue.length = 0
+  await run('')
+  expect(hellos()).toEqual([undefined, 'en', 'en'])
+  const back = await run('zh')
+  expect(JSON.stringify(back)).toContain('平板浏览器打开')
+  expect(hellos()).toEqual([undefined, 'en', 'en', 'zh'])
+  await run('fr') // 认不出的当没说：沿用上次明说的
+  expect(hellos()).toEqual([undefined, 'en', 'en', 'zh', 'zh'])
+})
+
+// 插件发给 AI 的话中英两份（2026-12-13）：工具结果、deny 的理由、等不到回答时的话、/ink 的输出、WSL 环境追加的三句
+test('插件发给 AI 的话：中英两份键和占位符一一对得上，英文里没有汉字和全角标点', async () => {
+  const holes = (s: string) => (s.match(/\{\w+\}/g) ?? []).sort()
+  expect(Object.keys(PLUGIN_TEXT.en).sort()).toEqual(Object.keys(PLUGIN_TEXT.zh).sort())
+  for (const [key, zh] of Object.entries(PLUGIN_TEXT.zh)) {
+    const en = (PLUGIN_TEXT.en as Record<string, string | undefined>)[key] ?? ''
+    expect(`${key}: ${holes(en).join(' ')}`).toBe(`${key}: ${holes(zh).join(' ')}`)
+    expect(`${key}: ${HAN.test(en) ? 'has Han' : 'ok'}`).toBe(`${key}: ok`)
+    expect(en.trim() === '').toBe(false)
+  }
+})
+
+const INK = (args: string) => ({ command: 'ink', args, origin: { kind: 'composer' as const }, presentation: { isFullscreen: false, columns: 80 } })
+
+// 把插件自己说给 AI 的话（工具结果、deny、等不到回答、/ink 的输出）各走一遍，按次序收回来。
+// 服务回话里服务自己的字（page、text 等）原样接在里面：英文的服务（w.en）回的也是英文
+async function allSayings($: any, w: World): Promise<string[]> {
+  const out: string[] = []
+  const tool = async (args: Record<string, unknown>) => {
+    const r = (await $.tool.call(args)) as { result?: unknown; deny?: unknown }
+    out.push(String(r.deny ?? r.result))
+  }
+  const ink = async (args: string) => out.push(String(((await $.command.run(INK(args))) as { text?: unknown }).text))
+  const reply = { tool: 'mcp__inkpad__ink_reply', submission: 's1', items: [{ type: 'tick', anchor: 'g1' }] }
+  const confirm = { tool: 'mcp__inkpad__ink_confirm', submission: 's1', questions: [{ anchor: 'g3', guess: 'p' }] }
+  const ask = { tool: 'mcp__inkpad__ink_ask', question: 'Which one?', options: ['A', 'B'] }
+  // 服务在、平板开着
+  w.replyNotes = ['note one']
+  await tool(reply)
+  w.replyNotes = undefined
+  await tool({ tool: 'mcp__inkpad__ink_show', path: 'a.png' })
+  await tool({ tool: 'mcp__inkpad__ink_import', path: 'r.pdf' })
+  w.remind = 'Reminder.'
+  await tool({ tool: 'mcp__inkpad__ink_import', path: 'r.pdf' })
+  w.remind = ''
+  w.freshImport = true
+  await tool({ tool: 'mcp__inkpad__ink_import', path: 'r.pdf' })
+  await tool({ tool: 'mcp__inkpad__ink_ask', result: 'r' })
+  w.answered = 99
+  await tool(confirm)
+  w.asked = Infinity
+  await tool(ask)
+  // 平板没开
+  w.tabletUp = false
+  await tool(reply)
+  await tool({ tool: 'mcp__inkpad__ink_show', path: 'a.png' })
+  await tool({ tool: 'mcp__inkpad__ink_import', path: 'r.pdf' })
+  await tool(confirm)
+  await tool(ask)
+  await tool({ tool: 'mcp__inkpad__ink_ask', result: 'r' })
+  w.tabletUp = true
+  w.freshImport = false
+  // 等的时候出错
+  w.waitFail = 'boom'
+  await tool(confirm)
+  await tool(ask)
+  await tool({ tool: 'mcp__inkpad__ink_edit', path: 'list.md' })
+  w.waitFail = ''
+  // 参数不对
+  await tool({ tool: 'mcp__inkpad__ink_show' })
+  await tool({ tool: 'mcp__inkpad__ink_import' })
+  await tool({ tool: 'mcp__inkpad__ink_confirm', questions: [] })
+  await tool({ tool: 'mcp__inkpad__ink_ask' })
+  await tool({ tool: 'mcp__inkpad__ink_ask', question: 'q?', result: 'r' })
+  await tool({ tool: 'mcp__inkpad__ink_ask', question: 'q?', options: ['1', '2', '3', '4', '5'] })
+  await tool({ tool: 'mcp__inkpad__ink_edit' })
+  await tool({ tool: 'mcp__inkpad__ink_edit', path: 'list.md', mode: 'replace' })
+  // /ink 的几种：发到这里、只在本地、还没选、发往别处（带固定地址）、出门也能用
+  await ink('')
+  for (const k of ['local', 'unset', 'other', 'away'] as const) {
+    w[k] = true
+    await ink('')
+    w[k] = false
+  }
+  // 服务不在
+  w.up = false
+  await tool(reply)
+  await tool({ tool: 'mcp__inkpad__ink_show', path: 'a.png' })
+  await tool({ tool: 'mcp__inkpad__ink_import', path: 'r.pdf' })
+  await tool({ tool: 'mcp__inkpad__ink_snapshot' })
+  await tool({ tool: 'mcp__inkpad__ink_scan' })
+  await tool(confirm)
+  await tool(ask)
+  await tool({ tool: 'mcp__inkpad__ink_edit', path: 'list.md', mode: 'saveas' })
+  await ink('')
+  await ink('stop')
+  w.up = true
+  await ink('stop')
+  return out
+}
+
+// 语言是 zh 时插件说给 AI 的每个字节和改之前一样（下面的期望值是在改之前的插件上跑同一串调用收回来的）
+test('中文：插件说给 AI 的话逐字节照旧', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on)
+  await $.session.start({ cwd: 'E:\\proj\\idea', surface: 'vscode', isInteractive: false })
+  await clock.settle()
+  // 宿主报的连接错误（「连不上草稿纸服务（…）：」后面那段）随宿主版本变，换成 <err> 再比
+  const norm = (s: string) => s.replace(/(连不上草稿纸服务（http:\/\/127\.0\.0\.1:8765）：)[\s\S]*$/, '$1<err>')
+  expect((await allSayings($, w)).map(norm)).toEqual(SAYINGS_ZH)
+})
+
+test('英文（服务回 aiLang en）：插件说给 AI 的话都是英文，没有汉字和全角标点', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on)
+  w.en = true
+  w.aiLang = 'en'
+  await $.session.start({ cwd: 'E:\\proj\\idea', surface: 'vscode', isInteractive: false })
+  await clock.settle()
+  const got = await allSayings($, w)
+  expect(got.length).toBe(SAYINGS_ZH.length)
+  for (const s of got) expect(`${HAN.test(s) ? 'has Han' : 'ok'}: ${s}`).toBe(`ok: ${s}`)
+  expect(got[0]).toBe('Written to ThinkPaper: Scratchpad page 1 (blank page), 1 item(s)\nnote one')
+  expect(got[1]).toBe('Pushed to the tablet: "Weekly temperatures" ("Pushed · idea", page 2); a notice will pop up on the tablet. After the user marks it up, it comes back as a [ThinkPaper] message.')
+  expect(got[3]).toBe('Updated "Report" in place (2 pages; the user\'s handwriting is kept): page 2 changed. On the tablet, changed pages show where the changes are, and can be compared with the old version.\nReminder.')
+  expect(got.some(s => s.startsWith('Waited about 45 seconds') && s.includes('[ThinkPaper: confirmed]'))).toBe(true)
+  expect(got.some(s => s.startsWith('The user has not answered yet') && s.includes('[ThinkPaper: answer]'))).toBe(true)
+  expect(got).toContain('ThinkPaper: open http://192.0.2.5:8765/?k=abc in the tablet browser (on the same Wi-Fi as the computer). Pages sent from the tablet go to this session.')
+  expect(got).toContain('ThinkPaper: open http://192.0.2.5:8765/?k=abc in the tablet browser (on the same Wi-Fi as the computer; the IP address changes when you switch networks, so you can also use the fixed address http://pad.local:8765/?k=abc (some networks do not support it)). On the tablet, notebook "Notes" sends to "paper". Use /ink here to send it to this session instead (each notebook remembers its own session).')
+  expect(got.some(s => s.startsWith('Not pushed: Cannot connect to the ThinkPaper server (http://127.0.0.1:8765): '))).toBe(true)
+})
+
+// 英文里 1 页写「1 page」（2026-12-14，审查 E）；中文不分
+test('导入只有 1 页时英文写单数，中文照旧', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on)
+  w.importPages = 1
+  w.en = true
+  w.aiLang = 'en'
+  await $.session.start({ cwd: 'E:\\proj\\idea', surface: 'vscode', isInteractive: false })
+  await clock.settle()
+  const imp = async () => String(((await $.tool.call({ tool: 'mcp__inkpad__ink_import', path: 'r.pdf' })) as { result?: unknown }).result)
+  expect(await imp()).toStartWith('Updated "Report" in place (1 page; ')
+  w.freshImport = true
+  expect(await imp()).toStartWith('Imported: "Report", 1 page; ')
+  w.importPages = 3
+  expect(await imp()).toStartWith('Imported: "Report", 3 pages; ')
+  w.importPages = 1
+  await $.command.run({ command: 'ink', args: 'zh', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  expect(await imp()).toStartWith('已导入：《')
+  expect(await imp()).toContain('，共 1 页，')
+})
+
+test('/ink en 明说了英文：服务还说中文时，工具结果也是英文；/ink zh 换回中文', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on)
+  await $.session.start({ cwd: 'E:\\proj\\idea', surface: 'vscode', isInteractive: false })
+  await clock.settle()
+  await $.command.run(INK('en'))
+  const r = await $.tool.call({ tool: 'mcp__inkpad__ink_ask', result: 'r' })
+  expect(r.result).toBe('The result card is showing at the top of the tablet, and it disappears when the user taps Got it after reading. No need to wait.')
+  await $.command.run(INK('zh'))
+  const z = await $.tool.call({ tool: 'mcp__inkpad__ink_ask', result: 'r' })
+  expect(z.result).toBe('结果卡片已经显示在平板顶上，用户看完点「知道了」它就消失；不用等。')
+})
+
+test('WSL 追加的三句跟固定规则钉住的语言（rulesLang），不跟每页的语言（aiLang）', { options: { token_file: TOKEN_FILE } }, async ($, on) => {
+  const clock = mock.clock(on)
+  wslFiles(on, { '/proc/sys/kernel/osrelease': 'microsoft', '/proc/net/route': ROUTE, [TOKEN_FILE]: TEST_TOKEN })
+  const w = world(on)
+  w.en = true // 每页、工具结果用英文
+  w.rulesLang = 'zh' // 固定规则在这个对话开头钉成了中文
+  on('prompt.compose', () => ({ sections: [] }))
+  const compose = async () =>
+    (await $.prompt.compose({ model: 'm', promptModel: 'm', surfaces: [], tools: [], outputStyle: null, traits: [] })).sections.find(s => s.id === 'inkpad:protocol')?.text
+  ;(HELLO as Record<string, unknown>).protocol = NATIVE_PROTOCOL
+  try {
+    await $.session.start({ cwd: '/home/me', surface: null, isInteractive: false })
+    await clock.settle()
+    expect(await compose()).toBe(WSL_PROTOCOL)
+    w.rulesLang = 'en'
+    await clock.advance(1600 * 4) // 每 4 次轮询刷新一次状态
+    expect(await compose()).toBe(NATIVE_PROTOCOL + '\nThis session runs in WSL, and the ThinkPaper server runs on Windows.' +
+      '\nPaths in messages are still written the Windows way: before reading, change X:\\… to /mnt/x/…, and \\\\wsl.localhost\\Ubuntu\\… to /….' +
+      '\nGive paths to the ink_ tools the usual WSL way.')
+  } finally {
+    delete (HELLO as Record<string, unknown>).protocol
+  }
+})
+
+// 服务重启后钉住的规则不丢（2026-12-14，审查 B）：服务说钉住了（rulesPinned）以后，重新登记时把手里的规则语言带回去；
+// 没钉住（服务先给的中文）不带，免得把「先不钉」变成钉成中文
+test('hello 只在服务说规则钉住了以后才带回 rulesLang', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on)
+  w.rulesLang = 'en'
+  w.rulesPinned = false
+  ;(HELLO as Record<string, unknown>).protocol = NATIVE_PROTOCOL
+  try {
+    await $.session.start({ cwd: 'E:\\proj\\idea', surface: null, isInteractive: false })
+    await clock.settle()
+    const run = () => $.command.run({ command: 'ink', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+    const rules = () => w.calls.filter(c => c.path === '/bridge/hello').map(c => c.body?.rulesLang)
+    expect(rules()).toEqual([undefined]) // 第一次登记：还没从服务拿到规则
+    await run()
+    expect(rules()).toEqual([undefined, undefined]) // 拿到了，可没钉住：不带
+    w.rulesPinned = true
+    await clock.advance(1600 * 4) // 每 4 次轮询刷新一次状态
+    await run()
+    expect(rules().at(-1)).toBe('en') // 钉住了：带回去（服务重启后照它钉回去）
+    // 服务刚重启、还不认得这个对话时回的状态（没钉住、先给中文）不盖掉手里钉住的
+    w.statusUnknown = true
+    w.rulesLang = 'zh'
+    w.rulesPinned = false
+    await clock.advance(1600 * 4)
+    await run()
+    expect(rules().at(-1)).toBe('en')
+  } finally {
+    delete (HELLO as Record<string, unknown>).protocol
+  }
+})
+
+test('英文的投递（[ThinkPaper 开头）和中文的一样，不算用户打的话', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on)
+  await $.session.start({ cwd: 'E:\\proj\\idea', surface: 'vscode', isInteractive: false })
+  await clock.settle()
+  for (const text of ['[ThinkPaper] I wrote something.', '[ThinkPaper: answer] A', '【草稿纸】我写了', 'a real question'])
+    await $.prompt.submit({ text, origin: { kind: 'composer' } } as any)
+  expect(w.calls.filter(c => c.path === '/bridge/active').map(c => c.body?.hint)).toEqual([undefined, undefined, undefined, 'a real question'])
+})
+
+const SAYINGS_ZH: string[] = [
+  "已写到草稿纸：草稿本第 1 页（空白草稿纸），共 1 条\nnote one",
+  "已推到平板：「一周气温」（「推送 · idea」第 2 页），平板上会弹出提示。用户圈画后会以【草稿纸】消息发回。",
+  "已原地更新《汇报》（共 2 页，用户的手写保留）：第 2 页有改动。平板上改过的页会标出改动处，可对比旧版。",
+  "已原地更新《汇报》（共 2 页，用户的手写保留）：第 2 页有改动。平板上改过的页会标出改动处，可对比旧版。\nReminder.",
+  "已导入：《汇报》，共 2 页，平板上会弹出提示。",
+  "结果卡片已经显示在平板顶上，用户看完点「知道了」它就消失；不用等。",
+  "等了约 45 秒，用户暂时没有回答（确认卡片还留在平板上，回答后会作为一条新消息【草稿纸·确认】发来）。有要紧读法分歧的地方等回答再答。其余地方先按你的理解继续，并在回复里标明哪处是推测的。",
+  "用户还没答（卡片留在平板上）。这一轮就停在这里等着：不要替用户选，也不要按哪个选项先做下去；用户答了，答案会作为一条新消息（【草稿纸·回答】）送来。",
+  "已写到草稿纸：草稿本第 1 页（空白草稿纸），共 1 条（平板现在没打开草稿纸，下次打开那一页时会出现）",
+  "已推到平板：「一周气温」（「推送 · idea」第 2 页），平板现在没打开草稿纸，打开后在「推送 · idea」那本里。用户圈画后会以【草稿纸】消息发回。",
+  "已导入：《汇报》，共 2 页，平板现在没打开草稿纸，打开后在左上角的本子列表里。",
+  "平板现在没打开草稿纸：确认卡片已经留在那一页，用户打开后回答会作为新消息发来。有要紧读法分歧的地方等回答再答。其余地方先按你的理解继续，并在回复里标明哪处是推测的。",
+  "平板现在没打开草稿纸，卡片没发出去：改在对话里问用户。",
+  "平板现在没打开草稿纸，卡片没发出去：把结果直接写在对话里。",
+  "没等到回答：boom。有要紧读法分歧的地方等回答再答。其余地方先按你的理解继续，并在回复里标明哪处是推测的。",
+  "没等到回答（boom）。用户还没答（卡片留在平板上）。这一轮就停在这里等着：不要替用户选，也不要按哪个选项先做下去；用户答了，答案会作为一条新消息（【草稿纸·回答】）送来。",
+  "没等到用户选（boom）。用户还没选（卡片留在平板顶上）。这一轮就停在这里等着：不要替用户选，也不要先动这个文件；用户选了，会作为一条新消息（【草稿纸·回答】）送来，到时按消息里说的带上 mode 再调一次 ink_edit。",
+  "缺少 path",
+  "缺少 path",
+  "缺少 questions",
+  "要给 question（要用户回答的一句话）或 result（纸上放不下的结果）",
+  "question 和 result 只给一个：问问题和给结果分两张卡片",
+  "options 最多 4 个",
+  "缺少 path（要改的那个原文件）",
+  "mode 只能是 overwrite（覆盖原文件）或 saveas（另存一份）；不知道用户要哪种就不填，在平板上问",
+  "草稿纸：平板浏览器打开 http://192.0.2.5:8765/?k=abc（和电脑连同一个 Wi-Fi）。平板上发送的内容会进入这个对话。",
+  "草稿纸：平板浏览器打开 http://192.0.2.5:8765/?k=abc（和电脑连同一个 Wi-Fi）。平板上开着的这一本设成了「只在本地」，不发给 Claude；要发到对话，在平板侧边栏里点「这本发往」选一个对话。",
+  "草稿纸：平板浏览器打开 http://192.0.2.5:8765/?k=abc（和电脑连同一个 Wi-Fi）。平板上《论文稿》还没选发往哪个对话：第一次点「AI」时在平板上选，或用 /ink here 定到这个对话。",
+  "草稿纸：平板浏览器打开 http://192.0.2.5:8765/?k=abc（和电脑连同一个 Wi-Fi；换了网络 IP 会变，也可以用固定地址 http://pad.local:8765/?k=abc（有的网络不支持））。平板上《Notes》发往「paper」，用 /ink here 改到这个对话（每本记住自己的对话）。",
+  "草稿纸：平板浏览器打开 https://pad.example.com:8766/?k=abc（在家和出门都用这个地址）。平板上发送的内容会进入这个对话。",
+  "没写成：连不上草稿纸服务（http://127.0.0.1:8765）：<err>",
+  "没推送成：连不上草稿纸服务（http://127.0.0.1:8765）：<err>",
+  "没导入成：连不上草稿纸服务（http://127.0.0.1:8765）：<err>",
+  "没取到：连不上草稿纸服务（http://127.0.0.1:8765）：<err>",
+  "没取到：连不上草稿纸服务（http://127.0.0.1:8765）：<err>",
+  "没问成：连不上草稿纸服务（http://127.0.0.1:8765）：<err>",
+  "没发成：连不上草稿纸服务（http://127.0.0.1:8765）：<err>",
+  "没办成：连不上草稿纸服务（http://127.0.0.1:8765）：<err>",
+  "草稿纸服务没有运行，也没能自动启动。检查 inkpad 插件的 server_command 设置，或手动运行 inkthink 文件夹里的 start.bat（Mac、Linux 上在 inkthink 文件夹里运行 .venv/bin/python launch.py）。",
+  "草稿纸服务本来就没在运行。",
+  "草稿纸服务已停止。要再用，输入 /ink。",
+]

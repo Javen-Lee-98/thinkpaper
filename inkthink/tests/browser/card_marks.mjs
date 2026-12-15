@@ -57,7 +57,13 @@ const rectOf = (sel) => js(`(() => { const e = document.querySelector(${JSON.str
 // 一笔红字相对一行字的位置（卡片的固定宽度下的单位）：换屏幕大小、滑动、接上新段时应当不变
 const relTo = (m, line, k) => [(m.l - line.l) / k, (m.t - line.t) / k, (m.r - line.l) / k, (m.b - line.t) / k];
 const near = (a, b, d = 0.8) => Boolean(a && b) && a.every((v, i) => Math.abs(v - b[i]) <= d);
-const openBadge = async (id) => { await waitPen(); const b = await badge(id); await T.fingerTapAt(b.cx, b.cy); return card(); };
+// 点了以后卡片开出来要一会儿：机器忙时（整套同时跑好几个）点完 0.4 秒还没开，等它开了（再等 0.4 秒停稳）再读；开不出来交回 null，由各处的检查报
+const isOpen = (id) => `!document.querySelector('#answerCard').hidden && window.__ink.S.card && window.__ink.S.card.id === ${JSON.stringify(id)}`;
+const openBadge = async (id) => {
+  await waitPen(); const b = await badge(id); await T.fingerTapAt(b.cx, b.cy);
+  if (!(await js(isOpen(id))) && await T.waitFor(isOpen(id), 15000)) await sleep(400);
+  return card();
+};
 const strokeCount = () => S('S.page.strokes.length');
 const pageFile = () => T.pageFile('scratch', 0);
 // 一张 PNG 里红色、蓝色的点：红点的外框和个数；band：只数这一段 y（像素）里的蓝点

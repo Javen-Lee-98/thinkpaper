@@ -562,8 +562,8 @@ class SameStoryTest(unittest.TestCase):
         for must in ("用户暂时没有回答", "确认卡片还留在平板上", "【草稿纸·确认】", "先按你的理解继续", "标明哪处是推测的"):
             self.assertIn(must, late[0])
         body = src[src.index("async function waitConfirm"):src.index("// 问话卡片（ink_ask）")]
-        self.assertIn("return CONFIRM_LATE", body)                      # 等满两次还没答时返回的就是它
-        self.assertIn("const CONFIRM_LATE =", src[:src.index("async function waitConfirm")])
+        self.assertIn("return say('confirmLate')", body)                # 等满两次还没答时返回的就是它（2026-12-13 起中英两份的表里那一条）
+        self.assertIn("  confirmLate:", src[:src.index("async function waitConfirm")])
 
 
 class MessageHintsTest(unittest.TestCase):

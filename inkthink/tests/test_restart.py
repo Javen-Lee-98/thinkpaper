@@ -113,7 +113,11 @@ class TestRun(unittest.TestCase):
 
     def test_does_not_start_when_port_still_answers(self):
         self.procs = self.procs[2:]  # 找不到我们的进程，服务却在应答（别的进程占着）
-        self.assertEqual(self.run_it("--yes"), 1)
+        # 等端口放开的那 40 次之间不真等（原来每次真睡 0.25 秒，这一项白等 10 秒）：查的照旧，另查它确实问满了 40 次才放弃
+        with patch.object(restart.time, "sleep") as nap:
+            self.assertEqual(self.run_it("--yes"), 1)
+        self.assertEqual(len(self.ports), 40)
+        self.assertEqual(nap.call_count, 40)
         self.assertEqual(self.started, 0)
         self.assertIn("没有再启动", self.said[-1])
 

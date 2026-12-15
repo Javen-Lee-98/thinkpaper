@@ -94,10 +94,12 @@ T.ok('翻到了原来位置上的那一页（现在的第 4 页，s3），没有
 await T.shot('3-deleted-elsewhere.png');
 if ((await T.visible('#drawer')) !== true) await T.tap('#nbChip', 600);
 await T.tap('#actHidden', 600);
+// 列表要先问电脑（取已删的页）再显示，机器忙时 600 毫秒里还没取回来：等它显示出来再读
+await T.waitFor(`!document.querySelector('#hiddenList').hidden`, 30000);
 const rows = await js(`[...document.querySelectorAll('#hiddenList .hr span')].map((x) => x.textContent)`);
 T.ok('「显示已删的页」里列着它，标着写过字', same(rows, ['空白页（写过字）']), rows);
 await T.tap('#hiddenList .hr button', 1500);
-ok = await T.waitFor(`window.__ink.S.page && window.__ink.S.nb.pages === 5 && window.__ink.S.idx === 4`);
+ok = await T.waitFor(`window.__ink.S.page && window.__ink.S.nb.pages === 5 && window.__ink.S.idx === 4`, 30000);
 s = await state();
 T.ok('点「还原」：那一页回来了，刚才写的字都在', ok && same(s.ink, ['s1', a1, a2, a3, a4]), s);
 if (await T.visible('#drawer')) await T.tap('#nbChip', 600);
@@ -196,7 +198,7 @@ await other('/api/page/insert', { nb: 'scratch', after: -1 }); // 眼前这一�
 const before9 = await keysNow();
 if ((await T.visible('#drawer')) !== true) await T.tap('#nbChip', 600);
 await T.tap('#actAddPortrait', 1500);
-ok = await T.waitFor(`window.__ink.S.page && window.__ink.S.nb.pages === 11`);
+ok = await T.waitFor(`window.__ink.S.page && window.__ink.S.nb.pages === 11`, 30000);
 const K5 = await keysNow(), BK = K5.find((k) => !before9.includes(k));
 s = await state();
 T.ok('加的空白页紧跟在眼前这一页后面（第 6 页），翻到了它', ok && K5[4] === NK && K5.indexOf(BK) === 5 && s.idx === 5 && same(s.keys, K5), [K5.indexOf(NK), K5.indexOf(BK), s.idx]);
@@ -204,7 +206,10 @@ T.ok('加的空白页紧跟在眼前这一页后面（第 6 页），翻到了�
 // 10. 这台的页码过时时删眼前这一页：删的是它（按键），不删别的页
 await other('/api/page/insert', { nb: 'scratch', after: -1 }); // 眼前这一页（刚加的空白页）现在是第 7 页，这台还以为是第 6 页
 await T.tap('#actDelPage', 1500);
-ok = await T.waitFor(`window.__ink.S.page && window.__ink.S.nb.pages === 11`);
+// 删之前这台就是 11 页（另一台插的那页它还不知道），只等「11 页」一下就算等到了；机器忙时删页的请求还没回来。
+// 先等这台手上的页序里没有了刚加的那一页（删页回来了、换好了页序），再等 11 页（上限 30 秒）
+await T.waitFor(`window.__ink.S.page && !window.__ink.S.nb.pageInfo.some((p) => p.key === ${JSON.stringify(BK)})`, 30000);
+ok = await T.waitFor(`window.__ink.S.page && window.__ink.S.nb.pages === 11`, 30000);
 s = await state();
 T.ok('删掉的是眼前这一页（刚加的空白页），前一页（写过字的那一页）还在，翻到了它', ok && !layoutOf().pages.some((e) => e.key === BK) && layoutOf().hidden.some((h) => h.entry.key === BK)
   && layoutOf().pages[5].key === NK && s.idx === 5 && same(s.ink, inkOf(NK)), [layoutOf().pages.map((e) => e.key).indexOf(NK), s]);

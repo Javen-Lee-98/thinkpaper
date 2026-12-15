@@ -1,0 +1,4 @@
+interface:
+  display_name: "启用草稿纸"
+  short_description: "将当前 Codex 对话接到草稿纸，在原页接收手写问题和写回回答 / Connect this Codex conversation to ThinkPaper to get handwritten pages and write answers back"
+  default_prompt: "$ink"

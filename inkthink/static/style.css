@@ -596,6 +596,8 @@ body.collapsed #targetPick { top: calc(env(safe-area-inset-top) + 58px); left: c
 /* 抽屉列表里拖动改上下顺序（2026-11-18）：抓起的文件夹那一行和它展开着的本子一起变淡；松手会排到哪画一条横的插入线——
    排在文件夹里的缩进、和里面的本子对齐，排在外面的整行宽（app.js 的 listDropMark）。线用界面上的深色：蓝色留给 Claude 的东西 */
 #nbList .nf-item.lifted, #nbList .nb-item.carried { opacity: .35; }
+/* 离线时没带着的本子（2026-12-13 第四步第一批阶段 2b，样子暂定）：名字灰掉，点了说「这一本没带着，连上电脑才能打开」 */
+#nbList .nb-item.nb-away .nb-name { color: var(--muted); opacity: .6; }
 .drag-line { position: fixed; z-index: 45; height: 3px; border-radius: 2px; background: #222; pointer-events: none; }
 /* 文件夹那一行上的「＋」（在这个文件夹里新建本子）：看上去和旁边的改名、删除一样是个线条图标，点得到的范围 44×44
    （宽 44；高看上去 32，用看不见的 ::after 往上下各伸 6，伸进行与行之间的空，不盖住上下两行看得见的地方） */
@@ -626,6 +628,8 @@ body.collapsed #targetPick { top: calc(env(safe-area-inset-top) + 58px); left: c
 #thumbs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .th { position: relative; border: 1px solid var(--line); border-radius: var(--r-small); background: #fff; overflow: hidden; min-height: 60px; }
 .th img { display: block; width: 100%; }
+/* 离线时缩略图没带着（阶段 2b）：留一块和这一页同比例的空白，页码照旧 */
+.th.th-off { background: var(--surface-soft); }
 .th.cur { outline: 3px solid var(--ai); outline-offset: -1px; }
 .th span { position: absolute; left: 4px; bottom: 3px; padding: 0 5px; border-radius: var(--r-small); background: rgba(255, 255, 255, .9); color: var(--muted); font-size: var(--fs-small); }
 .th span, .nf-count, #thumbCount, #pjTotal, #pjBack, #offerHead, .ob-more, #qbarMore, #qbarAll, .tp-l2, .of-meta, .is-name small { font-variant-numeric: tabular-nums; }
@@ -726,6 +730,63 @@ body:not(.collapsed) #trouble { top: calc(var(--bar) + env(safe-area-inset-top) 
 }
 #troublePad { pointer-events: auto; min-height: 36px; max-width: 100%; } /* 和左上角那一排的钮一样高 */
 #trouble.with-pad { border-radius: var(--r-panel); } /* 里面带着救急的钮时是圆角方块：窄窗口下字和钮分两三行，胶囊形会撑成一个大椭圆 */
+/* 「出门也能用」的两句提示（2026-12-13 第四步第一批阶段 2a，样子暂定）：和出问题那一句同一个位置、暖灰底，不用琥珀色、橙色；
+   出问题那一句也在时排在它下面（app.js 的 placeAwayTip）。只有链接和「不再提示」接点按，字不挡笔 */
+#awayTip {
+  position: fixed;
+  left: 50%;
+  top: calc(56px + env(safe-area-inset-top));
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(calc(100vw - 16px), 560px);
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 10px;
+  padding: 6px 6px 6px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  background: var(--surface-soft);
+  color: var(--text-secondary);
+  font-size: var(--fs-body);
+  line-height: 1.4;
+  pointer-events: none;
+  z-index: 26;
+}
+body:not(.collapsed) #awayTip { top: calc(var(--bar) + env(safe-area-inset-top) + 8px); }
+#awayTip a { pointer-events: auto; color: var(--ai); word-break: break-all; }
+#awayTip button { pointer-events: auto; flex: none; min-height: 36px; padding: 0 12px; font-size: var(--fs-body); }
+/* 离线时点「AI」排着的那几页（2026-12-13 第四步第一批阶段 3，样子暂定）：和「出门也能用」的提示一样暖灰，排在它和出问题那一句下面
+   （app.js 的 placeSendQ）。只有按钮和列表接点按，字不挡笔 */
+#sendQ {
+  position: fixed;
+  left: 50%;
+  top: calc(56px + env(safe-area-inset-top));
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(calc(100vw - 16px), 560px);
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 10px;
+  padding: 6px 6px 6px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  background: var(--surface-soft);
+  color: var(--text-secondary);
+  font-size: var(--fs-body);
+  line-height: 1.4;
+  pointer-events: none;
+  z-index: 26;
+}
+body:not(.collapsed) #sendQ { top: calc(var(--bar) + env(safe-area-inset-top) + 8px); }
+#sendQ button { pointer-events: auto; flex: none; min-height: 36px; padding: 0 12px; font-size: var(--fs-body); }
+#sendQList { flex: 1 0 100%; margin: 0; padding: 0 0 2px; list-style: none; pointer-events: auto; max-height: 40vh; overflow-y: auto; }
+#sendQList li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 2px 0; }
 #chipName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #chipPage { flex: none; font-variant-numeric: tabular-nums; }
 #chipPage:empty { display: none; }

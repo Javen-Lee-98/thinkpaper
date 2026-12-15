@@ -70,7 +70,7 @@ class AgyEndToEndTest(unittest.TestCase):
         bat = self.fake / "agentapi.BAT"
         bat.write_text(f'@echo off\r\n"{self.python}" "%~dp0agentapi.py" %*\r\n', "utf-8")
         self.plugin = agy_plugin.build(tmp / "生成件", url=self.base)
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("INKPAD_")}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("INKPAD_", "ANTIGRAVITY_"))}
         self.env.update(PYTHONDONTWRITEBYTECODE="1", INKPAD_AGY_STATE=str(tmp / "状态"), INKPAD_AGENTAPI=str(bat),
                         E2E_CWD=str(self.cwd), E2E_PYTHON=self.python, E2E_PLUGIN=str(self.plugin))
         self.sidecar = subprocess.Popen([self.python, "bridge.py"], cwd=self.plugin / "sidecars" / "bridge", env=self.env,

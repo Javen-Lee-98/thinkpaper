@@ -18,6 +18,7 @@
   const EXACT = {
     '更正读法': 'Correct reading', '保存更正': 'Save correction', '已更正': 'Corrected', '不改': 'Keep as is',
     '读对了': 'Read correctly', '已确认': 'Confirmed',
+    '这里写的是？': 'What is written here?', // 确认卡片上 AI 没写问题时的缺省问话（app.js 的 fillConfirm 单独换）
     '连不上电脑，暂时改不了读法': 'Can’t reach the computer, so readings can’t be corrected right now.',
     '发往': 'Send to', '发往：': 'Send to: ', '选对话': 'Choose…', '这一次': 'Once', '只这一次': 'Just once', '取消这一次': 'Cancel just once',
     '临时选的对话已断开，已取消本次指定': 'That one-time conversation disconnected, so the override was cleared.',
@@ -458,12 +459,42 @@
     '换了访问码之后，新设备要扫新的二维码。确定换？': 'After the change, new devices have to scan the new QR code. Change it?',
     '停止草稿纸服务？平板会连不上，插件也不会自动重新启动；要再用就在对话里输入 /ink。': 'Stop server? The tablet will lose its connection and the plugin will not restart it. To use it again, run /ink in a conversation.',
     '服务已停止': 'Server stopped',
-    '要再用，在 Claude Code 对话里输入 /ink。': 'To use it again, run /ink in a Claude Code conversation.',
+    '要再用，在 AI 对话里输入 /ink。': 'To use it again, run /ink in an AI conversation.',
     '无法完成操作': 'Couldn’t complete the action',
+    // 二维码页上「出门也能用」开着时才有的几句（2026-12-13 第四步第一批阶段 1，暂定）
+    '固定地址（HTTPS）：在家和出门都用这个': 'Main address (HTTPS): use it at home and away',
+    '局域网地址（HTTP，平板和这台电脑要连同一个 Wi-Fi）：换用上面的地址后就不需要了': 'Local network addresses (HTTP, same Wi-Fi only): not needed once you switch to the address above',
+    '清掉平板上离线存的页': 'Clear offline pages on the tablet',
+    '清掉平板上离线存的页？平板下次连上电脑时会清掉，再从电脑上重新下载；还没存上的字不受影响。': 'Clear offline pages on the tablet? Next time it connects, the tablet clears them and downloads them again. Unsaved ink isn’t affected.',
     '还没有设备配对过。': 'No device has been paired yet.',
     '这次启动后还没连过': 'Not connected since restart',
     '断开': 'Disconnect',
-    '（还没有。在 Claude Code 里装好 inkpad 插件后，打开的对话会出现在这里）': '(none yet: once the inkpad plugin is installed in Claude Code, open conversations appear here)',
+    '（还没有。在 AI 对话里装好草稿纸插件或接上 MCP 后，打开的对话会出现在这里）': '(none yet: once the inkpad plugin or MCP is set up in an AI conversation, open conversations appear here)',
+    // 平板顶上「出门也能用」的两句提示（2026-12-13 第四步第一批阶段 2a，暂定；带页数的那句在下面 RULES 里）
+    '「出门也能用」已开启，草稿纸有了新地址。请先等没存上的字存完再换过去，新地址要重新扫码配对一次：': 'Away access is on, so ThinkPaper has a new address. Wait for unsaved ink to finish saving before switching, then scan the QR code once to pair with the new address:',
+    '添加到主屏幕，出门没网也能打开：点 Safari 的分享按钮，再点「添加到主屏幕」': 'Add to Home Screen to open it offline: tap Share in Safari, then “Add to Home Screen”',
+    '不再提示': 'Don’t show again',
+    // 带着走的本子、离线打开和新建（2026-12-13 第四步第一批阶段 2b，暂定；带本子名的在下面 RULES 里）
+    '带着走': 'Keep offline',
+    '不再带着走': 'Don’t keep offline',
+    '连上电脑才能用': 'Connect to the computer to use this',
+    '这一本没带着走，连上电脑才能打开': 'This notebook isn’t kept offline. Connect to the computer to open it.',
+    '平板存储用不了，离线时不能加页': 'Can’t add pages offline: tablet storage isn’t available',
+    '平板存储用不了，离线时不能新建本子': 'Can’t create notebooks offline: tablet storage isn’t available',
+    // 离线时点「AI」先排着、两边各加东西合在一起（2026-12-13 第四步第一批阶段 3，暂定；带页数、本子名的在下面 RULES 里）
+    '已排队，连上电脑后自动发给 AI': 'Queued. Will send to AI once reconnected.',
+    '这一页已在排队，连上电脑后自动发给 AI': 'This page is already queued. It’ll be sent to AI once reconnected.',
+    '平板存储用不了，离线时不能排队发给 AI': 'Can’t queue for AI offline: tablet storage isn’t available',
+    '看排队的页': 'Show queued pages',
+    '不发了': 'Don’t send',
+    '再发一次': 'Send again',
+    '没发出去': 'Not sent',
+    '这一页已经删了': 'This page has been deleted',
+    '这一本已经删了': 'This notebook has been deleted',
+    '上次发给 AI 以后没写新的：打开这一页再点「AI」': 'Nothing new on this page since it was last sent. Open it and tap AI.',
+    '原对话不在了：打开这一页再点「AI」另选一个': 'That conversation is gone. Open the page and tap AI to choose another.',
+    '这本还没选对话：打开这一页再点「AI」选一个': 'No conversation chosen for this notebook yet. Open the page and tap AI to choose one.',
+    '这一页在别处有了新的蓝字，已和你新写的合在一起': 'New blue ink from another device was combined with what you just wrote on this page.',
   };
 
   const FAIL = {
@@ -482,6 +513,17 @@
   // 带变化内容的句子：[匹配整句的正则, 换成什么]；{1}、{2} 是括号里抓到的内容（会再过一遍对照表）
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const RULES = [
+    [/^「出门也能用」已开启，草稿纸有了新地址。请先等这台平板上没存上的 (\d+) 页存完再换过去，新地址要重新扫码配对一次：$/, (m) => `Away access is on, so ThinkPaper has a new address. Wait for the ${m[1]} unsaved ${m[1] === '1' ? 'page' : 'pages'} on this tablet to finish saving before switching, then scan the QR code once to pair with the new address:`],
+    [/^《([\s\S]+)》带着走了：连不上电脑也能打开$/, 'Keeping “{1}” offline: opens even when not connected to the computer'],
+    [/^《([\s\S]+)》不再带着走$/, '“{1}” is no longer kept offline'],
+    [/^(\d+) 页在排队，连上电脑后自动发给 AI$/, (m) => `${m[1]} ${m[1] === '1' ? 'page' : 'pages'} queued for AI; will send once reconnected`],
+    [/^正在把排队的 (\d+) 页发给 AI$/, (m) => `Sending ${m[1]} queued ${m[1] === '1' ? 'page' : 'pages'} to AI`],
+    [/^《([\s\S]+)》第 (\d+) 页没发出去：([\s\S]+)$/, 'Page {2} of “{1}” wasn’t sent: {3}'],
+    [/^《([\s\S]+)》第 (\d+) 页$/, '“{1}”, page {2}'],
+    [/^原对话「(.+)」已断开：打开这一页再点「AI」换个对话$/, 'Conversation “{1}” disconnected. Open the page and tap AI to choose another.'],
+    [/^《(.+)》当前只在本地，不发给 AI$/, '“{1}” is local only, so it isn’t sent to AI'],
+    [/^平板空间不够，《([\s\S]+)》没存全，离线时可能打不开其中几页$/, 'Not enough tablet storage: “{1}” wasn’t fully saved, so some pages may not open offline'],
+    [/^离线加的页没能存到电脑上：([\s\S]+)（字还留在这台平板上）$/, 'A page added offline couldn’t be saved to the computer: {1} (your ink is still on this tablet)'],
     [/^把《([\s\S]+)》存到平板$/, (m) => `Save “${m[1]}” to tablet`],
     [/^这一页（第 (\d+) 页）$/, 'This page (page {1})'],
     [/^第(\d+)页$/, 'p{1}'],
@@ -508,7 +550,7 @@
     [/^（(\d+) 页(?:，已删 (\d+) 页)?）$/, (m) => `(${m[1]} ${m[1] === '1' ? 'page' : 'pages'}${m[2] ? `, ${m[2]} deleted` : ''})`],
     [/^已发给「(.+)」$/, 'Sent to “{1}”'],
     [/^已把选中的发给「(.+)」$/, 'Sent selection to “{1}”'],
-    [/^(.+) 还没来取这一页。到那个对话里说一句「看草稿纸」$/, '{1} hasn’t picked this page up yet. In that conversation, say “check the scratchpad”'],
+    [/^(.+) 还没来取这一页。到那个对话里说一句「看草稿纸」$/, '{1} hasn’t picked this page up yet. In that conversation, say “check ThinkPaper”'],
     [/^(.+) 收不到这一页。点「AI」左边的发往按钮切换对话，或在那个对话里发条消息$/, '{1} can’t receive this page. Tap the button left of AI to switch conversations, or send a message there.'],
     [/^还没人接的 (\d+) 页改发到「(.+)」了$/, (m) => `${m[1]} waiting ${m[1] === '1' ? 'page was' : 'pages were'} redirected to “${m[2]}”.`],
     [/^已把 (\d+) 页发给「(.+)」$/, 'Sent {1} pages to “{2}”'],
@@ -679,6 +721,7 @@
     [/^最近 (.+)，(.+)$/, 'Last seen {1} ({2})'],
     [/^断开「(.+)」？它需要重新扫码才能再用，访问码也会一起换。$/, 'Disconnect “{1}”? It’ll need to scan the QR code again, and the access code will change.'],
     [/^平板和这台电脑要连同一个 Wi-Fi。已连上的对话：(.*)$/, (m, t) => `The tablet and this computer must be on the same Wi-Fi. Connected conversations: ${t(m[1]).replace(/、/g, ', ')}`],
+    [/^已连上的对话：(.*)$/, (m, t) => `Connected conversations: ${t(m[1]).replace(/、/g, ', ')}`],
     [new RegExp(`^(${Object.keys(FAIL).join('|')})：([\\s\\S]*)$`), (m, t) => `${FAIL[m[1]]}: ${t(m[2])}`],
     // 兼容以「 · 」分隔的旧文字：每一段都认识才换，免得把别人写的话换掉一半
     [/^(.+?) · ([\s\S]+)$/, (m, t) => { const a = t(m[1]), b = t(m[2]); return CJK.test(a) || CJK.test(b) ? null : `${a} · ${b}`; }],

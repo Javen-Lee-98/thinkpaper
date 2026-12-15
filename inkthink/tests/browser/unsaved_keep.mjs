@@ -15,7 +15,8 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const serverPage = () => T.apiJson(pageUrl);
 const paperInk = () => T.evalJS('window.__ink.S.page.strokes.map(s => s.id)');
 const serverInk = async () => (await serverPage()).strokes.map(s => s.id);
-const toastHas = (s) => T.waitFor(`!document.querySelector('#toast').hidden && document.querySelector('#toast').textContent.includes(${JSON.stringify(s)})`);
+// 上限 30 秒（原来缺省 8 秒）：重开后先补存、补存回来才出提示，12 路同时跑时 8 秒里还没出（2026-12-14）；只是最多等多久
+const toastHas = (s) => T.waitFor(`!document.querySelector('#toast').hidden && document.querySelector('#toast').textContent.includes(${JSON.stringify(s)})`, 30000);
 const draw = (y) => T.pen(T.line(120, y, 220));
 
 // 出过哪些提示都记下（提示几秒就收起，事后查不到）

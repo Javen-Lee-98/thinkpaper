@@ -159,13 +159,23 @@ class RelationsTest(unittest.TestCase):
             item = dict(type=kind, id="a3", hit=[0, 0, 120, 80])
             self.assertEqual(p.describe(relations.blue_targets({"ai": [item]}))[gid], f"在{name}（a3）右侧")
             item["id"] = "internal-uuid"
-            self.assertEqual(p.describe(relations.blue_targets({"ai": [item]}))[gid], "在 Claude 的图右侧")
+            self.assertEqual(p.describe(relations.blue_targets({"ai": [item]}))[gid], f"在{name}右侧")
+            for ai in ("Codex", "Gemini", "Claude"):
+                item["author"] = {"sid": "sample", "ai": ai}
+                self.assertEqual(p.describe(relations.blue_targets({"ai": [item]}))[gid], f"在 {ai} 的{name}右侧")
             item["dismissed"] = True
             self.assertEqual(relations.blue_targets({"ai": [item]}), [])
         note = dict(type="note", id="a2", text="示例", lay=dict(x=0, y=0, lines=["示例"], fs=20))
         p = Paper()
         gid = p.word(0, 34, red=True)
         self.assertEqual(p.describe(relations.blue_targets({"ai": [note]}))[gid], "在蓝字批注（a2）正下方")
+        note.update(id="internal", author={"sid": "sample", "ai": "Codex"})
+        self.assertEqual(p.describe(relations.blue_targets({"ai": [note]}))[gid], "在 Codex 的蓝字批注正下方")
+        # 名字照服务那边合并空白、截到 40 字；以中文结尾时「的」前面不加空格
+        for ai, words in (("通义千问", "在通义千问的蓝字批注正下方"), ("  My\n  Bot ", "在 My Bot 的蓝字批注正下方"),
+                          ("x" * 50, "在 " + "x" * 40 + " 的蓝字批注正下方"), (" \t", "在蓝字批注正下方"), (7, "在蓝字批注正下方")):
+            note.update(author={"sid": "sample", "ai": ai})
+            self.assertEqual(p.describe(relations.blue_targets({"ai": [note]}))[gid], words, ai)
 
     def test_circle_full_partial_and_bbox_corner(self):
         for x, expected in [(48, "圈住 g1、g2"), (66, "圈住 g1（边缘擦到 g2）"), (78, "圈住 g1")]:

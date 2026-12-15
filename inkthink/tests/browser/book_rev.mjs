@@ -75,7 +75,7 @@ const c1 = await write(400);
 await T.openPage(1);
 let ok = await T.saved();
 T.ok('准备：三页各写了一笔，都存好了', ok && same(inkOf('p0000'), [a1]) && same(inkOf('p0001'), [b1]) && same(inkOf('p0002'), [c1]), [inkOf('p0000'), inkOf('p0001'), inkOf('p0002')]);
-T.ok('存页时带着这一页的键和 gen（这本还没更新过：0）', putUrls.some((u) => /&key=p0001&gen=0$/.test(u)), putUrls.slice(-3));
+T.ok('存页时带着这一页的键和 gen（这本还没更新过：0）', putUrls.some((u) => /&key=p0001&gen=0(&seq=\d+)?$/.test(u)), putUrls.slice(-3));
 
 // 1. 在 B 上写一笔，存不上；这时原文件在最前面加了一页 X、再导入（原地更新），这台收到「已更新」，整本重新打开
 failPut = true;
@@ -95,7 +95,7 @@ failPut = false;
 ok = await T.saved(15000);
 T.ok('能存了：B 上那一笔补存到 B 的新键（p0002）上', ok && same(inkOf('p0002'), [b1, b2]), inkOf('p0002'));
 T.ok('A（现在的键是 p0001，上一次也是这台存的）一个字没动；没有另存的冲突', same(inkOf('p0001'), [a1]) && kept().length === 0, [inkOf('p0001'), kept()]);
-T.ok('补存时带的是旧键和旧 gen（服务换的键）', putUrls.slice(mark1).some((u) => /&key=p0001&gen=0$/.test(u)), putUrls.slice(mark1));
+T.ok('补存时带的是旧键和旧 gen（服务换的键）', putUrls.slice(mark1).some((u) => /&key=p0001&gen=0(&seq=\d+)?$/.test(u)), putUrls.slice(mark1));
 await T.openNotebook(NB, 2);
 let s = await state();
 T.ok('平板上 B（第 3 页）两笔都在', same(s.ink, [b1, b2]) && s.idx === 2, s);

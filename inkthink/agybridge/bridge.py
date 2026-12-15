@@ -5,28 +5,46 @@ import time
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-from . import common
+from . import common, panel
 
 CLAIM_WAIT_S = 90
 BUSY_STALE_S = 600
+BUSY_GRACE_S = 3
 RETRY_WINDOW_S = 600
 RELOAD = 75
 
 
-def build_trigger_prompt(sub):
-    return (f"【草稿纸】平板上交来了新的一页（submission={sub}）。这一页的说明和要看的图由系统消息给出："
-            f"先用 read_file 看里面列的图，再用 ink_reply（submission 填 {sub}）把回答和读法写回纸上，"
-            "对话里只用半句话说写了什么。如果没有看到那条系统消息，这一页已经处理过或被用户收回了："
-            "什么都不用做，直接结束这一轮。")
+TRIGGER = ("【草稿纸】平板上交来了新的一页（submission={sub}）。这一页的说明和要看的图由系统消息给出："
+           "先用 read_file 看里面列的图，再用 ink_reply（submission 填 {sub}）把回答和读法写回纸上，"
+           "对话里只用半句话说写了什么。如果没有看到那条系统消息，这一页已经处理过或被用户收回了："
+           "什么都不用做，直接结束这一轮。")
+
+
+def build_trigger_prompt(sub, lang=None):
+    """叫对话来取页的那句话（英文在 common.EN["TRIGGER"]）。lang：没给按桥存着的 aiLang（common.ai_lang）。"""
+    return common.say("TRIGGER", TRIGGER, lang).format(sub=sub)
 
 
 def source_times():
-    return {p.name: p.stat().st_mtime_ns for p in Path(__file__).parent.glob("*.py")}
+    times = {p.name: p.stat().st_mtime_ns for p in Path(__file__).parent.glob("*.py")}
+    settings = os.environ.get("INKPAD_AGY_SETTINGS", "").strip()
+    if settings:
+        try:
+            times["__settings__"] = Path(settings).stat().st_mtime_ns
+        except OSError:
+            pass
+    return times
 
 
-def is_busy(record, sent, now):
-    return bool((record.get("busy") and now - record.get("busy_at", record.get("updated_at", 0)) < BUSY_STALE_S)
-                or (sent and now - sent["at"] < CLAIM_WAIT_S))
+def is_busy(record, sent, now, run_state=""):
+    if sent and now - sent["at"] < CLAIM_WAIT_S:
+        return True
+    if run_state in ("RUN_STATE_RUNNING", "RUN_STATE_CANCELLING"):
+        return True
+    busy_age = now - record.get("busy_at", record.get("updated_at", 0))
+    if run_state == "RUN_STATE_IDLE":
+        return bool(record.get("busy") and busy_age < BUSY_GRACE_S)
+    return bool(record.get("busy") and busy_age < BUSY_STALE_S)
 
 
 clock = time.monotonic  # 量服务等了多久；测试里换成假的
@@ -41,6 +59,7 @@ class Sidecar:
         self.last_prune = time.time()
         self.offline = False
         self.sleep_s = 1.5
+        self.panel = None
         if not reloading:
             common.atomic_text(self.pid_file, self.pid)
             for sess in common.list_sessions():
@@ -53,21 +72,31 @@ class Sidecar:
                     path.unlink(missing_ok=True)
         found = bool(common.find_agentapi())
         common.append_log("bridge.log", "桥已启动，" + ("找到 agentapi。" if found else "找不到 agentapi。"))
+        self.panel = panel.maybe_start_panel(self)  # 放在最后：前面出错时不留下一个没人停的面板
 
     def prune(self, sess, now):
         sid = sess["sid"]
         hours = float(os.environ.get("INKPAD_AGY_IDLE_EXPIRE_HOURS", "72"))
         last = sess.get("last_active_at", sess["updated_at"])
         expired = hours > 0 and now - last > hours * 3600
+        archived = False
         if expired:
             exists, info = None, {}
         else:
-            exists, info = common.fetch_conversation_metadata(sid, timeout=6)
-        if expired or exists is False:
+            ls_exists, ls_info = common.get_conversation_state(sid, timeout=2.0)
+            if ls_exists is False:
+                exists, info = False, {}
+            elif ls_exists is True and ls_info.get("archived"):
+                exists, info, archived = True, {}, True
+            elif ls_exists is True and sess.get("cwd"):
+                exists, info = True, {}
+            else:
+                exists, info = common.fetch_conversation_metadata(sid, timeout=6)
+        if expired or archived or exists is False:
             def pause(record):
                 if record.get("last_active_at") != sess.get("last_active_at"):
                     return False
-                record.update(ink=False, sleeping=expired, deleted=exists is False)
+                record.update(ink=False, sleeping=(expired or archived), deleted=exists is False)
             if not common.update_session(sid, pause).get("ink"):
                 common.http_json("POST", "/bridge/bye", {"sid": sid}, timeout=4)
         elif info.get("cwd") and not sess.get("cwd"):
@@ -78,15 +107,19 @@ class Sidecar:
         path = common.sent_path(sid)
         status = "skip"
         ticket = {}
+        ls_exists, ls_info = common.get_conversation_state(sid, timeout=2.0)
+        run_state = ls_info.get("run_state", "") if ls_exists is True else ""
 
         def reserve(record):
             nonlocal status, ticket
             sent = common.read_json(path)
             if not record.get("ink") or (sent.get("sub") == sub and now - sent["at"] < CLAIM_WAIT_S):
                 return False
-            if is_busy(record, sent, now):
+            if is_busy(record, sent, now, run_state=run_state):
                 status = "queued"
                 return False
+            if run_state == "RUN_STATE_IDLE" and record.get("busy"):
+                record["busy"] = False
             attempts = {k: v for k, v in record.get("attempts", {}).items() if now - v[0] < RETRY_WINDOW_S}
             start, count = attempts.get(sub, [now, 0])
             if count >= 2:
@@ -101,12 +134,19 @@ class Sidecar:
         common.update_session(sid, reserve)
         if status != "sent":
             return status
+        fail_reason = ""
         try:
-            result = common.run_agentapi(["send-message", "--title=ThinkPaper", sid, build_trigger_prompt(sub)], 60)
+            # 叫醒的话和这一页的消息用同一种语言（按消息开头的标记认，见 common.text_lang）
+            result = common.run_agentapi(["send-message", "--title=ThinkPaper", sid,
+                                          build_trigger_prompt(sub, common.text_lang(body))], 60)
             success = result.returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
+            if not success:
+                fail_reason = f"退出码 {result.returncode}"
+        except (OSError, subprocess.TimeoutExpired) as exc:
             success = False
+            fail_reason = type(exc).__name__
         if not success:
+            common.append_log("bridge.log", f"送达失败（{fail_reason}）。")
             with common.locked(common.session_path(sid)):
                 if common.read_json(path) == ticket:
                     path.unlink(missing_ok=True)
@@ -192,7 +232,9 @@ class Sidecar:
 
     def tick(self, now=None, wait=0.0):
         started = time.time() if now is None else now
-        if self.pid_file.read_text("utf-8").strip() != self.pid:
+        if not self.pid_file.exists():
+            common.atomic_text(self.pid_file, self.pid)
+        elif self.pid_file.read_text("utf-8").strip() != self.pid:
             return 0
         if source_times() != self.sources:
             common.atomic_write_json(common.state_dir() / "bridge.alive", started)
@@ -222,14 +264,18 @@ class Sidecar:
         return None
 
     def run(self):
-        while True:
-            try:
-                result = self.tick(wait=common.POLL_WAIT_S)
-                if result is not None:
-                    return result
-            except Exception as exc:
-                common.append_log("bridge.log", f"轮询失败：{type(exc).__name__}")
-            time.sleep(self.sleep_s)
+        try:
+            while True:
+                try:
+                    result = self.tick(wait=common.POLL_WAIT_S)
+                    if result is not None:
+                        return result
+                except Exception as exc:
+                    common.append_log("bridge.log", f"轮询失败：{type(exc).__name__}")
+                time.sleep(self.sleep_s)
+        finally:
+            if self.panel is not None:
+                self.panel.stop()
 
 
 if __name__ == "__main__":

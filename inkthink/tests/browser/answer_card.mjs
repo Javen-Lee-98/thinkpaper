@@ -9,11 +9,10 @@
 // 跑法：node tests/browser/answer_card.mjs [临时目录]；有一项不对退出码 1。
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { boot, PY, sleep } from '../browser_lib.mjs';
+import { boot, PY, sleep, SP } from '../browser_lib.mjs';
 
-const PAPER = join(process.argv[2] || join(tmpdir(), 'inkthink-browser-tests'), 'answer-card', 'paper');
+const PAPER = join(SP, 'answer-card', 'paper');
 const T = await boot({ name: 'answer-card', pages: 2, config: { paper_dir: PAPER, paper_delay: 0.5 } });
 const js = T.evalJS;
 

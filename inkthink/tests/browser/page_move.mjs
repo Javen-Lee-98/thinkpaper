@@ -28,7 +28,11 @@ await T.go();
 const drawer = async (open) => { if ((await T.visible('#drawer')) !== open) await T.tap('#nbChip', 600); };
 const thumbSel = (i) => `#thumbs .th:nth-child(${i + 1})`;
 const rect = (i) => js(`(() => { const r = document.querySelector(${JSON.stringify(thumbSel(i))}).getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom, cx: (r.left + r.right) / 2, cy: (r.top + r.bottom) / 2 }; })()`);
-const showThumbs = (i = 0) => js(`(() => { document.querySelector(${JSON.stringify(thumbSel(i))}).scrollIntoView({ block: 'center' }); return 1; })()`);
+// 屏幕上看得到的缩略图都载入了（缩略图的图载入前后高度不一样：挪页、撤销以后缩略图重画、图重新取，没载入完就量位置、按下去，
+// 按着的那半秒里图载入、缩略图挪了地方，手指就落在两张之间的缝里，松手成了挪页。2026-12-14 用网络延迟 300 毫秒试出来的）
+const thumbsLoaded = () => T.waitFor(`[...document.querySelectorAll('#thumbs img')].filter((i) => { const r = i.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; })
+  .every((i) => i.complete && i.naturalWidth > 0)`, 30000);
+const showThumbs = async (i = 0) => { await js(`(() => { document.querySelector(${JSON.stringify(thumbSel(i))}).scrollIntoView({ block: 'center' }); return 1; })()`); await thumbsLoaded(); };
 const touch = (type, x, y) => T.cdp('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 4, radiusX: 8, radiusY: 8, force: 0.5 }] });
 async function slide(from, to, steps = 12) {
   for (let k = 1; k <= steps; k++) { await touch('touchMove', from[0] + ((to[0] - from[0]) * k) / steps, from[1] + ((to[1] - from[1]) * k) / steps); await T.sleep(16); }
@@ -43,6 +47,9 @@ const state = () => js(`(() => { const S = window.__ink.S, bar = document.queryS
 const toastNow = () => js(`(() => { const t = document.querySelector('#toast'); if (t.hidden) return null; const r = t.getBoundingClientRect();
   return { text: t.firstChild ? t.firstChild.textContent : '', btn: (t.querySelector('button') || {}).textContent || '', top: Math.round(r.top) }; })()`);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// 挪页要先存好手上的字、再问电脑，回来才换页序、出提示；机器忙时这要好几秒（2026-12-14 8 路同时跑时松手 1.2 秒后还没挪）。
+// 松手、点「撤销」以后等到这台的页序变成 order（电脑回了话、页面换好了页序，提示同时出来）再查；上限 30 秒，只是最多等多久
+const orderIs = (order) => T.waitFor(`window.__ink.S.nb.pageInfo.map((p) => p.key).join() === ${JSON.stringify(order.join())}`, 30000);
 
 // 准备：翻到第 2 页（s1），在上面再写一笔（撤销里有一步），存好
 await T.openPage(1);
@@ -67,9 +74,10 @@ T.ok('拖到第 3、4 张之间：竖线画在两张中间；抽屉没跟着手�
 await T.shot('1-drag-thumb.png');
 await touch('touchEnd');
 await T.sleep(1200);
+const order1 = want([1, 2, 0, 3, 4, 5, 6, 7, 8, 9]);
+await orderIs(order1);
 s = await state();
 let t = await toastNow();
-const order1 = want([1, 2, 0, 3, 4, 5, 6, 7, 8, 9]);
 T.ok('松手：第 1 页已移到第 3 页（电脑上的页序也改了）', same(await keysNow(), order1) && same(layoutKeys(), order1) && same(s.keys, order1), [await keysNow(), s.keys]);
 T.ok('各页的笔迹文件一个没改名、一个字没变', same(inkFiles(), files0), Object.keys(inkFiles()));
 T.ok('眼前还是同一页（s1 和刚写的那一笔），页码变成 1/10，撤销记录、缩放和位置都留着', s.idx === 0 && same(s.ink, before.ink) && s.chip === '1/10' && s.undo === 1 && same(s.view, before.view), [before, s]);
@@ -91,6 +99,7 @@ await T.saved();
 
 // 2. 点提示里的「撤销」：挪回原位，眼前还是这一页（页码变回 2/10）
 await T.tap('#toast button', 1200);
+await orderIs(K);
 s = await state();
 t = await toastNow();
 T.ok('点「撤销」：页序回到原样，眼前还是 s1 那一页，页码 2/10，抽屉还开着', same(await keysNow(), K) && s.idx === 1 && s.chip === '2/10' && same(s.ink, ['s1']) && s.drawer, s);
@@ -129,9 +138,11 @@ s = await state();
 T.ok('笔拖到第 1 张左边：竖线画在第 1 张左边', s.bar !== null && Math.abs(s.bar - (r0.l - 4)) <= 2, [s.bar, r0.l]);
 await penEv('mouseReleased', r0.l + 8, r0.cy, 0);
 await T.sleep(1200);
+await orderIs(want([3, 0, 1, 2, 4, 5, 6, 7, 8, 9]));
 s = await state();
 T.ok('笔松手：第 4 页挪到了最前面，眼前的 s1 那一页现在是第 3 页', same(await keysNow(), want([3, 0, 1, 2, 4, 5, 6, 7, 8, 9])) && s.idx === 2 && s.chip === '3/10' && same(s.ink, ['s1']), s);
 await T.tap('#toast button', 1200);
+await orderIs(K);
 T.ok('「撤销」：回到原样', same(await keysNow(), K) && (await state()).idx === 1, await keysNow());
 
 // 5. 按住、不挪就松手：不算点击，不翻到那一页；轻点照旧翻到那一页
@@ -144,6 +155,7 @@ await T.sleep(800);
 s = await state();
 T.ok('按住半秒以上、不挪就松手：不翻页，页序不变', s.idx === 1 && same(await keysNow(), K) && s.ghost === 0, s);
 await T.fingerTapAt(a.cx, a.cy, 1200);
+await T.waitFor(`window.__ink.S.idx === 3 && window.__ink.S.page`, 30000); // 翻页要从电脑上取那一页
 s = await state();
 T.ok('轻点一张缩略图：照旧翻到那一页', s.idx === 3 && s.ink[0] === 's3', s);
 await T.openPage(1);
@@ -152,6 +164,7 @@ await drawer(true);
 // 6. 不到半秒就挪动：是滚动抽屉，不抓起
 await js(`document.querySelector('#drawer').scrollTop = 0; 1`);
 await T.sleep(300);
+await thumbsLoaded();
 a = await rect(2);
 await touch('touchStart', a.cx, a.cy);
 await slide([a.cx, a.cy], [a.cx, a.cy - 300], 10);
@@ -178,11 +191,13 @@ s = await state();
 T.ok('拖到最后一张的右半边：竖线画在它右边', s.bar !== null && Math.abs(s.bar - (last.r + 4)) <= 2, [s.bar, last.r]);
 await touch('touchEnd');
 await T.sleep(1200);
+await orderIs(want([0, 2, 3, 4, 5, 6, 7, 8, 9, 1]));
 s = await state();
 T.ok('松手：第 2 页（眼前这一页）挪到了最后，眼前还是它，页码 10/10', same(await keysNow(), want([0, 2, 3, 4, 5, 6, 7, 8, 9, 1])) && s.idx === 9 && s.chip === '10/10' && same(s.ink, ['s1']), s);
 t = await toastNow();
 T.ok('提示说「第 2 页已移到第 10 页」', t && t.text === '第 2 页已移到第 10 页', t);
 await T.tap('#toast button', 1200);
+await orderIs(K);
 T.ok('「撤销」：回到原样', same(await keysNow(), K) && (await state()).idx === 1, await keysNow());
 
 // 8. 还有字没存上（存盘请求连不上）：不挪，说一句；连上以后照常
@@ -205,6 +220,8 @@ await T.sleep(700);
 await slide([a.cx, a.cy], [b8.r - 6, b8.cy]);
 await touch('touchEnd');
 await T.sleep(1500);
+// 不挪之前先试着存一次（存盘请求被拦着连不上），机器忙时这一句出来得晚：等它出来（页序不变那一半没有可等的，照旧固定等）
+await T.waitFor(`!document.querySelector('#toast').hidden && document.querySelector('#toast').firstChild && document.querySelector('#toast').firstChild.textContent === '新写的字还没存好，存完再移动页面'`, 30000);
 t = await toastNow();
 T.ok('还有字没存上：不挪，说「新写的字还没存好，存完再移动页面」', same(await keysNow(), K) && t && t.text === '新写的字还没存好，存完再移动页面', [t, await keysNow()]);
 failPut = false;

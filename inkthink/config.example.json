@@ -1,5 +1,11 @@
 {
   "port": 8765,
   "host": "0.0.0.0",
-  "access_code": ""
+  "access_code": "",
+  "tls_cert": "",
+  "tls_key": "",
+  "https_port": 8766,
+  "page_url": "https://paper.example.com:8766",
+  "away_url": "https://paper-away.example.com:8766",
+  "ai_language": ""
 }

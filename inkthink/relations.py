@@ -7,6 +7,54 @@ from statistics import median
 import inksheet
 import pages
 import structure
+from relations_en import EN
+
+# -- 给 AI 的位置说法（2026-12-14，F2：英文消息里漏的中文位置说法）。describe 拼的每段话都是这里有名字的常量（中文原值），
+# 经 _t(名字, lang) 取；英文在 relations_en.EN，键是常量名、占位符一样。lang 是 "zh"（缺省）时出的字和以前逐字节一样。
+# 方位、左右、括号的形状在代码里按中文原值认（_direction、_facing、brackets() 给的字典），只在拼进句子时经 R_SIDES、R_LR、R_SHAPE 换。
+R_LIST_SEP = "、"
+R_SEMI = "；"
+R_ETC = " 等"
+R_SIDES = {"右侧": "右侧", "左侧": "左侧", "上方": "上方", "下方": "下方", "正上方": "正上方", "正下方": "正下方"}
+R_LR = {"左": "左", "右": "右"}
+R_SHAPE = {"括号": "括号", "竖线": "竖线"}
+R_CIRCLE = "圈住 {items}"
+R_CIRCLE_EDGE = "（边缘擦到 {items}）"
+R_BLOCK = "；这一行和上下共 {count} 行左边对齐、挨着，它是第 {no} 行：{text}"
+R_STRUCK = "划在 {items} 上面"
+R_UNDER = "画在 {items} 下方"
+R_REST_COUNT = "（这一行还有 {n} 块）"
+R_REST = "（这一行还有 {items}）"
+R_WHOLE_LINE = "（整行）"
+R_ABOVE_ONE = "没贴着哪一行；它上方最近的手写是 {last}"
+R_ABOVE_AREA = "没贴着哪一行；它上方、左右范围里最近的手写是 x {x0:.0f}–{x1:.0f}、y {top:.0f}–{y1:.0f} 这一片（{count} 组，最下面一行 {last}）"
+R_SIDE = "竖着画在 {n} 行{side}：{listed}"
+R_WHOLE_BLOCK = "（整段）"
+R_FACING = "；{other}边对着 {ref}"
+R_BR_ENCLOSE = "{open}边括住 {n} 行：{listed}{tail}"
+R_BR_BESIDE = "{open}边挨着 {n} 行：{listed}{tail}"
+R_BR_CHAIN = "{groups} 里的 {k} 笔接成一道{shape}，{what}"
+R_BR_HOST = "{host} 里有一道{shape}，{what}"
+R_BR_PART = " {side}边那段"
+R_BETWEEN = "位于 {a} 与 {b} 之间"
+R_TWO = "靠近两处（看图确认）"
+R_AT = "在{name}{side}"  # 中文的 name 前后带空格的规矩在 _red_words 里（英文不加）
+R_LATE = "回头补写"
+R_LATE_AT = "回头补写，写在 {gid} {side}"
+R_NEXT_RIGHT = "接在 {name} 右侧，同一行"
+R_NEXT_BELOW = "接在 {name} 下方"
+R_BLUE = {"figure": "图", "sketch": "示意图", "formula": "公式", "note": "蓝字批注"}
+R_BLUE_LABEL = "{name}（{label}）"
+R_BLUE_BY = "{ai}的{name}"  # 中文的 ai 是英文名时后面空一格的规矩在 blue_targets 里（英文不加）
+
+
+def _t(name, lang="zh", /, **kw):
+    """按名字取一段位置说法：lang 是 "en" 取 relations_en.EN[name]（没有就退回中文，dict 按条退回），别的取本文件里的常量；
+    带 kw 时填占位符。"""
+    s = globals()[name]
+    if lang == "en" and name in EN:
+        s = {**s, **EN[name]} if isinstance(s, dict) else EN[name]
+    return s.format(**kw) if kw else s
 
 
 def _overlap(a, b, axis):
@@ -76,7 +124,7 @@ def _coverage(polygon, box):
     return abs(sum(p[0] * q[1] - p[1] * q[0] for p, q in zip(polygon, polygon[1:] + polygon[:1]))) / (2 * area)
 
 
-def _circle_words(loop, targets):
+def _circle_words(loop, targets, lang="zh"):
     inside, edge = [], []
     for name, box in targets:
         fraction = _coverage(loop, box)
@@ -86,15 +134,17 @@ def _circle_words(loop, targets):
             edge.append(name)
     if not inside:
         return ""
-    words = "圈住 " + "、".join(inside)
-    if edge:
-        words += "（边缘擦到 " + "、".join(edge) + "）"
-    if len(words) <= 25:
+
+    def full(lang):
+        words = _t("R_CIRCLE", lang, items=_t("R_LIST_SEP", lang).join(inside))
+        if edge:
+            words += _t("R_CIRCLE_EDGE", lang, items=_t("R_LIST_SEP", lang).join(edge))
         return words
-    short = "圈住 " + inside[0] + (" 等" if len(inside) > 1 else "")
+    if len(full("zh")) <= 25:  # 写全还是只写头一个，按中文那句的长短定：英文说的和中文一样多
+        return full(lang)
+    short = _t("R_CIRCLE", lang, items=inside[0] + (_t("R_ETC", lang) if len(inside) > 1 else ""))
     if edge:
-        first_edge = edge[0] + (" 等" if len(edge) > 1 else "")
-        short += f"（边缘擦到 {first_edge}）"
+        short += _t("R_CIRCLE_EDGE", lang, items=edge[0] + (_t("R_ETC", lang) if len(edge) > 1 else ""))
     return short
 
 
@@ -201,37 +251,38 @@ def _under(layout, box, h, allowed):
     return best[1:] if best else None
 
 
-def _block_words(layout, n):
+def _block_words(layout, n, lang="zh"):
     line = layout["lines"][n]
     count = len(layout["blocks"][line["block"]]["lines"])
     if count < 2:
         return ""
-    return f"；这一行和上下共 {count} 行左边对齐、挨着，它是第 {line['no']} 行：{structure.block_text(layout, line['block'])}"
+    return _t("R_BLOCK", lang, count=count, no=line['no'], text=structure.block_text(layout, line['block']))
 
 
-def _line_words(layout, ss, box, h, allowed, loose=True):
+def _line_words(layout, ss, box, h, allowed, loose=True, lang="zh"):
     """一道横线指着哪：划在哪几块上面，或画在哪一行哪几块的下面、那一行还有什么、它在哪一段里。说的都是位置，
     它指的是那几个字、那一行还是整段，由 AI 按内容定（2026-11-29 用户定，见 docs/PRODUCT.md 第 2 节同日那一条）。"""
+    sep = _t("R_LIST_SEP", lang)
     struck = _struck(layout, ss, box, h, allowed)
     if struck:
-        return "划在 " + "、".join(struck) + " 上面"
+        return _t("R_STRUCK", lang, items=sep.join(struck))
     found = _under(layout, box, h, allowed)
     if not found:
-        return _above_words(layout, box, h, allowed) if loose else ""
+        return _above_words(layout, box, h, allowed, lang) if loose else ""
     n, hits = found
     rows = layout["rows"]
-    words = "画在 " + "、".join(rows[i]["ref"] for i in hits) + " 下方"
+    words = _t("R_UNDER", lang, items=sep.join(rows[i]["ref"] for i in hits))
     rest = [rows[i]["ref"] for i in layout["lines"][n]["rows"] if i not in hits]
     if len(rest) > REST_MAX:
-        words += f"（这一行还有 {len(rest)} 块）"
+        words += _t("R_REST_COUNT", lang, n=len(rest))
     elif rest:
-        words += "（这一行还有 " + "、".join(rest) + "）"
+        words += _t("R_REST", lang, items=sep.join(rest))
     elif len(hits) > 1:
-        words += "（整行）"
-    return words + _block_words(layout, n)
+        words += _t("R_WHOLE_LINE", lang)
+    return words + _block_words(layout, n, lang)
 
 
-def _above_words(layout, box, h, allowed):
+def _above_words(layout, box, h, allowed, lang="zh"):
     """一道长线没有贴着哪一行：它上方、左右范围里最近的那一片手写（常见的画法：在一片内容下面拉一道长线，线尾写问题）。
     只说这一片在哪、有几组、最下面一行是什么；线指的是不是这一片，由 AI 看图定。"""
     w = box[2] - box[0]
@@ -250,10 +301,10 @@ def _above_words(layout, box, h, allowed):
     count = len({r["gid"] for r in area})
     last = structure.line_text(layout, rows[0]["line"])
     if count == 1:
-        return f"没贴着哪一行；它上方最近的手写是 {last}"
+        return _t("R_ABOVE_ONE", lang, last=last)
     x0, x1 = min(r["box"][0] for r in area), max(r["box"][2] for r in area)
     y1 = max(r["box"][3] for r in area)
-    return f"没贴着哪一行；它上方、左右范围里最近的手写是 x {x0:.0f}–{x1:.0f}、y {top:.0f}–{y1:.0f} 这一片（{count} 组，最下面一行 {last}）"
+    return _t("R_ABOVE_AREA", lang, x0=x0, x1=x1, top=top, y1=y1, count=count, last=last)
 
 
 def _side_lines(layout, box, h, allowed):
@@ -279,21 +330,22 @@ def _side_lines(layout, box, h, allowed):
     return best
 
 
-def _side_sentence(layout, side, ids, listed):
-    """「竖着画在 3 行右侧：g1 / g2 / g3（整段）」：side 是这一笔在那几行的哪一侧，listed 是那几行的写法。"""
+def _side_sentence(layout, side, ids, listed, lang="zh"):
+    """「竖着画在 3 行右侧：g1 / g2 / g3（整段）」：side 是这一笔在那几行的哪一侧（「右侧」「左侧」），listed 是那几行的写法。"""
     if len(listed) > structure.LIST_MAX:
         listed = [listed[0], "……", listed[-1]]
     block = {layout["lines"][n]["block"] for n in ids}
     whole = len(block) == 1 and len(layout["blocks"][block.pop()]["lines"]) == len(ids)
-    return f"竖着画在 {len(ids)} 行{side}：{' / '.join(listed)}" + ("（整段）" if whole else "")
+    return (_t("R_SIDE", lang, n=len(ids), side=_t("R_SIDES", lang)[side], listed=' / '.join(listed))
+            + (_t("R_WHOLE_BLOCK", lang) if whole else ""))
 
 
-def _side_words(layout, box, h, allowed):
+def _side_words(layout, box, h, allowed, lang="zh"):
     best = _side_lines(layout, box, h, allowed)
     if not best:
         return ""
     side, ids = best
-    return _side_sentence(layout, side, ids, [structure.line_text(layout, n) for n in ids])
+    return _side_sentence(layout, side, ids, [structure.line_text(layout, n) for n in ids], lang)
 
 
 # ---- 括号管着哪几行（M2）。只说位置，意思由 AI 看图定；分组、版面、bare 都不动，句子只接在组原来那句后面。----
@@ -532,13 +584,15 @@ def _facing_line(c, portions, side, skip=()):
     return best[2] if best else None
 
 
-def _refs(layout, portions, n, side):
+def _refs(layout, portions, n, side, lang="zh"):
     """这一行在括号 side 那一边的块，用 + 连；两边都有字的块带「 右边那段」「 左边那段」。"""
     _, rows, both = portions[n]
-    return "+".join(layout["rows"][i]["ref"] + (f" {side}边那段" if i in both else "") for i in rows), rows, both
+    part = _t("R_BR_PART", lang, side=_t("R_LR", lang)[side])
+    return "+".join(layout["rows"][i]["ref"] + (part if i in both else "") for i in rows), rows, both
 
 
-def _brackets(prep, strokes, stats=None):
+def _brackets(prep, strokes, stats=None, lang="zh"):
+    """brackets() 的本体。lang 只管 refs、facing_ref 里「 右边那段」的说法（describe 按消息的语言传；brackets() 给的是中文）。"""
     layout, by_id, boxes = prep["layout"], prep["by_id"], prep["boxes"]
     text = {k for k in boxes if k not in prep["marks"]}
     pieces = _bracket_pieces(prep, strokes, stats)
@@ -625,13 +679,13 @@ def _brackets(prep, strokes, stats=None):
             rows = [list(layout["lines"][n]["rows"]) for n in c["lines"]]
             straddle = []
         else:
-            listed = [_refs(layout, c["sides"][side], n, side) for n in c["lines"]]
+            listed = [_refs(layout, c["sides"][side], n, side, lang) for n in c["lines"]]
             refs, rows = [r for r, _, _ in listed], [list(x) for _, x, _ in listed]
             straddle = sorted({i for _, _, both in listed for i in both})
         facing = _facing_line(c, c["sides"][other], other, set(c["lines"]) if c["old"] else ())
         facing_ref = facing_rows = None
         if facing is not None:
-            facing_ref, facing_rows, both = _refs(layout, c["sides"][other], facing, other)
+            facing_ref, facing_rows, both = _refs(layout, c["sides"][other], facing, other, lang)
             facing_rows = list(facing_rows)
             straddle = sorted(set(straddle) | set(both))
         mine = {id(s) for s in ss}
@@ -659,7 +713,7 @@ def _facing(box, target):
     return ("正" if axis == 0 else "") + side
 
 
-def _red_words(box, near, h):
+def _red_words(box, near, h, lang="zh"):
     dist, name, target = near[0]
     side = _facing(box, target)
     if not side:
@@ -668,15 +722,16 @@ def _red_words(box, near, h):
         distance, other, box2 = near[1]
         if distance > h or not _facing(box, box2):
             return ""
-        return f"位于 {name} 与 {other} 之间" if other != name else "靠近两处（看图确认）"
-    if fullmatch(r"g\d+", name):
-        name = f" {name} "
-    elif name.startswith("Claude"):
-        name = " " + name
-    return f"在{name}{side}"
+        return _t("R_BETWEEN", lang, a=name, b=other) if other != name else _t("R_TWO", lang)
+    if lang != "en":  # 中文：组号前后空一格，英文名前面空一格（英文的句子自己带空格）
+        if fullmatch(r"g\d+", name):
+            name = f" {name} "
+        elif name[:1].isascii() and name[:1].isalnum():
+            name = " " + name
+    return _t("R_AT", lang, name=name, side=_t("R_SIDES", lang)[side])
 
 
-def _writing_words(g, prev, box, near, groups, boxes, h):
+def _writing_words(g, prev, box, near, groups, boxes, h, lang="zh"):
     if not near:
         return ""
     dist, name, target = near[0]
@@ -698,23 +753,25 @@ def _writing_words(g, prev, box, near, groups, boxes, h):
     if older:
         distance, gid, other = older[0]
         if len(older) > 1 and older[1][0] - distance < .4 * h:
-            return "回头补写"
+            return _t("R_LATE", lang)
         side = _direction(box, other)
-        return f"回头补写，写在 {gid} {side}" if side else "回头补写"
+        return _t("R_LATE_AT", lang, gid=gid, side=_t("R_SIDES", lang)[side]) if side else _t("R_LATE", lang)
     if ambiguous or name == prev or bool(groups[name].get("red")) != bool(g.get("red")):
         return ""
     gap = box[0] - target[2]
     if 0 <= gap <= h and abs(box[1] + box[3] - target[1] - target[3]) <= .7 * h:
         if any(target[2] < (b[0] + b[2]) / 2 < box[0] and _overlap(box, b, 1) > 0 for b in boxes.values()):
             return ""
-        return f"接在 {name} 右侧，同一行"
+        return _t("R_NEXT_RIGHT", lang, name=name)
     if 0 <= box[1] - target[3] <= 1.2 * h and (_overlap(box, target, 0) >= .4 or abs(box[0] - target[0]) <= 1.5 * h):
-        return f"接在 {name} 下方"
+        return _t("R_NEXT_BELOW", lang, name=name)
     return ""
 
 
-def blue_targets(page):
+def blue_targets(page, lang="zh"):
+    """纸上的蓝字（图、示意图、公式、短批注）：[(怎么称呼, 外框)]。称呼会写进位置说法，lang 是那句话的语言。"""
     targets = []
+    kinds = _t("R_BLUE", lang)
     figures = [(it, pages.ai_box(it)) for it in pages.ai_shown(page)
                if it.get("type") in ("figure", "sketch", "formula")]
     with pages.FITZ_LOCK:
@@ -722,13 +779,20 @@ def blue_targets(page):
     for item, box in figures + notes:
         if not box:
             continue
-        name = {"figure": "图", "sketch": "示意图", "formula": "公式"}.get(item["type"], "蓝字批注")
+        name = kinds.get(item["type"] if item["type"] in ("figure", "sketch", "formula") else "note")
         # 纸上常用的是无意义的内部 id；只引用可读编号，不凭列表顺序发明 a1、a2。
         label = item.get("id")
         if isinstance(label, str) and fullmatch(r"a\d+", label):
-            name = f"{name}（{label}）"
+            name = _t("R_BLUE_LABEL", lang, name=name, label=label)
         else:
-            name = "Claude 的蓝字批注" if name == "蓝字批注" else "Claude 的图"
+            author = item.get("author")
+            ai = author.get("ai") if isinstance(author, dict) else None
+            # 和服务记作者时一样合并空白、截到 40 字；英文名后面空一格再接「的」，中文名不空
+            ai = " ".join(ai.split())[:40] if isinstance(ai, str) else ""
+            if ai:
+                if lang != "en":
+                    ai += ' ' if ai[-1].isascii() and ai[-1].isalnum() else ''
+                name = _t("R_BLUE_BY", lang, ai=ai, name=name)
         targets.append((name, box))
     return targets
 
@@ -793,10 +857,11 @@ def page_layout(groups, strokes):
     return prep["layout"] if prep else {"rows": [], "lines": [], "blocks": []}
 
 
-def describe(groups, strokes, blue=(), found=None, printed=False):
+def describe(groups, strokes, blue=(), found=None, printed=False, lang="zh"):
     """返回 {组号: 一句话}。strokes 是对过编号、去掉已擦笔画的原迹。
     found 给一个字典时，往里记 bare：只是记号、没有字的组（划线、波浪线、圈、箭头、贴着几行的竖线和括号）。
-    printed：这一页有印刷的底（文档页、推送的页）。这种页上一道长线多半划的是印刷的字，不去猜它上方隔着一段空的手写。"""
+    printed：这一页有印刷的底（文档页、推送的页）。这种页上一道长线多半划的是印刷的字，不去猜它上方隔着一段空的手写。
+    lang：这些话写进哪种语言的消息（"zh" 缺省、"en"）；blue 要按同一个 lang 取（blue_targets(page, lang)）。"""
     prep = _prepare(groups, strokes)
     if prep is None:
         return {}
@@ -812,37 +877,37 @@ def describe(groups, strokes, blue=(), found=None, printed=False):
         box, h = boxes[gid], scales[gid]
         earlier = [(pages.box_dist(box, b), k, b) for k, b in text if by_id[k]["t0"] < g["t0"]]
         before = {k for _, k, _ in earlier}
-        side = _side_words(layout, box, h, before) if gid in tall else ""
+        side = _side_words(layout, box, h, before, lang) if gid in tall else ""
         if side:
             bare.add(gid)
             words = side
         elif gid in marks:
             if gid in loops:
                 words = _circle_words(loops[gid], [(r["ref"], r["box"]) for r in layout["rows"]
-                                                   if r["gid"] in before and pages.box_dist(box, r["box"]) == 0])
+                                                   if r["gid"] in before and pages.box_dist(box, r["box"]) == 0], lang)
             elif gid in flat:
-                words = _line_words(layout, strokes[gid], box, h, before, not printed)
+                words = _line_words(layout, strokes[gid], box, h, before, not printed, lang)
             else:
                 continue
         elif g.get("red"):
             near = sorted(((pages.box_dist(box, b), name, b) for name, b in [*black, *blue]), key=itemgetter(0))
             if near and near[0][0] <= h:
-                words = _red_words(box, near, h)
+                words = _red_words(box, near, h, lang)
             else:
-                words = _writing_words(g, None, box, sorted(earlier, key=itemgetter(0)), by_id, boxes, h)
+                words = _writing_words(g, None, box, sorted(earlier, key=itemgetter(0)), by_id, boxes, h, lang)
         else:
             prev = ordered[i - 1]["id"] if i else None
-            words = _writing_words(g, prev, box, sorted(earlier, key=itemgetter(0)), by_id, boxes, h)
+            words = _writing_words(g, prev, box, sorted(earlier, key=itemgetter(0)), by_id, boxes, h, lang)
         if words:
             result[gid] = words
     if BRACKETS:
         # 括号管着哪几行：只接在挂括号那一组原来那句后面，原来的句子、bare 都不动（M2）
-        for b in _brackets(prep, strokes):
+        for b in _brackets(prep, strokes, lang=lang):
             host = b["host"]
-            words = _bracket_words(layout, b)
+            words = _bracket_words(layout, b, lang)
             if not words or by_id[host].get("note_on") or (b["old"] and host not in result):
                 continue
-            result[host] = result[host] + ("" if b["old"] else "；") + words if result.get(host) else words
+            result[host] = result[host] + ("" if b["old"] else _t("R_SEMI", lang)) + words if result.get(host) else words
     if found is not None:
         found["bare"] = bare
     return result
@@ -864,17 +929,21 @@ def brackets(groups, strokes, stats=None):
     return _brackets(prep, strokes, stats) if prep else []
 
 
-def _bracket_words(layout, b):
-    """一处括号接在组末尾的那句话。M2 以前已经说得出的只接「另一边对着」，没有对着的就一个字不加。"""
+def _bracket_words(layout, b, lang="zh"):
+    """一处括号接在组末尾的那句话。M2 以前已经说得出的只接「另一边对着」，没有对着的就一个字不加。
+    b 是 _brackets 按同一个 lang 给的（refs、facing_ref 里的说法）。"""
+    lr = _t("R_LR", lang)
     other = "左" if b["open"] == "右" else "右"
-    tail = f"；{other}边对着 {b['facing_ref']}" if b["facing_ref"] else ""
+    tail = _t("R_FACING", lang, other=lr[other], ref=b['facing_ref']) if b["facing_ref"] else ""
     if b["old"]:
         return tail
     if b["standalone"] and len(b["ids"]) == 1:
         # 照 M2 以前那句的样子：「左侧」「右侧」说的是括号在那几行的哪一边
-        return _side_sentence(layout, "左侧" if b["open"] == "右" else "右侧", b["lines"], b["refs"]) + tail
+        return _side_sentence(layout, "左侧" if b["open"] == "右" else "右侧", b["lines"], b["refs"], lang) + tail
     listed = b["refs"] if len(b["refs"]) <= structure.LIST_MAX else [b["refs"][0], "……", b["refs"][-1]]
-    what = f"{b['open']}边{'括住' if b['shape'] == '括号' else '挨着'} {len(b['lines'])} 行：{' / '.join(listed)}{tail}"
+    what = _t("R_BR_ENCLOSE" if b['shape'] == '括号' else "R_BR_BESIDE", lang, open=lr[b['open']], n=len(b['lines']),
+              listed=' / '.join(listed), tail=tail)
+    shape = _t("R_SHAPE", lang)[b['shape']]
     if len(b["groups"]) > 1:
-        return f"{'、'.join(b['groups'])} 里的 {len(b['ids'])} 笔接成一道{b['shape']}，{what}"
-    return f"{b['host']} 里有一道{b['shape']}，{what}"
+        return _t("R_BR_CHAIN", lang, groups=_t("R_LIST_SEP", lang).join(b['groups']), k=len(b['ids']), shape=shape, what=what)
+    return _t("R_BR_HOST", lang, host=b['host'], shape=shape, what=what)

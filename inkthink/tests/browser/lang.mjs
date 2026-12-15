@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { boot, PY } from '../browser_lib.mjs';
+import { boot, PY, sleep } from '../browser_lib.mjs';
 
 const T = await boot({ name: 'lang', pages: 3,
   sessions: [{ sid: 'S1', label: 'idea' }, { sid: 'S2', label: 'MY_PAPER', cwd: 'E:\\x\\MY_PAPER' }] });
@@ -28,7 +28,15 @@ const leftover = (all) => js(`(() => {
   return [...out];
 })()`);
 
+// AI 读的话跟平板的语言走（2026-12-13）：页面每次等事件都把选的语言报给服务（只记在内存里），服务 /bridge/ping 的 aiLang 跟着它
+const aiLangBecomes = async (want) => {
+  let got = '';
+  for (let i = 0; i < 60 && got !== want; i++) { got = (await T.get('/bridge/ping')).aiLang; if (got !== want) await sleep(250); }
+  return got;
+};
+
 // 0. 中文：一个字都不换，抽屉最下面有切换
+T.ok('中文：页面把语言报给了服务', (await aiLangBecomes('zh')) === 'zh');
 T.ok('中文：按钮写「AI」', (await T.text('#check')) === 'AI' && (await js(`window.InkLang.lang`)) === 'zh', await T.text('#check'));
 T.ok('中文：页面语言没改', (await js(`document.documentElement.lang`)) === 'zh-CN');
 // 阶段 E：同一个工具在左侧工具栏和右下角那一条上的长按说明一字不差，对用户说「你」（界面上别处都说「你」）；全屏按钮的说明不点名哪个浏览器
@@ -46,6 +54,8 @@ await T.shot('0-zh-drawer.png');
 await T.tap('#langRow [data-lang=en]', 800);
 await T.ready();
 T.ok('点了 English：记住了，地址也带上', (await js(`localStorage.getItem('ink.lang') + '|' + new URLSearchParams(location.search).get('lang')`)) === 'en|en');
+const told = await aiLangBecomes('en');
+T.ok('点了 English：重新打开的页面把英文报给了服务（AI 读的话跟着变）', told === 'en', told);
 T.ok('英文：按钮也是 AI，页面语言是 en', (await T.text('#check')) === 'AI' && (await T.text('#barCheck')) === 'AI' && (await js(`document.documentElement.lang`)) === 'en', await T.text('#check'));
 T.ok('英文：标题没有中文', !CJK.test(await js(`document.title`)), await js(`document.title`));
 T.ok('英文：默认的本子名也换了', (await T.text('#chipName')) === 'Scratchpad', await T.text('#chipName'));
@@ -171,7 +181,8 @@ await T.tap('#check');
 const sub = await T.waitSub('S2');
 T.ok('英文：交上去了，提示是英文', Boolean(sub) && /^Sent to “MY_PAPER”\. Replies usually take a minute or two\. You can keep writing\.$/.test(await T.text('#toast')), await T.text('#toast'));
 T.ok('英文：「AI」按钮上的进度是 Sent', (await T.text('#check')) === 'Sent', await T.text('#check'));
-T.ok('交给 Claude 的消息不受页面语言影响', Boolean(sub) && sub.text.startsWith('【草稿纸】'), sub && sub.text.slice(0, 30));
+// 2026-12-13 起 AI 读的话跟平板的语言走（第 3 级），12-14 起按交页的这台（请求头 X-Lang）：英文这台交的页是英文
+T.ok('英文这台交给 AI 的消息是英文', Boolean(sub) && sub.text.startsWith('[ThinkPaper]'), sub && sub.text.slice(0, 30));
 T.ok('纸上不出现发出去的提示（进度只写在按钮上）', (await T.count('#aiRoot .ai-temp')) === 0 && (await js(`document.querySelector('#aiRoot').textContent`)) === '',
   await js(`document.querySelector('#aiRoot').textContent`));
 await T.sleep(600);

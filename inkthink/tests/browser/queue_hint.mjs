@@ -82,7 +82,7 @@ await T.tap('#check');
 const idE = (await waitBtn('Sent')) ? await roundId() : null;
 await report('G', idE, 'queued');
 await waitBtn('Queued');
-const EN = /^Gemini hasn.t picked this page up yet\. In that conversation, say .check the scratchpad.$/;
+const EN = /^Gemini hasn.t picked this page up yet\. In that conversation, say .check ThinkPaper.$/;
 const gotEn = await T.waitFor(`!document.querySelector('#toast').hidden && /^Gemini hasn.t picked this page up yet/.test(document.querySelector('#toast').textContent)`, 5000);
 const en = await toastText();
 T.ok('英文界面：那句提示是英文的', Boolean(idE) && gotEn && EN.test(en), en);

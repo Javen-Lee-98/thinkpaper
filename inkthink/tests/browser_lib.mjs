@@ -7,10 +7,10 @@
 //   T.ok('写上了', (await T.strokes()) === 1, await T.strokes());
 //   await T.finish();           // 有一项不对、或页面抛了没接住的错：退出码 1
 //
-// 临时目录取命令行第一个参数（node tests/browser/xxx.mjs <临时目录>），没给就用系统临时目录。
+// 临时目录取命令行第一个参数（node tests/browser/xxx.mjs <临时目录>），没给就在系统临时目录下新建一个只给这一次用的。
 // 端口自己找空的，几个测试可以同时跑。真实数据（inkthink/data、inkthink/books）不会被碰到。
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdirSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -22,6 +22,10 @@ export const PY = process.env.INK_PYTHON || venv || 'python';
 const BROWSERS = [process.env.INK_BROWSER, 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
   'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'];
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// 这一次的临时目录（各个测试在它下面按名字分开）：命令行第一个参数；没给就新建一个，每个进程各用各的，
+// 几个直接跑的测试不会挤在同一个固定目录里（以前没给参数时都用系统临时目录下的 inkthink-browser-tests）
+export const SP = process.argv[2] || mkdtempSync(join(tmpdir(), 'inkthink-browser-'));
+if (!process.argv[2]) process.stderr.write(`  （没给临时目录，用 ${SP}）\n`);
 
 // 系统给的空闲端口偶尔落在 fetch 和浏览器都不肯连的那几个上（6000、6665–6669 等，fetch 规范里的「坏端口」）：
 // 服务起得来，但测试这头永远连不上，表现成「等不到 …/bridge/ping」（2026-11-15 碰到过一次 6000）。碰到就再要一个
@@ -55,20 +59,42 @@ async function waitHttp(u, ms) {
  * 起服务和浏览器，打开现在的页面。opts：
  *   name      这个测试的名字（临时目录里用它分开）
  *   pages     草稿本一共几页（默认 1）
- *   sessions  连着的对话，默认 [{ sid: 'S1', label: 'idea' }]；cwd 不写就是临时目录
+ *   sessions  连着的对话，默认 [{ sid: 'S1', label: 'idea' }]；cwd 不写就是临时目录；lang 写了就是这个对话明说要 AI 读的语言（hello 的 lang，2026-12-14）
  *   query     打开页面时地址后面再带的参数，比如 '&lang=en'；默认带 lang=zh
  *   width / height  屏幕大小，默认 834 × 1194（竖着的 iPad）
  *   open      false 时不打开页面（只要服务），之后自己调 T.go()
  *   config    测试服务的配置（会写成一个 config.json），比如 { zotero: 'http://127.0.0.1:端口' }
  *   guide     true 时第一次打开照常出新手引导（测引导用）；默认先在这台「设备」上记下「看过了」，免得引导挡着别的测试
+ *   env       测试服务多带的环境变量（比如 { INK_TEST_STATIC: 拷出来的 static 文件夹 }）
+ *   https     开「出门也能用」（2026-12-13 第四步第一批阶段 2a，测离线副本用）：现生成一张自签证书（localhost、127.0.0.1 两个名字），
+ *             测试服务另开 HTTPS 端口，浏览器带上认这张证书的开关（--ignore-certificate-errors-spki-list），页面从页面地址打开。
+ *             给 true 或 { page, alt, open }：page 是页面地址的主机名（默认 localhost）；alt 是出门地址（默认没有；写 true 是
+ *             https://127.0.0.1:同一个端口，也可以写整个地址）；open: 'http' 时页面从 http 端口打开（默认从页面地址打开）。
+ *             T.B 照旧是 http 端口（Node 自己的 fetch 不认自签证书），T.H 是 HTTPS 端口的页面地址，T.HPORT 是端口号。
+ *             没装 cryptography 时整个测试跳过（打出跳过的原因，退出码 0）
  */
 export async function boot(opts = {}) {
   const name = opts.name || 'test';
-  const SP = process.argv[2] || join(tmpdir(), 'inkthink-browser-tests');
   const ROOT = join(SP, name), DATA = join(ROOT, 'data'), BOOKS = join(ROOT, 'books'), PROFILE = join(ROOT, 'browser'), OUT = join(ROOT, 'out');
   if (existsSync(ROOT)) rmSync(ROOT, { recursive: true, force: true });
   for (const d of [DATA, BOOKS, PROFILE, OUT]) mkdirSync(d, { recursive: true });
-  const PORT = await freePort(), DBG = await freePort(), B = `http://127.0.0.1:${PORT}`;
+  // run_browser.mjs 跑的：记下是哪一次跑的，它末尾只扫这一次的浏览器配置目录
+  if (process.env.INK_BROWSER_RUN) writeFileSync(join(ROOT, '.run'), process.env.INK_BROWSER_RUN, 'utf8');
+  // 出门也能用（opts.https）：证书写在这个测试的临时目录里，跑完随目录一起留着（测试证书，不是谁的私钥）
+  let H = null, HPORT = 0, spki = '', ho = null;
+  if (opts.https) {
+    ho = opts.https === true ? {} : opts.https;
+    let out;
+    try { out = execFileSync(PY, [join(APP, 'tests', 'make_test_cert.py'), ROOT], { encoding: 'utf8' }); } catch (e) {
+      if (e.status === 3) { // 没装 cryptography
+        console.error('跳过：没装 cryptography，生成不了测试证书');
+        console.log(JSON.stringify({ name, fail: [], known: [], passed: 0, skipped: '没装 cryptography' }, null, 1));
+        process.exit(0);
+      }
+      throw e;
+    }
+    spki = JSON.parse(out).spki;
+  }
   const procs = [];
   const run = (c, a, o) => { const p = spawn(c, a, Object.assign({ stdio: 'ignore' }, o)); procs.push(p); return p; };
   // venv 的 python.exe 会再起一个真正的解释器：停的时候连子进程一起停
@@ -82,12 +108,61 @@ export async function boot(opts = {}) {
   // 测试服务自己的配置：Zotero 默认指到一个不通的地址，免得哪个测试点了「Zotero」页签就去连电脑上真的 Zotero；
   // 要别的配置（比如假的 Zotero 接口、往来稿导出到哪）用 opts.config 给
   const CONFIG = join(ROOT, 'config.json');
-  writeFileSync(CONFIG, JSON.stringify(Object.assign({ zotero: 'http://127.0.0.1:9' }, opts.config || {})), 'utf8');
-  const SRV_ARGS = ['server.py', '--host', '127.0.0.1', '--port', String(PORT), '--data', DATA, '--books', BOOKS, '--config', CONFIG];
-  const srv = run(PY, SRV_ARGS, { cwd: APP });
-  await waitHttp(`${B}/bridge/ping`, 20000);
-  const code = readFileSync(join(DATA, 'access_code.txt'), 'utf8').trim();
-  const T = { SP, ROOT, DATA, BOOKS, OUT, B, PORT, code, sleep, srv };
+  const SRV_OPTS = opts.env ? { cwd: APP, env: Object.assign({}, process.env, opts.env) } : { cwd: APP };
+  // 确认端口上回话的是这个测试自己起的服务：/bridge/ping 通了，并且用自己数据目录里的访问码请求 /api/config 拿到 200
+  // （几个测试同时跑时，空端口是先要来再给服务用的，中间可能被别的测试的服务占去：这时自己的服务起不来、退出，
+  // 端口上回话的是别人的服务，访问码对不上）。开了 https 时还要 HTTPS 也开起来了（服务先占 http 端口、再开 HTTPS、才开始回话，
+  // 所以回话时 HTTPS 开没开已经定了；HTTPS 端口被占时服务不退出，只是不开 HTTPS，/api/config 里就没有 away）。
+  // 返回 { code }；不是自己的、或等了 ms 毫秒还没好，返回 { why }
+  const serverUp = async (p, base, ms) => {
+    let exited = p.exitCode !== null || p.signalCode !== null;
+    const onExit = () => { exited = true; };
+    p.once('exit', onExit);
+    try {
+      const t0 = Date.now();
+      let why = `${Math.round(ms / 1000)} 秒没起来`;
+      for (;;) {
+        if (exited) return { why: '服务进程退出了（端口可能被别的程序占了）' };
+        let up = false;
+        try { up = (await fetch(`${base}/bridge/ping`, { signal: AbortSignal.timeout(5000) })).status < 500; } catch (e) { /* 还没起来 */ }
+        const cf = join(DATA, 'access_code.txt'), c = up && existsSync(cf) ? readFileSync(cf, 'utf8').trim() : '';
+        if (c) {
+          try {
+            const r = await fetch(`${base}/api/config`, { headers: { 'X-Access': c }, signal: AbortSignal.timeout(5000) });
+            if (r.status !== 200) why = `端口上回话的不是自己的服务（自己的访问码请求 /api/config 回 ${r.status}）`;
+            else if (ho && !(await r.json()).away) return { why: `HTTPS 端口 ${HPORT} 没开起来（可能被别的程序占了）` };
+            else return { code: c };
+          } catch (e) { /* 正好在起、在停 */ }
+        }
+        if (Date.now() - t0 > ms) return { why };
+        await sleep(200);
+      }
+    } finally { p.off('exit', onExit); }
+  };
+  let PORT = 0, B = '', SRV_ARGS = null, srv = null, code = '';
+  for (let k = 1; ; k++) {
+    PORT = await freePort();
+    B = `http://127.0.0.1:${PORT}`;
+    const extra = {};
+    if (ho) {
+      HPORT = await freePort();
+      H = `https://${ho.page || 'localhost'}:${HPORT}`;
+      const alt = ho.alt === true ? `https://127.0.0.1:${HPORT}` : ho.alt || '';
+      Object.assign(extra, { tls_cert: 'cert.pem', tls_key: 'cert.key', https_port: HPORT, page_url: H }, alt ? { away_url: alt } : {});
+    }
+    writeFileSync(CONFIG, JSON.stringify(Object.assign({ zotero: 'http://127.0.0.1:9' }, extra, opts.config || {})), 'utf8');
+    SRV_ARGS = ['server.py', '--host', '127.0.0.1', '--port', String(PORT), '--data', DATA, '--books', BOOKS, '--config', CONFIG];
+    srv = run(PY, SRV_ARGS, SRV_OPTS);
+    const up = await serverUp(srv, B, 20000);
+    if (up.code) { code = up.code; break; }
+    killTree(srv);
+    try { srv.kill(); } catch (e) { /* */ }
+    if (k >= 5) throw new Error(`测试服务起了 ${k} 次都没起在自己的端口上：${up.why}`);
+    process.stderr.write(`  （测试服务没起在端口 ${PORT} 上：${up.why}；换一个端口再起）\n`);
+  }
+  // 页面从哪个地址打开：平时是 http 端口；开了 https 时是页面地址（open: 'http' 时仍是 http 端口）
+  const PAGE_BASE = H && !(opts.https && opts.https.open === 'http') ? H : B;
+  const T = { SP, ROOT, DATA, BOOKS, OUT, B, PORT, H, HPORT, PAGE_BASE, CONFIG, code, sleep, srv, DBG: 0 }; // DBG：浏览器的调试端口（要开第二个页面的测试用，阶段 3），浏览器起来后填上
   // 真的连不上电脑：把测试服务停掉，之后原样起回来（同一个端口、同一份数据目录，访问码、配对过的设备、数据编号都不变）。
   // 不用拦请求的办法（Network.setBlockedURLs）：页面离开那一下发出的请求它拦不住，照样到得了服务
   T.stopServer = async () => {
@@ -95,7 +170,22 @@ export async function boot(opts = {}) {
     for (let k = 0; k < 60; k++) { try { await fetch(`${B}/bridge/ping`); } catch (e) { return; } await sleep(100); }
     throw new Error('测试服务停不下来');
   };
-  T.startServer = async () => { T.srv = run(PY, SRV_ARGS, { cwd: APP }); await waitHttp(`${B}/bridge/ping`, 20000); await T.hello(); };
+  // 起回来也确认是自己的服务（不换端口：页面和数据都认着这个端口）
+  // 刚停掉的服务的端口偶尔一时还绑不上（2026-12-14 两个目录同时跑整套时 offline_carry 碰到一次：新起的服务马上退出），
+  // 起不来就隔一秒在同一个端口再起，最多 10 次；10 次都不行才算出错
+  T.startServer = async () => {
+    let up = null;
+    for (let k = 1; k <= 10; k++) {
+      T.srv = run(PY, SRV_ARGS, SRV_OPTS);
+      up = await serverUp(T.srv, B, 20000);
+      if (up.code) break;
+      if (T.srv.exitCode === null && T.srv.signalCode === null) killTree(T.srv); // 已经退出的不再按进程号去停（号可能已给了别的进程）
+      process.stderr.write(`  （测试服务第 ${k} 次没在原来的端口 ${PORT} 上起回来：${up.why}；一秒后再起）\n`);
+      await sleep(1000);
+    }
+    if (!up.code) throw new Error(`测试服务起了 10 次都没在原来的端口 ${PORT} 上起回来：${up.why}`);
+    await T.hello();
+  };
 
   // ---- 和服务说话
   // 插件那一侧的接口（/bridge/...）：本机来的不用访问码
@@ -112,7 +202,7 @@ export async function boot(opts = {}) {
 
   for (let k = 1; k < (opts.pages || 1); k++) await T.api('/api/notebook/addpage?nb=scratch', { method: 'POST', body: '' });
   const sessions = opts.sessions || [{ sid: 'S1', label: 'idea' }];
-  T.hello = () => Promise.all(sessions.map((s) => T.post('/bridge/hello', { sid: s.sid, label: s.label, cwd: s.cwd || SP })));
+  T.hello = () => Promise.all(sessions.map((s) => T.post('/bridge/hello', { sid: s.sid, label: s.label, cwd: s.cwd || SP, ...(s.lang ? { lang: s.lang } : {}) })));
   await T.hello();
   const keepAlive = setInterval(() => T.hello().catch(() => {}), 5000);
   T.stopHello = () => clearInterval(keepAlive);
@@ -121,8 +211,19 @@ export async function boot(opts = {}) {
   const exe = BROWSERS.find((p) => p && existsSync(p));
   if (!exe) throw new Error('找不到 Edge 或 Chrome；可以用环境变量 INK_BROWSER 指定');
   // 后三个开关：不让浏览器在后台联网、下载组件和自带的应用（配置目录就是被这些撑大的）；测试只连本机
-  run(exe, ['--headless=new', `--remote-debugging-port=${DBG}`, `--user-data-dir=${PROFILE}`, '--no-first-run', '--disable-sync', '--disable-extensions',
-    '--disable-component-update', '--disable-background-networking', '--disable-default-apps', 'about:blank']);
+  // 调试端口让浏览器自己挑（=0），挑好后它写在配置目录的 DevToolsActivePort 第一行：不再先要一个空端口、过一会儿才给浏览器用——
+  // 几个测试同时跑时，中间那段这个端口可能被别的测试的浏览器占去，这个测试就会连到别人的浏览器上去点，不报错
+  run(exe, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${PROFILE}`, '--no-first-run', '--disable-sync', '--disable-extensions',
+    '--disable-component-update', '--disable-background-networking', '--disable-default-apps',
+    ...(spki ? [`--ignore-certificate-errors-spki-list=${spki}`] : []), 'about:blank']);
+  const DTAP = join(PROFILE, 'DevToolsActivePort');
+  for (const t0 = Date.now(); ;) {
+    try { T.DBG = Number(readFileSync(DTAP, 'utf8').split(/\r?\n/)[0]) || 0; } catch (e) { /* 还没写 */ }
+    if (T.DBG > 0) break;
+    if (Date.now() - t0 > 30000) throw new Error(`浏览器 30 秒没写出调试端口（${DTAP}）`);
+    await sleep(100);
+  }
+  const DBG = T.DBG;
   await waitHttp(`http://127.0.0.1:${DBG}/json/version`, 30000);
   const tab = (await (await fetch(`http://127.0.0.1:${DBG}/json/list`)).json()).find((t) => t.type === 'page');
   const ws = new WebSocket(tab.webSocketDebuggerUrl);
@@ -138,8 +239,12 @@ export async function boot(opts = {}) {
     if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text);
     if (msg.method) for (const [k, fn] of listeners) if (k === msg.method) fn(msg.params);
   });
+  // 一般的调用 15 秒没回算出错。打开、刷新页面（Page.navigate、Page.reload）要等页面的第一个回话才回，几个测试同时跑、机器忙时
+  // 会超过 15 秒（2026-12-14 8 路同时跑时一遍里 26 个测试卡在第一次打开），这两个放到 60 秒
+  const cdpLimit = (method) => (method === 'Page.navigate' || method === 'Page.reload' ? 60000 : 15000);
   const cdp = (method, params) => new Promise((res, rej) => {
-    const id = ++mid, t = setTimeout(() => { pending.delete(id); rej(new Error(`CDP ${method} 15 秒没回`)); }, 15000);
+    const ms = cdpLimit(method);
+    const id = ++mid, t = setTimeout(() => { pending.delete(id); rej(new Error(`CDP ${method} ${ms / 1000} 秒没回`)); }, ms);
     pending.set(id, (msg) => { clearTimeout(t); if (msg.error) rej(new Error(`CDP ${method}: ${msg.error.message}`)); else res(msg.result); });
     ws.send(JSON.stringify({ id, method, params: params || {} }));
   });
@@ -174,7 +279,7 @@ export async function boot(opts = {}) {
   T.go = async (query = '', o = {}) => {
     // 页面取地址里第一个 lang：query 里自己带了 lang 就不再加 lang=zh
     const q = o.raw ? query : `?k=${code}${/(^|[?&])lang=/.test(query) ? '' : '&lang=zh'}${query}`;
-    const url = `${B}/${o.path || ''}${q}`;
+    const url = `${PAGE_BASE}/${o.path || ''}${q}`;
     await cdp('Page.navigate', { url });
     // 不等页面开好的（比如故意用旧访问码打开、等着出「需要访问码」）：纸那一页至少等它的脚本跑起来（window.__ink 有了）。
     // 2026-11-14 整套跑时 devices 几次卡在这一步，单独跑都好；卡住那次查到：页面和各个文件都取到了，app.js 却没跑完
@@ -220,11 +325,13 @@ export async function boot(opts = {}) {
     return cs.display !== 'none' && cs.visibility !== 'hidden' && e.getClientRects().length > 0; })()`);
   T.text = (sel) => T.evalJS(`(document.querySelector(${JSON.stringify(sel)}) || {}).textContent || ''`);
   T.count = (sel) => T.evalJS(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
-  // 一直等到表达式为真（返回 true），等不到返回 false
+  // 一直等到表达式为真（返回 true），等不到返回 false。表达式可以是一个 Promise（比如 caches.keys().then(…)）：等它有了结果再看真假。
+  // 以前算的是 Boolean(表达式)，Promise 本身总是真的，这种条件一下就算等到了、其实没等（2026-12-14 查出：offline_update、offline_shell、
+  // offline_carry 里等离线副本缓存、等平板上那份的几处都是这样）
   T.waitFor = async (expr, ms = 8000) => {
     const t0 = Date.now();
     for (;;) {
-      if (await T.evalJS(`Boolean(${expr})`).catch(() => false)) return true;
+      if (await T.evalJS(`(async () => Boolean(await (${expr})))()`).catch(() => false)) return true;
       if (Date.now() - t0 > ms) return false;
       await sleep(200);
     }

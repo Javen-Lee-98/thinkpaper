@@ -16,7 +16,7 @@ sys.path.insert(0, str(HERE))
 import test_server as ts
 import mcp_server
 import prompt
-from agybridge import bridge, common, hook, mcp
+from agybridge import bridge, common, hook, mcp, panel
 
 
 def messages(out):
@@ -42,7 +42,9 @@ class DeliveryTest(unittest.TestCase):
         self.cwd = Path(self.tmp.name) / "项目"
         self.cwd.mkdir()
         env = mock.patch.dict(os.environ, INKPAD_AGY_STATE=str(self.state), INKPAD_URL=self.base,
-                              INKPAD_AGENTAPI=str(self.cwd / "模拟程序"), INKPAD_AGY_OFFER_FILES="1")
+                              INKPAD_AGENTAPI=str(self.cwd / "模拟程序"), INKPAD_AGY_OFFER_FILES="1",
+                              ANTIGRAVITY_LS_ADDRESS="", ANTIGRAVITY_CSRF_TOKEN="",
+                              ANTIGRAVITY_AGENTAPI_EXE="", INKPAD_AI="", INKPAD_DATA="", INKPAD_BOOKS="")
         env.start()
         self.addCleanup(env.stop)
         self.calls = []
@@ -649,6 +651,299 @@ class DeliveryTest(unittest.TestCase):
         self.assertFalse(self.calls)
         self.assertIn("delivered", self.stages(sub))
 
+    def test_live_state_recovers_stuck_busy_and_queues_running(self):
+        now = time.time()
+        common.update_session(self.sid, dict(busy=True, busy_at=now - 10))
+        sub = self.submit()
+        with mock.patch.object(common, "get_conversation_state", return_value=(True, {"run_state": "RUN_STATE_IDLE"})):
+            self.side.tick(now)
+        self.assertEqual(len(self.calls), 1)
+        self.assertFalse(common.load_session(self.sid)["busy"])
+        self.event()
+        self.event("Stop")
+        self.assertEqual(self.j("POST", "/api/notebook/addpage?nb=scratch", b"")[0], 200)
+        second = self.submit(1)
+        with mock.patch.object(common, "get_conversation_state", return_value=(True, {"run_state": "RUN_STATE_RUNNING"})):
+            self.side.tick(now + 1)
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn("queued", self.stages(second))
+        with mock.patch.object(common, "get_conversation_state", return_value=(True, {"run_state": "RUN_STATE_IDLE"})):
+            self.side.tick(now + 2)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_prune_sleeps_archived_and_skips_agentapi_for_live(self):
+        now = time.time()
+        with mock.patch.object(common, "get_conversation_state",
+                               return_value=(True, {"run_state": "RUN_STATE_IDLE", "archived": False})), \
+             mock.patch.object(common, "fetch_conversation_metadata") as meta:
+            self.side.tick(now + 601)
+            meta.assert_not_called()
+            self.assertIn(self.sid, self.b.sessions)
+        with mock.patch.object(common, "get_conversation_state",
+                               return_value=(True, {"run_state": "RUN_STATE_IDLE", "archived": True})):
+            self.side.tick(now + 1202)
+            self.assertTrue(common.load_session(self.sid)["sleeping"])
+            self.assertNotIn(self.sid, self.b.sessions)
+
+    def test_model_name_updates_ai_and_status(self):
+        self.event(lastUserInput="用 Claude 看看", modelName="claude-sonnet-4")
+        self.assertEqual(self.b.sessions[self.sid]["ai"], "Claude")
+        self.assertIn("已接上草稿纸（Claude，", self.tool("ink_connect", action="status"))
+        with mock.patch.dict(os.environ, INKPAD_AI="Antigravity"):
+            self.assertIn("已接上草稿纸（Antigravity，", self.tool("ink_connect", action="status"))
+
+    def test_edit_file_offers_and_missing_pid_recovers(self):
+        self.side.pid_file.unlink()
+        self.assertIsNone(self.side.tick())
+        self.assertEqual(self.side.pid_file.read_text("utf-8").strip(), self.side.pid)
+        doc = self.cwd / "记录.md"
+        doc.write_text("初稿", "utf-8")
+        self.event("PostToolUse", toolCall={"name": "edit_file", "args": {"Path": str(doc)}})
+        self.event("Stop")
+        self.assertIn("记录.md", [o["name"] for o in self.app.offers()])
+
+    def test_snapshot_and_scan_attach_submission_images_and_block_outside_paths(self):
+        sub_dir = self.app.data / "submissions" / "s1"
+        sub_dir.mkdir(parents=True)
+        img = sub_dir / "crop.jpg"
+        img.write_bytes(b"\xff\xd8\xff\xe0fake-jpeg")
+        outside = self.cwd / "secret.png"
+        outside.write_bytes(b"\x89PNGfake")
+        msg = f"看这两张图：\n- {img}\n- {outside}\n- {sub_dir / '..' / '..' / 'secret.png'}"
+        with mock.patch.object(common, "http_json", return_value=(True, {"text": msg})):
+            res = rpc("tools/call", name="ink_snapshot", arguments={}, _meta={mcp.AGY_CONV_KEY: self.sid})
+            self.assertEqual(len(res["content"]), 2)
+            self.assertEqual(res["content"][0]["type"], "text")
+            self.assertEqual(res["content"][1]["type"], "image")
+            self.assertEqual(res["content"][1]["mimeType"], "image/jpeg")
+            import base64
+            self.assertEqual(base64.b64decode(res["content"][1]["data"]), b"\xff\xd8\xff\xe0fake-jpeg")
+            res2 = rpc("tools/call", name="ink_scan", arguments={}, _meta={mcp.AGY_CONV_KEY: self.sid})
+            self.assertEqual(len(res2["content"]), 2)
+            self.assertEqual(res2["content"][1]["type"], "image")
+
+    def test_panel_http_auth_state_local_secrecy_and_actions(self):
+        import urllib.error
+        import urllib.request
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        srv = panel.PanelServer(self.side, port=0, token="sec-tok").start()
+        self.addCleanup(srv.stop)
+        base = f"http://127.0.0.1:{srv.port}"
+
+        # 首页 HTML 无需令牌，不含敏感数据，且不用会被沙盒 iframe 拦截的 window.confirm/alert
+        html = opener.open(base + "/", timeout=3).read().decode("utf-8")
+        self.assertIn("草稿纸 ThinkPaper", html)
+        self.assertNotIn(self.app.code, html)
+        self.assertNotIn("confirm(", html)
+        self.assertNotIn("alert(", html)
+        self.assertIn("确认停止？", html)
+
+        # 未带令牌调用 /api/state 和 /api/action 必须返回 401
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            opener.open(f"{base}/api/state?sid={self.sid}", timeout=3)
+        self.assertEqual(ctx.exception.code, 401)
+        req_no_tok = urllib.request.Request(f"{base}/api/action", data=b'{"action":"off"}', method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as ctx2:
+            opener.open(req_no_tok, timeout=3)
+        self.assertEqual(ctx2.exception.code, 401)
+
+        # 带令牌查状态：只在本地的本子不泄露书名
+        self.app.bridge.tablet_seen = time.time()
+        self.b.where = {"nb": "scratch", "key": self.app.page_key("scratch", 0)}
+        self.j("POST", "/api/notebook/setting", {"nb": "scratch", "key": "local", "value": True})
+        req_state = urllib.request.Request(f"{base}/api/state?sid={self.sid}", headers={"x-sidecar-token": "sec-tok"})
+        st = json.loads(opener.open(req_state, timeout=3).read().decode("utf-8"))
+        self.assertTrue(st["serviceOnline"])
+        self.assertTrue(st["connected"])
+        self.assertTrue(st["targetLocal"])
+        self.assertEqual(st["targetNb"], "")
+        self.assertTrue(st["qr"].startswith("<svg"))
+
+        # 面板按钮触发 off 断开会话
+        req_off = urllib.request.Request(
+            f"{base}/api/action",
+            data=json.dumps({"sid": self.sid, "action": "off"}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "x-sidecar-token": "sec-tok"},
+            method="POST",
+        )
+        act = json.loads(opener.open(req_off, timeout=3).read().decode("utf-8"))
+        self.assertTrue(act["ok"])
+        self.assertIn("已断开", act["message"])
+        self.assertNotIn(self.sid, [s["sid"] for s in self.b.alive()])
+
+
+    def test_panel_without_token_refuses(self):
+        """Antigravity 没给令牌时：面板不起；就算直接起了，查状态、按按钮也一律 401（状态里有带访问码的配对地址）。"""
+        import urllib.error
+        import urllib.request
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        import socket
+        with socket.socket() as probe:  # 找一个空着的本机端口
+            probe.bind(("127.0.0.1", 0))
+            free = probe.getsockname()[1]
+        with mock.patch.dict(os.environ, ANTIGRAVITY_SIDECAR_WEB_PORT=str(free), ANTIGRAVITY_SIDECAR_UI_TOKEN=""):
+            started = panel.maybe_start_panel(self.side)
+            if started is not None:
+                started.stop()
+            self.assertIsNone(started)
+        srv = panel.PanelServer(self.side, port=0, token="").start()
+        self.addCleanup(srv.stop)
+        base = f"http://127.0.0.1:{srv.port}"
+        for req in (urllib.request.Request(f"{base}/api/state?sid={self.sid}"),
+                    urllib.request.Request(f"{base}/api/state?sid={self.sid}&token=", headers={"x-sidecar-token": ""}),
+                    urllib.request.Request(f"{base}/api/action", data=b'{"action":"off"}', method="POST",
+                                           headers={"Content-Type": "text/plain"})):
+            with self.subTest(req.full_url):
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    opener.open(req, timeout=3)
+                self.assertEqual(ctx.exception.code, 401)
+        self.assertIn(self.sid, [x["sid"] for x in self.b.alive()])  # 没被断开
+
+
+    def test_panel_stop_only_local_service(self):
+        """面板的「停止服务」和「启动服务」一样，只管本机的服务：地址不是本机时不发 /bridge/stop。"""
+        for url in ("http://192.0.2.1:8765", "https://127.0.0.1:8765", "http://example.invalid:8765"):
+            with self.subTest(url), mock.patch.dict(os.environ, INKPAD_URL=url), \
+                 mock.patch.object(common, "http_json") as http:
+                ok, msg = panel.run_panel_action(self.sid, "stop")
+                self.assertFalse(ok)
+                self.assertIn("不是本机", msg)
+                http.assert_not_called()
+        with mock.patch.object(common, "http_json", return_value=(True, {})) as http:
+            ok, _ = panel.run_panel_action(self.sid, "stop")  # 测试里的服务在本机
+            self.assertTrue(ok)
+            self.assertEqual(http.call_args.args[:2], ("POST", "/bridge/stop"))
+
+
+    def test_panel_errors_stay_off_the_page(self):
+        """面板出错时回固定的一句：请求体不是一个 JSON 对象回 400；里面抛了异常回 500，不把异常原文、路径吐到页面上，也不打到 stderr。"""
+        import contextlib
+        import io
+        import urllib.error
+        import urllib.request
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        srv = panel.PanelServer(self.side, port=0, token="sec-tok").start()
+        self.addCleanup(srv.stop)
+        base = f"http://127.0.0.1:{srv.port}"
+        hdr = {"Content-Type": "application/json", "x-sidecar-token": "sec-tok"}
+
+        def call(req):
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                opener.open(req, timeout=3)
+            return ctx.exception.code, json.loads(ctx.exception.read().decode("utf-8"))
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            for body in (b"[1, 2]", b'"off"', b"7"):
+                with self.subTest(body):
+                    code, data = call(urllib.request.Request(f"{base}/api/action", data=body, method="POST", headers=hdr))
+                    self.assertEqual(code, 400)
+                    self.assertIn("error", data)
+            secret = "C:\\秘密\\路径 boom"
+            with mock.patch.object(panel, "build_state", side_effect=RuntimeError(secret)):
+                code, data = call(urllib.request.Request(f"{base}/api/state?sid={self.sid}", headers=hdr))
+            self.assertEqual(code, 500)
+            self.assertNotIn("秘密", json.dumps(data, ensure_ascii=False))
+            with mock.patch.object(panel, "run_panel_action", side_effect=RuntimeError(secret)):
+                code, data = call(urllib.request.Request(
+                    f"{base}/api/action", data=b'{"action": "off"}', method="POST", headers=hdr))
+            self.assertEqual(code, 500)
+            self.assertNotIn("秘密", json.dumps(data, ensure_ascii=False))
+        self.assertNotIn("秘密", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+        self.assertIn(self.sid, [x["sid"] for x in self.b.alive()])
+
+
+    def test_panel_port_not_shared_and_not_left_behind(self):
+        """Windows 上同一个端口不让第二个面板再绑上（旧面板挂着旧对象还在答话）；后台进程起到一半出错时不留下面板。"""
+        srv = panel.PanelServer(self.side, port=0, token="sec-tok").start()
+        self.addCleanup(srv.stop)
+        if os.name == "nt":
+            with self.assertRaises(OSError):
+                panel.PanelServer(self.side, port=srv.port, token="sec-tok").start()
+        with mock.patch.object(panel, "maybe_start_panel") as start, \
+             mock.patch.object(common, "atomic_text", side_effect=OSError("disk")):
+            with self.assertRaises(OSError):
+                bridge.Sidecar()
+            start.assert_not_called()
+
+
+    def test_panel_non_ascii_token_is_just_wrong(self):
+        """令牌里带非 ASCII 字符（query 或请求头）：当成令牌不对回 401，不在 stderr 打出 Traceback。"""
+        import contextlib
+        import io
+        import socket
+        srv = panel.PanelServer(self.side, port=0, token="sec-tok").start()
+        self.addCleanup(srv.stop)
+        raw = [
+            b"GET /api/state?token=%E4%B8%AD HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+            "GET /api/state HTTP/1.1\r\nHost: x\r\nx-sidecar-token: \u00e9\r\nConnection: close\r\n\r\n".encode("latin-1"),
+            b"POST /api/action?token=%C3%A9 HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+        ]
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            for req in raw:
+                with self.subTest(req[:30]), socket.create_connection(("127.0.0.1", srv.port), timeout=3) as c:
+                    c.sendall(req)
+                    reply = b""
+                    while chunk := c.recv(4096):
+                        reply += chunk
+                    self.assertTrue(reply.startswith(b"HTTP/1.0 401") or reply.startswith(b"HTTP/1.1 401"), reply[:40])
+        self.assertNotIn("Traceback", err.getvalue())
+
+
+    def test_panel_rebinds_same_port_after_stop(self):
+        """热重载时旧面板先停、新面板在同一个端口马上再起（Windows 上没开端口复用也要绑得上、答得了话）。"""
+        import urllib.request
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        first = panel.PanelServer(self.side, port=0, token="sec-tok").start()
+        port = first.port
+        req = lambda: urllib.request.Request(f"http://127.0.0.1:{port}/api/state?sid={self.sid}",
+                                             headers={"x-sidecar-token": "sec-tok"})
+        self.assertTrue(json.loads(opener.open(req(), timeout=3).read())["serviceOnline"])
+        first.stop()
+        for _ in range(3):
+            second = panel.PanelServer(self.side, port=port, token="sec-tok").start()
+            self.addCleanup(second.stop)
+            self.assertEqual(second.port, port)
+            self.assertTrue(json.loads(opener.open(req(), timeout=3).read())["serviceOnline"])
+            second.stop()
+
+
+class AiLangTest(unittest.TestCase):
+    """AI 读的话用什么语言（2026-12-13）：桥把服务回话里的 aiLang 存进状态、common.ai_lang() 读出来；tools/list 按 /bridge/ping 的。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = mock.patch.dict(os.environ, INKPAD_AGY_STATE=str(Path(tmp.name) / "state"), INKPAD_URL="http://127.0.0.1:9")
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_saved_from_replies(self):
+        self.assertEqual(common.ai_lang(), "zh")  # 没存过
+        common.save_ai_lang({"aiLang": "en"})
+        self.assertEqual(common.ai_lang(), "en")
+        for bad in ({}, {"aiLang": "fr"}, None, "en"):
+            common.save_ai_lang(bad)  # 没有、认不出的不动
+            self.assertEqual(common.ai_lang(), "en")
+        with mock.patch.object(common, "http_json", return_value=(True, {"aiLang": "zh", "protocol": "规则"})):
+            ok, _ = common.hello_session({"sid": "s1", "cwd": str(HERE)})
+        self.assertTrue(ok)
+        self.assertEqual(common.ai_lang(), "zh")
+
+    def test_tools_list_follows_ping(self):
+        for reply, want in (((True, {"ok": True, "aiLang": "en"}), "en"), ((True, {"ok": True}), "zh"),
+                            ((False, "连不上草稿纸服务。"), "zh"), ((True, {"aiLang": "fr"}), "zh")):
+            with self.subTest(reply=reply), mock.patch.object(common, "http_json", return_value=reply) as http, \
+                    mock.patch.object(mcp, "tools", wraps=mcp.tools) as tools:
+                rpc("tools/list")
+                tools.assert_called_once_with(want)
+                self.assertEqual(http.call_args.args[:2], ("GET", "/bridge/ping"))
+                self.assertLessEqual(http.call_args.kwargs["timeout"], 1)
+        self.assertIs(mcp.tools("zh"), mcp.TOOLS)
+        self.assertEqual([t["name"] for t in mcp.tools("en")], [t["name"] for t in mcp.TOOLS])
+
 
 class LocalTest(unittest.TestCase):
     def test_launcher_uses_port_and_waits_for_readiness(self):
@@ -672,11 +967,66 @@ class LocalTest(unittest.TestCase):
             self.assertFalse(common.start_local_service(9876, 8))
 
     def test_ipv6_loopback_connects_to_ipv4_service(self):
+        opener = mock.MagicMock()
+        opener.open.return_value.__enter__.return_value.read.return_value = b"{}"
         with mock.patch.dict(os.environ, INKPAD_URL="http://[::1]:9876"), \
-             mock.patch("urllib.request.urlopen") as open_url:
-            open_url.return_value.__enter__.return_value.read.return_value = b"{}"
+             mock.patch.object(common, "_opener", return_value=opener):
             self.assertEqual(common.http_json("GET", "/bridge/ping"), (True, {}))
-            self.assertEqual(open_url.call_args.args[0].full_url, "http://localhost:9876/bridge/ping")
+            self.assertEqual(opener.open.call_args.args[0].full_url, "http://localhost:9876/bridge/ping")
+
+    def test_http_json_bypasses_system_proxy(self):
+        """即使环境里设了无效的 HTTP_PROXY，本机请求也直连，不经过系统代理。"""
+        import http.server
+        import threading
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"ok": true}')
+
+            def log_message(self, *args):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            url = f"http://127.0.0.1:{srv.server_address[1]}"
+            with mock.patch.dict(os.environ, INKPAD_URL=url, HTTP_PROXY="http://127.0.0.1:1",
+                                 http_proxy="http://127.0.0.1:1"):
+                common._NO_PROXY_OPENER = None
+                self.assertEqual(common.http_json("GET", "/bridge/ping", timeout=3), (True, {"ok": True}))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_agentapi_exe_env_and_subcommand(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "language_server.exe"
+            exe.write_bytes(b"")
+            with mock.patch.dict(os.environ, INKPAD_AGENTAPI="", ANTIGRAVITY_AGENTAPI_EXE=str(exe)):
+                self.assertEqual(common.find_agentapi(), str(exe))
+                self.assertEqual(common.agentapi_command(str(exe)), [str(exe), "agentapi"])
+
+    def test_ai_name_resolution_from_model_and_env(self):
+        with mock.patch.dict(os.environ, INKPAD_AI=""):
+            self.assertEqual(common.resolve_ai_name("gemini-4-neon"), "Gemini")
+            self.assertEqual(common.resolve_ai_name("claude-sonnet-4"), "Claude")
+            self.assertEqual(common.resolve_ai_name("gpt-5.4"), "GPT")
+            self.assertEqual(common.resolve_ai_name("auto", {"ai": "Claude"}), "Claude")
+            self.assertEqual(common.resolve_ai_name("auto"), "Gemini")
+        with mock.patch.dict(os.environ, INKPAD_AI="Antigravity"):
+            self.assertEqual(common.resolve_ai_name("claude-sonnet-4"), "Antigravity")
+
+    def test_launcher_forwards_custom_data_and_books_dirs(self):
+        root = HERE.parent
+        with mock.patch.dict(os.environ, INKPAD_DATA="/tmp/d", INKPAD_BOOKS="/tmp/b"), \
+             mock.patch.object(subprocess, "run") as run:
+            run.return_value.returncode = 0
+            self.assertTrue(common.start_local_service(8792, 8))
+            argv = run.call_args.args[0]
+            self.assertEqual(argv[-6:], ["--port", "8792", "--data", "/tmp/d", "--books", "/tmp/b"])
 
     def test_agentapi_batch_command(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -764,7 +1114,8 @@ class LocalTest(unittest.TestCase):
                                      [("b", "fresh", "新页"), ("a", "pending", "先前排的页")])
 
     def test_strict_tool_schemas(self):
-        tools = {t["name"]: t for t in rpc("tools/list")["tools"]}
+        with mock.patch.dict(os.environ, INKPAD_URL="http://127.0.0.1:9"):  # tools/list 要问服务语言（2026-12-13）：不连本机在用的服务
+            tools = {t["name"]: t for t in rpc("tools/list")["tools"]}
         self.assertEqual(set(tools), set(mcp_server.TOOL_NAMES) - {"ink_wait"})
         def check(value):
             if isinstance(value, dict):
@@ -835,3 +1186,72 @@ class LocalTest(unittest.TestCase):
                 os.utime(source, (before + 10, before + 10))
                 self.assertEqual(side.run(), bridge.RELOAD)
                 self.assertTrue((Path(tmp) / "bridge.alive").is_file())
+
+    def test_settings_hot_reload_for_mcp_and_bridge(self):
+        """settings.json 变动时，MCP 即时热切换 INKPAD_URL/AI（且不覆盖外部环境变量），Sidecar 触发 RELOAD 并释放面板端口。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Path(tmp) / "settings.json"
+            settings.write_text(json.dumps({"root": str(HERE.parent), "url": "http://127.0.0.1:8792", "ai": "Antigravity"}), "utf-8")
+            with mock.patch.dict(os.environ, INKPAD_AGY_STATE=tmp, INKPAD_AGENTAPI="模拟",
+                                 INKPAD_AGY_SETTINGS=str(settings), INKPAD_AGY_EXTERNAL_KEYS="",
+                                 ANTIGRAVITY_SIDECAR_WEB_PORT=""):
+                os.environ.pop("INKPAD_URL", None)
+                os.environ.pop("INKPAD_AI", None)
+                common._SETTINGS_STATE["path"] = ""
+                common._SETTINGS_STATE["mtime_ns"] = None
+                self.assertTrue(common.reload_settings_if_changed())
+                self.assertEqual(os.environ.get("INKPAD_URL"), "http://127.0.0.1:8792")
+                self.assertEqual(os.environ.get("INKPAD_AI"), "Antigravity")
+                self.assertFalse(common.reload_settings_if_changed())
+
+                # 修改 settings.json（去掉 url 恢复默认 8765，并改 ai）
+                side = bridge.Sidecar()
+                old_mtime = settings.stat().st_mtime
+                settings.write_text(json.dumps({"root": str(HERE.parent)}), "utf-8")
+                os.utime(settings, (old_mtime + 10, old_mtime + 10))
+                self.assertEqual(side.run(), bridge.RELOAD)
+                self.assertTrue(common.reload_settings_if_changed())
+                self.assertNotIn("INKPAD_URL", os.environ)
+                self.assertNotIn("INKPAD_AI", os.environ)
+
+                # 外部显式覆盖的键不会被热重载覆盖
+                os.environ["INKPAD_AGY_EXTERNAL_KEYS"] = "INKPAD_URL"
+                os.environ["INKPAD_URL"] = "http://127.0.0.1:9999"
+                settings.write_text(json.dumps({"root": str(HERE.parent), "url": "http://127.0.0.1:8792"}), "utf-8")
+                os.utime(settings, (old_mtime + 20, old_mtime + 20))
+                self.assertTrue(common.reload_settings_if_changed())
+                self.assertEqual(os.environ.get("INKPAD_URL"), "http://127.0.0.1:9999")
+
+    def test_live_run_state_overrides_stale_and_untracked_busy(self):
+        """ConversationService 实时状态：真在跑时即使本地未标忙或超过 10 分钟仍排队；卡死的忙标记在宽限期后立刻恢复。"""
+        now = time.time()
+        self.assertTrue(bridge.is_busy({"busy": False}, {}, now, run_state="RUN_STATE_RUNNING"))
+        self.assertTrue(bridge.is_busy({"busy": True, "busy_at": now - 1200}, {}, now, run_state="RUN_STATE_RUNNING"))
+        self.assertTrue(bridge.is_busy({"busy": True, "busy_at": now - 1}, {}, now, run_state="RUN_STATE_IDLE"))
+        self.assertFalse(bridge.is_busy({"busy": True, "busy_at": now - 5}, {}, now, run_state="RUN_STATE_IDLE"))
+        self.assertTrue(bridge.is_busy({"busy": False}, {"sub": "s", "at": now - 1}, now, run_state="RUN_STATE_IDLE"))
+
+    def test_get_conversation_state_http_and_error_handling(self):
+        import urllib.error
+        opener = mock.MagicMock()
+        resp = opener.open.return_value.__enter__.return_value
+        resp.read.return_value = json.dumps({
+            "id": "c1",
+            "annotations": {"title": "测试", "archived": False},
+            "state": {"runState": "RUN_STATE_RUNNING", "summary": "摘要"},
+        }).encode("utf-8")
+        with mock.patch.dict(os.environ, ANTIGRAVITY_LS_ADDRESS="127.0.0.1:5387", ANTIGRAVITY_CSRF_TOKEN="tok"), \
+             mock.patch.object(common, "_opener", return_value=opener):
+            exists, info = common.get_conversation_state("c1")
+            self.assertIs(exists, True)
+            self.assertEqual(info["run_state"], "RUN_STATE_RUNNING")
+            self.assertFalse(info["archived"])
+            req = opener.open.call_args.args[0]
+            self.assertEqual(req.full_url, "http://127.0.0.1:5387/product.v1.ConversationService/GetConversation")
+            self.assertEqual(req.get_header("Connect-protocol-version"), "1")
+            opener.open.side_effect = urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+            self.assertEqual(common.get_conversation_state("c1"), (False, {}))
+            opener.open.side_effect = OSError("refused")
+            self.assertEqual(common.get_conversation_state("c1"), (None, {}))
+        with mock.patch.dict(os.environ, ANTIGRAVITY_LS_ADDRESS="", ANTIGRAVITY_CSRF_TOKEN=""):
+            self.assertEqual(common.get_conversation_state("c1"), (None, {}))

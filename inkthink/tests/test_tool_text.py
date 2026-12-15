@@ -194,26 +194,41 @@ class ToolTextSource(unittest.TestCase):
         self.assertEqual(list(tool_text._expand(source, "agy").items()), [("b", 2), ("a", 1)])
 
     def test_mcp_modules_read_the_source(self):
-        # 两个入口重新导入时只把出处指向临时副本；其余代码（含两份 TOOLS 的初始化）原样运行。
+        # 两个入口重新导入时只把出处（中文、英文两份，2026-12-13 加英文）指向临时副本；其余代码（含两份 TOOLS 的初始化）原样运行。
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "tool_text.ts"
-            original = tool_text.SOURCE.read_text("utf-8")
-            data = json.loads(original.removeprefix(tool_text.PREFIX))
-            data["ink_show"]["description"] = "T2_SAMPLE_MARKER"
-            path.write_text(tool_text.PREFIX + json.dumps(data), encoding="utf-8")
+            paths = []
+            for name, src, marker in (("tool_text.ts", tool_text.SOURCE, "T2_SAMPLE_MARKER"),
+                                      ("tool_text.en.ts", tool_text.SOURCE_EN, "EN_SAMPLE_MARKER")):
+                path = Path(tmp) / name
+                data = json.loads(src.read_text("utf-8").removeprefix(tool_text.PREFIX))
+                data["ink_show"]["description"] = marker
+                path.write_text(tool_text.PREFIX + json.dumps(data), encoding="utf-8")
+                paths.append(str(path))
             script = """
 import sys
 from pathlib import Path
 import tool_text
-tool_text.SOURCE = Path(sys.argv[1])
+tool_text.SOURCE, tool_text.SOURCE_EN = Path(sys.argv[1]), Path(sys.argv[2])
 import mcp_server
 from agybridge import mcp
-for tools in (mcp_server.TOOLS, mcp.TOOLS):
+for tools in (mcp_server.TOOLS, mcp.TOOLS, mcp_server.tools("zh"), mcp.tools("zh"), mcp_server.tools("en"), mcp.tools("en")):
     show = next(t for t in tools if t["name"] == "ink_show")
     print(show["description"])
 """
-            out = subprocess.check_output([sys.executable, "-B", "-c", script, str(path)], cwd=APP)
-            self.assertEqual(out.splitlines(), [b"T2_SAMPLE_MARKER"] * 2)
+            out = subprocess.check_output([sys.executable, "-B", "-c", script, *paths], cwd=APP)
+            self.assertEqual(out.splitlines(), [b"T2_SAMPLE_MARKER"] * 4 + [b"EN_SAMPLE_MARKER"] * 2)
+
+    def test_english_source_has_the_same_shape(self):
+        """英文那一份（2026-12-13 先原样拷了中文的，翻译的人再改）：三家展开后工具、参数的名字和次序和中文的一样。"""
+        def shape(node):
+            if isinstance(node, dict):
+                return {k: shape(v) for k, v in node.items() if k not in ("description", "title")}
+            if isinstance(node, list):
+                return [v if isinstance(v, str) else shape(v) for v in node]  # enum、required 里的字照原样比
+            return type(node).__name__
+        for host in ("claude", "codex", "agy"):
+            with self.subTest(host=host):
+                self.assertEqual(shape(tool_text.tools_for(host, "en")), shape(tool_text.tools_for(host)))
 
 
 class ToolTextSamples(unittest.TestCase):

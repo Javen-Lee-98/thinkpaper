@@ -4,12 +4,11 @@
 // 跑法：node tests/browser/import_docs.mjs [临时目录]；有一项不对退出码 1。
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { boot, PY } from '../browser_lib.mjs';
+import { boot, PY, SP } from '../browser_lib.mjs';
 
 // 准备：对话所在的文件夹（只放这个测试自己的文件，和别的测试分开），里面一份三页的 PDF、一张红色的图、一份 Markdown、一个不能导入的脚本
-const NAME = 'import-docs', PROJ = join(process.argv[2] || join(tmpdir(), 'inkthink-browser-tests'), NAME, 'proj');
+const NAME = 'import-docs', PROJ = join(SP, NAME, 'proj');
 const T = await boot({ name: NAME, open: false, sessions: [{ sid: 'S1', label: 'MY_PAPER', cwd: PROJ }] });
 if (PROJ !== join(T.ROOT, 'proj')) throw new Error('临时目录的位置和 browser_lib 里的对不上：' + PROJ);
 const js = T.evalJS, UP = join(T.ROOT, 'ipad');

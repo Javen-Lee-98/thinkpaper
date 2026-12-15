@@ -1,0 +1,798 @@
+{
+ "found": {
+  "agybridge.bridge.TRIGGER": {
+   "value": "【草稿纸】平板上交来了新的一页（submission={sub}）。这一页的说明和要看的图由系统消息给出：先用 read_file 看里面列的图，再用 ink_reply（submission 填 {sub}）把回答和读法写回纸上，对话里只用半句话说写了什么。如果没有看到那条系统消息，这一页已经处理过或被用户收回了：什么都不用做，直接结束这一轮。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.BRIDGE_MISSING": {
+   "value": "但后台的桥没有在运行：这个插件要在 Antigravity 桌面程序里用，并且要在设置里启用它的后台进程；现在交来的页进不了这个对话。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.BRIDGE_READY": {
+   "value": "之后平板上点「AI」交来的页会自己进这个对话，这一轮可以结束，不用等。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.CONNECT_HEAD": {
+   "value": "已接上草稿纸（{ai}，文件夹「{label}」）。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.HERE_DOWN": {
+   "value": "已接上草稿纸，改发时连不上服务。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.HERE_NO_STATUS": {
+   "value": "已请求改发，现在查不到平板状态。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.NOT_CONNECTED": {
+   "value": "本对话还没接上草稿纸。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.NO_SID": {
+   "value": "缺少 sid",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.OFF_AGAIN": {
+   "value": "再打 /ink 可以接上。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.OFF_DONE": {
+   "value": "已断开并从平板列表撤下。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.OFF_LOCAL": {
+   "value": "已在本地断开，服务现在连不上。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.SERVICE_DOWN": {
+   "value": "连不上草稿纸服务。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.STARTED": {
+   "value": "草稿纸服务没开，已经启动。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.START_MAC_LINUX": {
+   "value": "已记下这个对话。请在终端里进到草稿纸所在文件夹里的 inkthink 文件夹，运行 .venv/bin/python launch.py；服务启动后后台的桥会自己连上。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.START_WINDOWS": {
+   "value": "已记下这个对话。请运行草稿纸所在文件夹里 inkthink 文件夹中的 start.bat，服务启动后后台的桥会自己连上。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.STATUS_DOWN": {
+   "value": "草稿纸服务现在连不上。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.STATUS_JOINED": {
+   "value": "本对话已登记接入。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.STATUS_NOT_JOINED": {
+   "value": "本对话未接入。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.STOPPED": {
+   "value": "草稿纸服务已停止。下次启动后桥会自己连上。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.STOP_DOWN": {
+   "value": "草稿纸服务现在连不上。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.TABLET_CLOSED": {
+   "value": "平板现在没开着草稿纸页面。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.TABLET_OPEN": {
+   "value": "平板上开着草稿纸页面。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.TARGET_HERE": {
+   "value": "平板上开着的那本《{nb}》发往这个对话。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.TARGET_LOCAL": {
+   "value": "平板上开着的那本设成了只在本地，不发给 AI。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.TARGET_OTHER": {
+   "value": "平板上开着的那本现在不是发往这个对话：要发到这里，请用户在平板上点「AI」左边的小钮改选。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.TARGET_UNSET": {
+   "value": "平板上开着的那本还没选发往哪个对话：请用户在平板上点「AI」左边的小钮选这个对话。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.UNKNOWN_COMMAND": {
+   "value": "无法识别这个草稿纸命令。",
+   "rev": "e7470ae"
+  },
+  "agybridge.common.UNKNOWN_LABEL": {
+   "value": "未知",
+   "rev": "e7470ae"
+  },
+  "agybridge.hook.CLAIM_DOWN": {
+   "value": "草稿纸服务现在连不上，这一页稍后会重新送来，直接结束这一轮",
+   "rev": "e7470ae"
+  },
+  "agybridge.hook.CLAIM_GONE": {
+   "value": "这一页已经被用户收回或改发到别的对话了，不用处理，直接结束这一轮",
+   "rev": "e7470ae"
+  },
+  "agybridge.hook.FAST_DONE": {
+   "value": "【草稿纸快捷通道已完成】\n{result}\n请把以上现状简明回复给用户并结束本轮。",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.ASK_FAILED": {
+   "value": "没发成卡片：{error}",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.ASK_OFFLINE": {
+   "value": "平板现在没打开草稿纸，卡片没发出去：改在对话里问用户。",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.ASK_ONE": {
+   "value": "错误：question 和 result 必须给一个且只给一个。",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.ASK_PENDING": {
+   "value": "用户还没答（卡片留在平板上）。这一轮就停在这里等着：不要替用户选，也不要按哪个选项先做下去；用户答了，答案会作为一条新消息（【草稿纸·回答】）自动送来。",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.ASK_TOO_MANY": {
+   "value": "错误：options 最多 4 个。",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.CARD_WAIT_FAILED": {
+   "value": "没等到回答（{error}）。{pending}",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.CONFIRM_FAILED": {
+   "value": "没发出确认卡片：{error}",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.CONFIRM_LATE": {
+   "value": "等了约 45 秒，用户暂时没有回答（确认卡片还留在平板上，回答后会作为一条新消息【草稿纸·确认】自动送进对话）。先按你的理解继续，并在回复里标明哪处是推测的。",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.CONFIRM_OFFLINE": {
+   "value": "平板现在没打开草稿纸：确认卡片已经留在那一页，用户打开后回答会作为新消息自动发来。先按你的理解继续，并在回复里标明哪处是推测的。",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.CONFIRM_WAIT_FAILED": {
+   "value": "没等到确认回答：{error}。先按你的理解继续，并在回复里标明哪处是推测的。",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.DROPPED_HEAD": {
+   "value": "\n\n（以下 {n} 张图未直接附在结果里，可用 read_file 按路径查看。）\n",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.DROPPED_ROW": {
+   "value": "- {path}：{why}",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.EDIT_BAD_MODE": {
+   "value": "错误：mode 只能是 overwrite 或 saveas；不确定时不要填。",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.EDIT_FAILED": {
+   "value": "没办成：{error}",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.EDIT_NO_PATH": {
+   "value": "错误：缺少 path（要改的原文件路径）。",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.EDIT_PENDING": {
+   "value": "用户还没选（卡片留在平板顶上）。这一轮就停在这里等着：不要替用户选，也不要先动这个文件；用户选了，会作为一条新消息（【草稿纸·回答】）自动送来，到时按消息里说的带上 mode 再调一次 ink_edit。",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.EDIT_WAIT_FAILED": {
+   "value": "没等到用户选择（{error}）。{pending}",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.IMG_ENOUGH": {
+   "value": "这次附的图已经够多",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.IMG_TOO_BIG": {
+   "value": "太大（{mb:.1f} MB）",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.IMPORT_DONE": {
+   "value": "已导入：《{title}》，共 {pages} 页，{later}。",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.IMPORT_FAILED": {
+   "value": "没导入成：{error}",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.IMPORT_LATER_OFFLINE": {
+   "value": "平板现在没打开草稿纸，打开后在左上角本子列表里",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.IMPORT_UPDATED": {
+   "value": "已原地更新《{title}》（共 {pages} 页，手写保留）：{updated}。平板上改过的页会标出改动处，可对比旧版。{remind}",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.ITEMS_EMPTY": {
+   "value": "错误：items 不能为空。",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.MCP_FAILED": {
+   "value": "草稿纸 MCP 服务器处理失败。",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.NO_PATH": {
+   "value": "错误：缺少 path。",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.NO_QUESTIONS": {
+   "value": "错误：缺少 questions。",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.NO_SESSION": {
+   "value": "认不出这是哪个对话，没有执行",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.PUSH_BOOK": {
+   "value": "推送",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.REPLY_DONE": {
+   "value": "已写回 {count} 条批注到「{page}」。",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.REPLY_FAILED": {
+   "value": "写回草稿纸失败：{error}",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.REPLY_NOTE": {
+   "value": "服务提醒：{note}",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.REPLY_OFFLINE": {
+   "value": "提醒：平板现在没打开草稿纸，写回已暂存，打开后会落到纸上。",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.RESULT_OFFLINE": {
+   "value": "平板现在没打开草稿纸，卡片没发出去：把结果直接写在对话里。",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.RESULT_SHOWN": {
+   "value": "结果卡片已经显示在平板顶上，用户看完点「知道了」它就消失；不用等。",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.SCAN_FAILED": {
+   "value": "没取到整本检测结果：{error}",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.SHOW_DONE": {
+   "value": "已推到平板：「{title}」（「{book}」第 {no} 页），{later}。用户圈画后会以【草稿纸】消息发回。",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.SHOW_FAILED": {
+   "value": "没推送成：{error}",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.SHOW_LATER": {
+   "value": "平板上会弹出提示",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.SHOW_LATER_OFFLINE": {
+   "value": "平板现在没打开草稿纸，打开后在「{book}」那本里",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.SNAPSHOT_FAILED": {
+   "value": "没取到快照：{error}",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.UNKNOWN_METHOD": {
+   "value": "不支持的方法：{method}",
+   "rev": "e7470ae"
+  },
+  "agybridge.mcp.UNKNOWN_TOOL": {
+   "value": "未知工具：{name}",
+   "rev": "e7470ae"
+  },
+  "mcp_server.AFTER_MORE": {
+   "value": "\n\n还有 {n} 条在等：回完这一条再调一次 ink_wait，马上返回。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.AFTER_NOTICE": {
+   "value": "\n\n回完这一条就可以结束。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.AFTER_WAIT": {
+   "value": "\n\n回完这一条，用户没让你停，就再调 ink_wait 等下一页。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.AFTER_WAKE": {
+   "value": "\n\n回完这一条就结束这一轮，下次会有新消息叫你来取。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.ASK_FAILED": {
+   "value": "没发成：{error}",
+   "rev": "e7470ae"
+  },
+  "mcp_server.ASK_NEED_ONE": {
+   "value": "要给 question（要用户回答的一句话）或 result（纸上放不下的结果）",
+   "rev": "e7470ae"
+  },
+  "mcp_server.ASK_OFFLINE": {
+   "value": "平板现在没打开草稿纸，卡片没发出去：改在对话里问用户。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.ASK_ONLY_ONE": {
+   "value": "question 和 result 只给一个：问问题和给结果分两张卡片",
+   "rev": "e7470ae"
+  },
+  "mcp_server.ASK_PENDING": {
+   "value": "用户还没答，卡片留在平板上。不要替用户选，也不要按哪个选项先做下去。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.ASK_TOO_MANY": {
+   "value": "options 最多 4 个",
+   "rev": "e7470ae"
+  },
+  "mcp_server.BAD_ARGUMENTS": {
+   "value": "arguments 要是一个对象",
+   "rev": "e7470ae"
+  },
+  "mcp_server.CARD_WAIT": {
+   "value": "调 ink_wait 收之后的回答，照结果说的做。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.CARD_WAKE": {
+   "value": "用户答了会有一条新消息叫你调 ink_wait 来取，这一轮停在这里。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.CONFIRM_FAILED": {
+   "value": "没问成：{error}",
+   "rev": "e7470ae"
+  },
+  "mcp_server.CONFIRM_GUESS": {
+   "value": "先按你的理解继续，并在回复里标明哪处是推测的。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.CONFIRM_LATE": {
+   "value": "等了约 45 秒，用户暂时没有回答，确认卡片还留在平板上。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.CONFIRM_OFFLINE": {
+   "value": "平板现在没打开草稿纸：确认卡片已经留在那一页，用户打开后回答会出现在 ink_wait 等到的结果里。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.CONFIRM_WAIT_FAILED": {
+   "value": "没等到回答：{error}。先按你的理解继续，并在回复里标明哪处是推测的。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.CONFIRM_WAKE": {
+   "value": "用户之后答了，会有一条新消息叫你调 ink_wait 来取。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.CONNECTED": {
+   "value": "已接上草稿纸。用户在平板上点「AI」交来的页，会用一条以【草稿纸】开头的新消息叫你调 ink_wait 来取。现在不用等，这一轮可以结束。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.CONNECT_CHECKING": {
+   "value": "还在检查 Codex 能否自动提醒。交页后若没反应，请说「看草稿纸」。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.CONNECT_HEAD": {
+   "value": "已接上草稿纸（{ai}，文件夹「{label}」）。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.CONNECT_MANUAL": {
+   "value": "现在没有排着的页。用户写完会在这里说一声（或再打一次 /ink），那时再调 ink_wait 取；不用现在挂着等，除非用户明说要你等。这一轮可以结束。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.CONNECT_NO_CLI": {
+   "value": "找不到可用的 Codex 命令行。请检查路径和版本（至少 0.149），重开连接。也可以交页后说「看草稿纸」。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.CONNECT_QUEUED": {
+   "value": "手边排着 {n} 页：现在调 ink_wait 取（会马上返回），照规则看、用 ink_reply 写回；取完就结束这一轮。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.CONNECT_WAKE": {
+   "value": "现在没有排着的页。之后用户点「AI」交来的页，会有一条以【草稿纸】开头的新消息叫你调 ink_wait 取。这一轮可以结束。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.CRASHED": {
+   "value": "草稿纸的 MCP 服务器出错，没有完成这次操作。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.DROPPED_HEAD": {
+   "value": "\n\n（下面 {n} 张图没有附在结果里：能读本机文件的，按路径读；读不了的，在对话里告诉用户哪几张没看到。）\n",
+   "rev": "e7470ae"
+  },
+  "mcp_server.DROPPED_ROW": {
+   "value": "- {path}：{why}",
+   "rev": "e7470ae"
+  },
+  "mcp_server.EDIT_BAD_MODE": {
+   "value": "mode 只能是 overwrite（覆盖原文件）或 saveas（另存一份）；不知道用户要哪种就不填，在平板上问",
+   "rev": "e7470ae"
+  },
+  "mcp_server.EDIT_FAILED": {
+   "value": "没办成：{error}",
+   "rev": "e7470ae"
+  },
+  "mcp_server.EDIT_NO_PATH": {
+   "value": "缺少 path（要改的那个原文件）",
+   "rev": "e7470ae"
+  },
+  "mcp_server.EDIT_PENDING": {
+   "value": "用户还没选，卡片留在平板顶上。先别动这个文件，收到选择后按那里说的带上 mode 再调一次 ink_edit。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.FETCH_FAILED": {
+   "value": "没取到：{error}",
+   "rev": "e7470ae"
+  },
+  "mcp_server.IMG_ENOUGH": {
+   "value": "这次附的图已经够多",
+   "rev": "e7470ae"
+  },
+  "mcp_server.IMG_TOO_BIG": {
+   "value": "太大（{mb:.1f} MB）",
+   "rev": "e7470ae"
+  },
+  "mcp_server.IMPORT_DONE": {
+   "value": "已导入：《{title}》，共 {pages} 页，{later}。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.IMPORT_FAILED": {
+   "value": "没导入成：{error}",
+   "rev": "e7470ae"
+  },
+  "mcp_server.IMPORT_LATER_OFFLINE": {
+   "value": "平板现在没打开草稿纸，打开后在左上角的本子列表里",
+   "rev": "e7470ae"
+  },
+  "mcp_server.IMPORT_UPDATED": {
+   "value": "已原地更新《{title}》（共 {pages} 页，用户的手写保留）：{updated}。平板上改过的页会标出改动处，可对比旧版。{remind}",
+   "rev": "e7470ae"
+  },
+  "mcp_server.INTRO": {
+   "value": "这是「草稿纸」（ThinkPaper）的一组工具：用户在平板上的草稿纸里用笔写、画、圈，点「AI」把一页交给你这个对话，你把回答用蓝字写回纸上。用户输入 /ink、ink 或说「接上草稿纸」「连上草稿纸」「看草稿纸」时，调 ink_connect。用户说「等我在草稿纸上写的」、收到【草稿纸】叫你来取的消息，或 ink_connect 说手边排着页时，调 ink_wait。交来的页和图在结果里，照下面的规则看，用 ink_reply 写回纸上。结果会告诉你还有没有要取的、这一轮能结束还是要再调一次接着等。下面规则里说的「消息」就是 ink_wait（或 ink_snapshot、ink_scan）返回的结果。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.LATE_HEAD": {
+   "value": "【草稿纸·回答】刚才等卡片回答的那次调用没把回答交到你手里。用户在平板上是这样答的：\n",
+   "rev": "e7470ae"
+  },
+  "mcp_server.NOTHING_YET": {
+   "value": "还没有新的投递（等了 {n} 秒）。要接着等就再调一次 ink_wait。用户在对话里说了话，先回应用户。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.NO_PATH": {
+   "value": "缺少 path",
+   "rev": "e7470ae"
+  },
+  "mcp_server.NO_PENDING": {
+   "value": "现在没有排着的页。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.NO_QUESTIONS": {
+   "value": "缺少 questions",
+   "rev": "e7470ae"
+  },
+  "mcp_server.OFFLINE": {
+   "value": "草稿纸服务没有运行（连不上）。请用户在电脑上启动它：运行草稿纸所在文件夹里 inkthink 文件夹中的 start.bat。启动以后这里会自己连上，到时再调一次就行；在那之前不用反复调。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.OFFLINE_MAC_LINUX": {
+   "value": "草稿纸服务没有运行（连不上）。请用户在电脑上启动它：在终端里进到草稿纸所在文件夹里的 inkthink 文件夹，运行 .venv/bin/python launch.py。启动以后这里会自己连上，到时再调一次就行；在那之前不用反复调。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.PUSH_BOOK": {
+   "value": "推送",
+   "rev": "e7470ae"
+  },
+  "mcp_server.REPLY_DONE": {
+   "value": "已写到草稿纸：{page}，共 {count} 条{later}",
+   "rev": "e7470ae"
+  },
+  "mcp_server.REPLY_FAILED": {
+   "value": "没写成：{error}",
+   "rev": "e7470ae"
+  },
+  "mcp_server.REPLY_LATER": {
+   "value": "（平板现在没打开草稿纸，下次打开那一页时会出现）",
+   "rev": "e7470ae"
+  },
+  "mcp_server.RESULT_OFFLINE": {
+   "value": "平板现在没打开草稿纸，卡片没发出去：把结果直接写在对话里。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.RESULT_SHOWN": {
+   "value": "结果卡片已经显示在平板顶上，用户看完点「知道了」它就消失；不用等。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.RULES_HEAD": {
+   "value": "（这是这个对话第一次收到草稿纸交来的东西：先附上草稿纸的固定规则，之后不再附。）\n",
+   "rev": "e7470ae"
+  },
+  "mcp_server.RULES_SEP": {
+   "value": "\n\n———— 以下是这次交来的 ————\n\n",
+   "rev": "e7470ae"
+  },
+  "mcp_server.SHOW_DONE": {
+   "value": "已推到平板：「{title}」（「{book}」第 {no} 页），{later}。用户圈画后点「AI」交回来，用 ink_wait 收。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.SHOW_FAILED": {
+   "value": "没推送成：{error}",
+   "rev": "e7470ae"
+  },
+  "mcp_server.SHOW_LATER": {
+   "value": "平板上会弹出提示",
+   "rev": "e7470ae"
+  },
+  "mcp_server.SHOW_LATER_OFFLINE": {
+   "value": "平板现在没打开草稿纸，打开后在「{book}」那本里",
+   "rev": "e7470ae"
+  },
+  "mcp_server.STATUS_FAILED": {
+   "value": "没能查到草稿纸的连接状态。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.TABLET_CLOSED": {
+   "value": "平板现在没开着草稿纸页面。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.TABLET_OPEN": {
+   "value": "平板上开着草稿纸页面。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.TARGET_HERE": {
+   "value": "平板上开着的那本《{nb}》发往这个对话。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.TARGET_LOCAL": {
+   "value": "平板上开着的那本设成了只在本地，不发给 AI。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.TARGET_OTHER": {
+   "value": "平板上开着的那本现在不是发往这个对话：要发到这里，请用户在平板上点「AI」左边的小钮改选。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.TARGET_UNSET": {
+   "value": "平板上开着的那本还没选发往哪个对话：请用户在平板上点「AI」左边的小钮选这个对话。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.WAKE_ADVICE": {
+   "value": "要让草稿纸自动叫醒对话，请在「本机 Codex」模式下开对话。也可以继续用这里，交页后说一声「看草稿纸」就能取页。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.WAKE_MESSAGE": {
+   "value": "【草稿纸】用户在平板上交来了新的一页或卡片回答。调 ink_wait 取，会马上返回，图附在结果里。照草稿纸的规则看，需要写回时用 ink_reply。取完手边的、回完就结束这一轮，不用再调 ink_wait 等。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.WAKE_REFUSED": {
+   "value": "上次交页时，草稿纸没能叫醒这个对话。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.WAKE_UNLIKELY": {
+   "value": "从对话编号看，草稿纸可能叫不醒这个对话。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.WITHDRAWN": {
+   "value": "这一页已被收回或改发。用 ink_wait 取下一页。",
+   "rev": "e7470ae"
+  },
+  "mcp_server.WRONG_THREAD": {
+   "value": "这个草稿纸连接已属于另一个 Codex 对话。请在当前对话重新启动 MCP 连接，再说「接上草稿纸」。",
+   "rev": "e7470ae"
+  },
+  "server.CARD_MORE": {
+   "value": "圈号 {n} 下面接着回的一段",
+   "rev": "e7470ae"
+  },
+  "server.CONFIRM_ASK": {
+   "value": "这里写的是？",
+   "rev": "e7470ae"
+  },
+  "server.HEAD_ADDED": {
+   "value": "新增第 {pages} 页",
+   "rev": "e7470ae"
+  },
+  "server.HEAD_CHANGED": {
+   "value": "第 {pages} 页有改动",
+   "rev": "e7470ae"
+  },
+  "server.HEAD_JOIN": {
+   "value": "；",
+   "rev": "e7470ae"
+  },
+  "server.HEAD_REMOVED_INK": {
+   "value": "（上面的手写另存了）",
+   "rev": "e7470ae"
+  },
+  "server.HEAD_RENAMED": {
+   "value": "从《{old}》换成了《{new}》：{what}",
+   "rev": "e7470ae"
+  },
+  "server.HEAD_SAME": {
+   "value": "内容没有变化",
+   "rev": "e7470ae"
+  },
+  "server.LABEL_AFTER": {
+   "value": "插在原文件第 {n} 页后",
+   "rev": "e7470ae"
+  },
+  "server.LABEL_BLANK": {
+   "value": "{title}第 {no} 页（空白草稿纸）",
+   "rev": "e7470ae"
+  },
+  "server.LABEL_BOARD_BLANK": {
+   "value": "「{title}」第 {no} 页（插入的空白纸）",
+   "rev": "e7470ae"
+  },
+  "server.LABEL_CITE": {
+   "value": "；Zotero 文献：{who}《{title}》，条目 {item}",
+   "rev": "e7470ae"
+  },
+  "server.LABEL_DOC": {
+   "value": "《{title}》第 {no} 页（文档页{orig}{hid}{cite}，我在上面写写画画）",
+   "rev": "e7470ae"
+  },
+  "server.LABEL_FRONT": {
+   "value": "插在最前面",
+   "rev": "e7470ae"
+  },
+  "server.LABEL_HIDDEN": {
+   "value": "，PPT 里的隐藏页",
+   "rev": "e7470ae"
+  },
+  "server.LABEL_INSERTED": {
+   "value": "《{title}》第 {no} 页（{where}的空白纸）",
+   "rev": "e7470ae"
+  },
+  "server.LABEL_ORIG": {
+   "value": "，原文件第 {n} 页",
+   "rev": "e7470ae"
+  },
+  "server.LABEL_OTHER": {
+   "value": "另一个对话",
+   "rev": "e7470ae"
+  },
+  "server.LABEL_OTHER_IN": {
+   "value": "另一个对话（「{label}」文件夹里的）",
+   "rev": "e7470ae"
+  },
+  "server.LABEL_PUSHED_BY": {
+   "value": "{who}推送到平板的「{title}」（我在上面写写画画）",
+   "rev": "e7470ae"
+  },
+  "server.LABEL_PUSHED_YOU": {
+   "value": "你推送到平板的「{title}」（我在上面写写画画）",
+   "rev": "e7470ae"
+  },
+  "server.LIST_SEP": {
+   "value": "、",
+   "rev": "e7470ae"
+  },
+  "server.PROBLEM_FIGURE": {
+   "value": "缺 path（图的文件路径）",
+   "rev": "e7470ae"
+  },
+  "server.PROBLEM_FORMULA": {
+   "value": "缺 tex（LaTeX）",
+   "rev": "e7470ae"
+  },
+  "server.PROBLEM_GROUP": {
+   "value": "缺 anchors（归成一类的那几组）",
+   "rev": "e7470ae"
+  },
+  "server.PROBLEM_LINK": {
+   "value": "缺 from 或 to（连线的两头）",
+   "rev": "e7470ae"
+  },
+  "server.PROBLEM_NOT_ITEM": {
+   "value": "不是一条批注（要写成 {type, …}）",
+   "rev": "e7470ae"
+  },
+  "server.PROBLEM_OTHER": {
+   "value": "缺必填的内容",
+   "rev": "e7470ae"
+  },
+  "server.PROBLEM_RESULT": {
+   "value": "缺 anchor（s 编号）或 ok（true / false）",
+   "rev": "e7470ae"
+  },
+  "server.PROBLEM_SKETCH": {
+   "value": "nodes（或旧写法的 shapes）里没有能画的",
+   "rev": "e7470ae"
+  },
+  "server.PROBLEM_TEXT": {
+   "value": "缺 text",
+   "rev": "e7470ae"
+  },
+  "server.PROBLEM_TYPE": {
+   "value": "type「{t}」不认识",
+   "rev": "e7470ae"
+  },
+  "server.SCAN_DOT_UNSENT": {
+   "value": "（这个小蓝点浮出来时我在上面写了红字，还没交：图里只有这个点，看不到红字；我在平板上点「AI」时它会收成圈号，连同红字一起交给你）",
+   "rev": "e7470ae"
+  },
+  "server.SNAPSHOT_UNSENT": {
+   "value": "这一页有 {what}上有我还没交的红字：快照的图里只有{shown}，看不到这些红字；我在平板上点「AI」时会连同红字一起交给你。",
+   "rev": "e7470ae"
+  },
+  "server.SNAP_CARDS": {
+   "value": "{n} 张卡片",
+   "rev": "e7470ae"
+  },
+  "server.SNAP_DOTS": {
+   "value": "{n} 个小蓝点",
+   "rev": "e7470ae"
+  },
+  "server.SNAP_JOIN": {
+   "value": "、",
+   "rev": "e7470ae"
+  },
+  "server.SNAP_SHOWN_CARDS": {
+   "value": "圈号",
+   "rev": "e7470ae"
+  },
+  "server.SNAP_SHOWN_DOTS": {
+   "value": "小蓝点",
+   "rev": "e7470ae"
+  },
+  "server.SNAP_SHOWN_JOIN": {
+   "value": "和",
+   "rev": "e7470ae"
+  },
+  "server.WHERE_ANCHOR": {
+   "value": " {a} ",
+   "rev": "e7470ae"
+  },
+  "server.WHERE_BOX": {
+   "value": " box 指的那块",
+   "rev": "e7470ae"
+  },
+  "server.WHERE_LAST": {
+   "value": "这一轮最后一句还没答的红笔问题",
+   "rev": "e7470ae"
+  },
+  "server.WHO_ANOTHER": {
+   "value": "另一个",
+   "rev": "e7470ae"
+  },
+  "server.WHO_LABEL": {
+   "value": "「{label}」的{another}{tag}对话",
+   "rev": "e7470ae"
+  },
+  "server.WHO_NO_LABEL": {
+   "value": "别的{tag}对话",
+   "rev": "e7470ae"
+  },
+  "server.WHO_TAG": {
+   "value": " {ai} ",
+   "rev": "e7470ae"
+  },
+  "server.WHO_THE": {
+   "value": "",
+   "rev": "e7470ae"
+  }
+ },
+ "not_found": {
+  "mcp_server.CARD_WAIT_FAILED": {
+   "value": "没等到回答（{error}）。{pending}"
+  },
+  "mcp_server.EDIT_WAIT_FAILED": {
+   "value": "没等到用户选（{error}）。{pending}"
+  },
+  "mcp_server.LANGUAGE_BAD": {
+   "value": "language 只能是 en 或 zh"
+  },
+  "server.HEAD_REMOVED": {
+   "value": "删掉了旧版第 {pages} 页"
+  }
+ }
+}

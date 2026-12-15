@@ -18,6 +18,12 @@ def inject(*messages):
     return {"injectSteps": [{"systemMessage": {"systemMessage": msg}} for msg in messages]}
 
 
+# 注入给 AI 的话（2026-12-13 挪成常量，中文一字不动；英文在 common.EN，按桥存着的 aiLang 选）
+CLAIM_DOWN = "草稿纸服务现在连不上，这一页稍后会重新送来，直接结束这一轮"
+CLAIM_GONE = "这一页已经被用户收回或改发到别的对话了，不用处理，直接结束这一轮"
+FAST_DONE = "【草稿纸快捷通道已完成】\n{result}\n请把以上现状简明回复给用户并结束本轮。"
+
+
 def tool_path(args):
     for key in ("Path", "path", "file_path", "TargetFile", "AbsolutePath"):
         value = args.get(key)
@@ -31,11 +37,11 @@ def claim_page(sid, sub, now):
     body = common.inbox_path(sub).read_text("utf-8")
     ok, reply = common.ack(sid, sub)
     if not ok:
-        return inject("草稿纸服务现在连不上，这一页稍后会重新送来，直接结束这一轮")
+        return inject(common.say("CLAIM_DOWN", CLAIM_DOWN))
     if not reply.get("ok"):
         if sub in common.load_delivered():
             return {}
-        return inject("这一页已经被用户收回或改发到别的对话了，不用处理，直接结束这一轮")
+        return inject(common.say("CLAIM_GONE", CLAIM_GONE))
     common.mark_delivered(sub)
     common.progress(sid, sub, "reading")
     proto = common.load_protocol()
@@ -61,13 +67,14 @@ def pre_invocation(sid, data, action):
     cwd = workspace[0] if isinstance(workspace, list) and workspace else data.get("cwd")
     raw = data.get("lastUserInput") or ""
     hint = common.hint_of(raw)
+    model_name = data.get("modelName") or ""
     sent = common.sent_path(sid)
     claimed = sent.with_suffix(f".{os.getpid()}.{os.urandom(8).hex()}.claim")
     sub = ""
-    wake = slash = active = False
+    wake = slash = active = ai_changed = False
 
     def begin(record):
-        nonlocal sub, wake, slash, active
+        nonlocal sub, wake, slash, active, ai_changed
         # 与后台写 sent 使用同一把会话锁；认领与标忙之间没有可送下一页的空隙。
         try:
             os.replace(sent, claimed)
@@ -78,7 +85,10 @@ def pre_invocation(sid, data, action):
                 sub = common.read_json(claimed)["sub"]
             finally:
                 claimed.unlink(missing_ok=True)
-        record.update(ai=common.AI_NAME, busy=True, busy_at=now, last_active_at=now)
+        prev_ai = record.get("ai")
+        ai = common.resolve_ai_name(model_name, record)
+        ai_changed = bool(record.get("ink") and prev_ai and prev_ai != ai)
+        record.update(ai=ai, busy=True, busy_at=now, last_active_at=now)
         record.setdefault("started", int(now * 1000))
         if cwd:
             record.update(cwd=cwd, label=common.label_of(cwd))
@@ -108,15 +118,17 @@ def pre_invocation(sid, data, action):
 
     sess = common.update_session(sid, begin)
     if sub:
-        if active:
+        if ai_changed:
+            common.hello_session(sess, timeout=3)
+        elif active:
             common.http_json("POST", "/bridge/active", {"sid": sid, "hint": hint}, timeout=3)
         return claim_page(sid, sub, now)
     if slash:
         result = common.connect_action(sid, action)
-        return inject(f"【草稿纸快捷通道已完成】\n{result}\n请把以上现状简明回复给用户并结束本轮。")
-    if wake:
+        return inject(common.say("FAST_DONE", FAST_DONE).format(result=result))
+    if wake or ai_changed:
         common.hello_session(sess)
-    if active:
+    if active and not (wake or ai_changed):
         common.http_json("POST", "/bridge/active", {"sid": sid, "hint": hint}, timeout=3)
     return {}
 
@@ -156,7 +168,7 @@ def respond(event, data):
                 record["working_reported_sub"] = sub
 
         sess = common.update_session(sid, working)
-        if name == "write_file" and sess.get("ink"):
+        if name in ("write_file", "edit_file") and sess.get("ink"):
             path = tool_path(tc.get("args") or {})
             common.record_written_file(sid, common.resolve_abs_path(sess.get("cwd", ""), path))
         if sub:
@@ -166,7 +178,6 @@ def respond(event, data):
             nonlocal sub
             sub = record.get("current_sub")
             record.update(busy=False, current_sub="")
-            record.pop("slash_handled_for_turn", None)
 
         sess = common.update_session(sid, finish)
         if sub:

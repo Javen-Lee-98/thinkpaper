@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[1] / "inkpad-plugin/inkpad/hooks/tool_text.ts"
+# 英文那一份（2026-12-13，AI 那一边的话加英文版）：同样的结构，说明换成英文；tools_for(host, "en") 读它
+SOURCE_EN = SOURCE.with_name("tool_text.en.ts")
 PREFIX = "export default "
 _MISSING = object()
 
@@ -25,9 +27,11 @@ def _expand(node, host):
             and (value := _expand(node[k], host)) is not _MISSING}
 
 
-def tools_for(host):
-    source = SOURCE.read_text("utf-8")
+def tools_for(host, lang="zh"):
+    """host 这一家的工具清单。lang 是 "en" 读英文那一份（SOURCE_EN），别的读中文那一份（SOURCE）。"""
+    path = SOURCE_EN if lang == "en" else SOURCE
+    source = path.read_text("utf-8")
     if not source.startswith(PREFIX):
-        raise ValueError(f"{SOURCE} 应以 {PREFIX!r} 开头")
+        raise ValueError(f"{path} 应以 {PREFIX!r} 开头")
     catalog = _expand(json.loads(source[len(PREFIX):]), host)
     return [{"name": name, **tool} for name, tool in catalog.items()]

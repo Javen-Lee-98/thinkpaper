@@ -65,7 +65,7 @@ class RemoteLinkTest(unittest.TestCase):
         self.assertTrue(b.in_flight(sub.name))
         self.assertEqual(poll("sids=a,b&wait=0.02"), {"withdrawn": {}})
         b.leases[sub.name] -= server.LEASE_S
-        self.assertEqual(poll("sid=b"), {"submission": item})
+        self.assertEqual(poll("sid=b"), {"submission": item, "aiLang": "zh"})  # 2026-12-14 起给了页时带这个对话此刻的语言（Codex 记下）
         self.assertEqual(poll("sid=b"), {})
         self.assertEqual(poll("sid=c"), {"unknown": True})
 

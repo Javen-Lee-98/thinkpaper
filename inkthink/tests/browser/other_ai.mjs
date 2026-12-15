@@ -12,9 +12,9 @@
 import { spawn, execFileSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { boot, sleep, PY, APP } from '../browser_lib.mjs';
+import { boot, sleep, PY, APP, SP } from '../browser_lib.mjs';
 
-const NAME = 'other-ai', SP = process.argv[2] || join((await import('node:os')).tmpdir(), 'inkthink-browser-tests');
+const NAME = 'other-ai';
 const PAPER = join(SP, NAME, 'proj', 'paper'), IDEA = join(SP, NAME, 'proj', 'idea');
 const T = await boot({ name: NAME, sessions: [{ sid: 'C1', label: 'idea', cwd: IDEA }], open: false });
 mkdirSync(PAPER, { recursive: true }); // boot 会清空这个测试的临时目录：文件夹在它之后建

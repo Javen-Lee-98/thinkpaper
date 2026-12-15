@@ -15,9 +15,9 @@
 // 跑法：node tests/run_browser.mjs <临时目录> --only authors；有一项不对退出码 1。
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { boot, sleep } from '../browser_lib.mjs';
+import { boot, sleep, SP } from '../browser_lib.mjs';
 
-const NAME = 'authors', SP = process.argv[2] || join((await import('node:os')).tmpdir(), 'inkthink-browser-tests');
+const NAME = 'authors';
 const PAPER = join(SP, NAME, 'proj', 'paper'), IDEA = join(SP, NAME, 'proj', 'idea');
 const SESS = [{ sid: 'A', label: 'paper', cwd: PAPER }, { sid: 'B', label: 'idea', cwd: IDEA }];
 const T = await boot({ name: NAME, sessions: SESS, open: false });

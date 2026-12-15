@@ -112,10 +112,62 @@
   let TOKEN = store.get('device', ''); // 配对后只属于这台设备的令牌；有了它就不再用访问码
   if (params.get('k')) store.set('k', CODE);
 
+  // 接口地址的前缀（「出门也能用」，2026-12-13 第四步第一批阶段 2a）：空的是和页面同一个地址（和以前一样）；
+  // 页面地址连不上、出门地址连得上时换成出门地址（见 reroute），回到家再换回来。没有 away 时一直是空的，什么都不变
+  let API_BASE = '';
+  const PROBE_MS = 4000;      // 试一个地址通不通（取 /api/config）最多等这么久（暂定）：页面地址在外面的网络上可能一直挂着不回
+  const HOME_TRY_MS = 60000;  // 换到出门地址以后，隔这么久试一次页面地址（回到家）（暂定）
+  const inflight = new Set(); // 「出门也能用」开着时在路上的接口请求：换地址时，还挂在旧地址上的掐掉（调用的地方当成连不上，照旧重试）
+  const awayCfg = () => (S.cfg ? S.cfg.away : store.get('away', null)) || null;
+  // 能换地址：开着「出门也能用」、有出门地址、页面就是从页面地址或出门地址打开的
+  const awayOrigins = () => { const a = awayCfg(); return a && a.alt && [a.page, a.alt].includes(location.origin) ? [a.page, a.alt] : null; };
+  const baseOf = (origin) => (origin === location.origin ? '' : origin);
+  const unreachable = (e) => { const err = new TypeError('连不上电脑'); err.cause = e; return err; };
+
+  // 这台平板选的语言（2026-12-14）：每次请求都带上。服务拼给 AI 的话（交页、重写、卡片的回答、撤回……）按发请求的这台定，
+  // 几台平板时不看哪台最后来等事件（server.py App.tablet_said）
+  const langHeader = () => {
+    const L = window.InkLang && window.InkLang.lang;
+    return L === 'en' || L === 'zh' ? { 'X-Lang': L } : {};
+  };
+
+  const CONFIRM_ASK = '这里写的是？'; // 确认卡片上 AI 没写问题时服务给的问话（server.py 的 CONFIRM_ASK，两边一字不差）
+
   async function api(path, opts) {
     const o = Object.assign({}, opts || {});
-    o.headers = Object.assign(TOKEN ? { 'X-Device': TOKEN } : { 'X-Access': CODE }, { 'X-Client': CID }, o.headers || {});
-    const r = await fetch(path, o);
+    o.headers = Object.assign(TOKEN ? { 'X-Device': TOKEN } : { 'X-Access': CODE }, { 'X-Client': CID }, langHeader(), o.headers || {});
+    const base = API_BASE, ms = o.timeout;
+    delete o.timeout;
+    const method = String(o.method || 'GET').toUpperCase();
+    // 离线副本开着、已经知道连不上电脑（阶段 2b）：带着的本子从平板上取，别的请求不去碰网络（页面地址在外面的网络上可能一直挂着不回，
+    // 每次都要等好几秒）。取事件、取设置、配对照旧上网：靠它们发现连上了
+    // 离线新建、还没建到电脑上的本子和页（临时 id、临时键）：不管连没连上都从平板上取（电脑上没有它，按页码取会取到别的页）
+    if (method === 'GET' && S.cfg && tempPath(path)) {
+      const lr = await localGet(path);
+      if (lr) return lr;
+      throw unreachable(new Error('offline'));
+    }
+    if (!S.online && S.cfg && !/^\/api\/(events|config|pair)\b/.test(path) && carryOn()) {
+      const lr = method === 'GET' ? await localGet(path) : null;
+      if (lr) return lr;
+      throw unreachable(new Error('offline'));
+    }
+    let r;
+    if (!awayCfg() && !base) r = await fetch(path, o); // 没开「出门也能用」：和以前一字不差
+    else {
+      if (base) delete o.keepalive; // 跨源时不用 keepalive：带预检的 keepalive 各家浏览器支持得不一样（没存上的字照旧留在平板上）
+      const ctrl = new AbortController(), job = { base, ctrl };
+      const timer = ms ? setTimeout(() => ctrl.abort(), ms) : null;
+      o.signal = ctrl.signal;
+      inflight.add(job);
+      try { r = await fetch(base + path, o); } catch (e) {
+        // 连不上（网络错、超时、换地址时被掐掉）：先看另一个地址通不通，通了就换过去；这一次照旧算连不上，由调用的地方重试
+        await reroute(base);
+        // 带着的本子：这一次连不上就用平板上的那份（阶段 2b）
+        if (method === 'GET' && S.cfg && carryOn()) { const lr = await localGet(path); if (lr) return lr; }
+        throw unreachable(e);
+      } finally { clearTimeout(timer); inflight.delete(job); }
+    }
     if (r.status === 401) { // 令牌被断开了，或访问码换了：回到输入访问码
       if (TOKEN) { TOKEN = ''; store.set('device', ''); }
       showLocked();
@@ -130,6 +182,60 @@
       throw err;
     }
     return r;
+  }
+
+  // 试一个地址：取它的 /api/config，PROBE_MS 内回了、而且是同一份数据（dataId 一样）才算通。通了返回那份设置，不通返回 null
+  async function probe(origin) {
+    const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), PROBE_MS);
+    try {
+      const r = await fetch(baseOf(origin) + '/api/config', {
+        headers: Object.assign(TOKEN ? { 'X-Device': TOKEN } : { 'X-Access': CODE }, { 'X-Client': CID }), signal: ctrl.signal, cache: 'no-store',
+      });
+      if (!r.ok) return null;
+      const d = await r.json();
+      return S.cfg && S.cfg.dataId && d.dataId !== S.cfg.dataId ? null : d;
+    } catch (e) { return null; } finally { clearTimeout(timer); }
+  }
+
+  function setBase(base) {
+    if (base === API_BASE) return;
+    API_BASE = base;
+    FIGS.clear(); // 图按地址取：换了地址重新取
+    for (const job of inflight) if (job.base !== base) job.ctrl.abort(); // 挂在旧地址上的请求掐掉
+    clearInterval(S.homeTimer);
+    S.homeTimer = null;
+    const a = awayOrigins();
+    // 不在页面地址上：隔一阵（S.homeTry，测试里调短）试一次页面地址，通了就回去
+    if (a && base !== baseOf(a[0])) {
+      let last = Date.now(), busy = false;
+      S.homeTimer = setInterval(async () => {
+        const o = awayOrigins();
+        if (busy || !o || API_BASE === baseOf(o[0]) || Date.now() - last < S.homeTry) return;
+        busy = true;
+        try { if (await probe(o[0])) setBase(baseOf(o[0])); } finally { busy = false; last = Date.now(); }
+      }, 5000);
+    }
+  }
+
+  // 现在的地址连不上：两个地址一起试（各等 PROBE_MS），页面地址通就用页面地址（一通就定，不等出门地址：在家时出门地址多半挂着不回），
+  // 不通再看出门地址。返回有没有通的。
+  // 几处同时连不上时只试一回；别处已经换过地址了就不再试
+  let rerouting = null;
+  function reroute(failedBase) {
+    const a = awayOrigins();
+    if (!a) return Promise.resolve(false);
+    if (failedBase !== undefined && API_BASE !== failedBase) return Promise.resolve(true);
+    if (!rerouting) {
+      rerouting = (async () => {
+        const tryAway = probe(a[1]), home = await probe(a[0]), away = home ? null : await tryAway;
+        const got = home ? [a[0], home] : away ? [a[1], away] : null;
+        if (!got) return false;
+        setBase(baseOf(got[0]));
+        if (S.cfg && got[1].away) S.cfg.away = got[1].away;
+        return true;
+      })().finally(() => { rerouting = null; });
+    }
+    return rerouting;
   }
 
   // ------------------------------------------------------------ 状态
@@ -186,6 +292,8 @@
     readsOn: store.get('reads', false), guide: null,
     // 新文件提示：待处理的（offers）、见过的（offerKeys：编号@文件时间）、屏幕上方那一条（offerBar：{items, timer}）、那一条几毫秒后收起（offerMs，测试里调短）
     offers: [], offerKeys: new Set(), offerBar: null, offerMs: OFFER_MS, offerBusy: false,
+    // 「出门也能用」：换到出门地址后隔多久试一次页面地址（homeTry，测试里调短）、那个定时器（homeTimer）；在等电脑（bootWait，见 init）
+    homeTry: HOME_TRY_MS, homeTimer: null, bootWait: false, shellReg: null,
   };
 
   const stage = $('#stage'), cvBg = $('#bg'), cvInk = $('#ink'), cvLive = $('#live');
@@ -581,7 +689,7 @@
     if (S.replay || S.compare) return false;
     queueSave();
     clearTimeout(S.saveTimer);
-    S.saveTimer = setTimeout(flushSave, 300);
+    S.saveTimer = setTimeout(saveTick, 300);
     rememberAnswers(S.idx, S.page); // 卡片的上一条、下一条跨页：这一页上有几条回答记下（answersAt）
     S.flowCache.set(S.idx, { page: S.page, img: S.bgImg, url: S.bgUrl, undo: S.undo });
     S.undos.set(pageKey(), S.undo);
@@ -1029,6 +1137,7 @@
 
   stage.addEventListener('pointerdown', (e) => {
     e.preventDefault();
+    S.inkAt = Date.now(); // 笔、手指最近一次在纸上动的时刻：抬笔事件丢了时，存盘不一直往后挪（见 inkBusy）
     S.downAt = performance.now(); // 这一下落下的时刻：这一下收起的卡片，点的又是它的圈号，就是收起（tapBadge）
     const covered = !$('#drawer').hidden || !$('#menu').hidden; // 抽屉或「⋯」菜单开着：这一下只是收起它们，不写字、不擦（见下面）
     hideMenu();
@@ -1092,6 +1201,7 @@
   });
 
   stage.addEventListener('pointermove', (e) => {
+    S.inkAt = Date.now();
     if (touches.has(e.pointerId)) { touchMove(e); return; } // 手指
     if (S.cur && e.pointerId === S.cur._pid) {
       const evs = (e.getCoalescedEvents && e.getCoalescedEvents()) || [];
@@ -2677,10 +2787,12 @@
       const replaced = !only && res.replaced > 0;
       sentNotice(receipt, replaced ? 4000 : 2200, S.nb?.id === nbId, replaced);
       catchUpSend(res.id);
+      return true; // 交出去了（排着的那几页据此从队里拿掉，阶段 3）
     } catch (e) {
       if (e.data?.onceGone) finishOnce(choice);
-      if (!choice && e.status === 410 && (await refreshSessions(), targetGone(retry))) return; // 刚断开：先问发往哪个对话
+      if (!choice && e.status === 410 && (await refreshSessions(), targetGone(retry))) return e; // 刚断开：先问发往哪个对话
       sendFailed(e);
+      return e;
     } finally {
       earlyRoundEvents.length = 0;
       S.sending = false;
@@ -2716,6 +2828,7 @@
     // 按手上那一页的键取（2026-11-17）：页序在别处改过、这台还没刷新时，不把别的页的回答取来落到这一页上
     // 书页再带 gen（取那一页时这本书更新过几次）：书在那之后更新过，服务按新旧页对照换成新版里的键再取
     const pk = S.nb && S.nb.id === nbId ? keyOfIndex(i) : '', pg = pk ? genOfIndex(i) : undefined;
+    if (isTempKey(pk) || isTempNb(nbId)) return false; // 离线新建、还没建到电脑上的页：电脑上没有它的回答（阶段 2b）
     const q = pk ? '&key=' + encodeURIComponent(pk) + (typeof pg === 'number' ? '&gen=' + pg : '') : '';
     try { list = await (await api(`/api/pending?nb=${encodeURIComponent(nbId)}&i=${i}${q}`)).json(); } catch (e) { return false; }
     // 里面有公式：先等 KaTeX 用到的字体载入，落下时量的宽度才对（landHere 是同步的，等不了）
@@ -2870,11 +2983,19 @@
     let misses = 0;
     for (;;) {
       try {
-        const d = await (await api(`/api/events?since=${S.evSeq}&wait=${misses ? 0 : 20}`)).json();
+        // 「出门也能用」开着时给这一次请求定个时限（等事件的 20 秒再加 10 秒）：页面地址在外面的网络上可能一直挂着不回，
+        // 挂住了就当连不上，试出门地址（见 api、reroute）。没开时和以前一样不设
+        // lang：平板上选的界面语言，每次都带着报给服务（2026-12-13）：对话没明说、config.json 也没指定时，AI 读的话跟它走；服务只记在内存里，
+        // 重启后靠下一次请求再知道（换语言时页面会重新加载，新的请求就带新的）
+        const lang = window.InkLang && (window.InkLang.lang === 'en' || window.InkLang.lang === 'zh') ? `&lang=${window.InkLang.lang}` : '';
+        const d = await (await api(`/api/events?since=${S.evSeq}&wait=${misses ? 0 : 20}${lang}`, awayCfg() ? { timeout: misses ? PROBE_MS : 30000 } : undefined)).json();
         misses = 0;
         const isFirst = S.evSeq === 0;
         S.evSeq = d.seq;
-        if (!S.online) { S.online = true; updateStatus(); refreshSessions(); loadCards(); loadOffers(false); } // 连上了：顶上「连不上电脑」那句收起
+        if (!S.online) { // 连上了：顶上「连不上电脑」那句收起
+          S.online = true; updateStatus(); refreshSessions(); loadCards(); loadOffers(false); refreshAway();
+          if (carryOn() || store.get('offOps', false)) { renderNbList(); carryBack(); } // 带着走的本子（阶段 2b）：重放离线时排下的、补存、换回电脑上的
+        }
         if (!isFirst) for (const ev of d.events) handleEvent(ev);
         // 刚打开（刷新）页面：以前的事件不再处理，只拿服务记着的最近几步，补上刷新前交的那一轮在刷新那会儿走到了哪（见 restoreRounds）
         else {
@@ -2888,7 +3009,7 @@
         if (e.message === '访问码不对') return;
         misses++;
         if (misses === 1 && S.online) { await new Promise((r) => setTimeout(r, 300)); continue; }
-        if (S.online) { S.online = false; updateStatus(); }
+        if (S.online) { S.online = false; updateStatus(); keepNow(); if (carryOn()) renderNbList(); } // 离线时侧边栏把没带着的灰掉；手上没存的留到平板上
         await new Promise((r) => setTimeout(r, 3000));
       }
     }
@@ -3208,6 +3329,7 @@
 
   const earlyRoundEvents = [];
   function handleEvent(ev) {
+    carryEvent(ev); // 带着走的本子：这一页、这一本有更新，后台重取（阶段 2b）
     // 回话和事件走两个请求，桥可能先报了叫醒失败，平板还没拿到这次投递的编号。
     if (S.sending && (ev.type === 'progress' || (ev.type === 'target' && ev.moved))) earlyRoundEvents.push(ev);
     if (ev.type === 'sessions') {
@@ -4321,6 +4443,7 @@
 
   async function placeFullAnswer(a, jump, saved) {
     if (S.nb.local || a.full || a.moved || placingFull.has(a)) return;
+    if (needPc()) return; // 离线时放不到推送本子（阶段 2b）
     const nb = S.nb.id, page = S.page, idx = S.idx, key = curKey(), gen = curGen();
     placingFull.add(a);
     if (cardItem() === a) updateCardActs();
@@ -4804,7 +4927,7 @@
       if (!followupsToCards(page, geomOf(page, i), S.undos.get(nb.id + '#' + i) || (cached && cached.undo) || null)) continue;
       const key = pageKeys.get(page) || (job && job.key) || pk; // 按这一页自己的键存（gen 也按它自己记着的）
       const gen = pageKeys.get(page) ? pageGens.get(page) : job && job.key ? job.gen : nbGen(nb);
-      pendingSaves.set(jobKey(nb.id, key, i, gen), { nb: nb.id, i, key, gen, body: JSON.stringify(serializePage(page)), page });
+      pendingSaves.set(jobKey(nb.id, key, i, gen), { nb: nb.id, i, key, gen, body: JSON.stringify(serializePage(page)), page, seq: ++saveSeq });
       changed++;
     }
     if (changed && S.flow) redrawAll(); // 画在屏幕上的相邻页：那条批注换成了圈号
@@ -5929,7 +6052,7 @@
     if (pg === S.page) markDirty();
     else {
       const key = pageKeys.get(pg) || o.key, gen = pageKeys.get(pg) ? pageGens.get(pg) : o.gen;
-      pendingSaves.set(jobKey(o.nb.id, key, o.idx, gen), { nb: o.nb.id, i: o.idx, key, gen, body: JSON.stringify(serializePage(pg)), page: pg });
+      pendingSaves.set(jobKey(o.nb.id, key, o.idx, gen), { nb: o.nb.id, i: o.idx, key, gen, body: JSON.stringify(serializePage(pg)), page: pg, seq: ++saveSeq });
       flushSave();
     }
     if (S.card && S.card.id === o.id) updateCardActs();
@@ -6621,11 +6744,23 @@
   }
 
   // 图的地址（<image> 不能带请求头：访问凭据放在地址里）；画进发给 Claude 的图时用同一张，先载入好
-  function figUrl(name) { return `/api/figure?f=${encodeURIComponent(name)}&${TOKEN ? 'd=' + encodeURIComponent(TOKEN) : 'k=' + encodeURIComponent(CODE)}`; }
-  const FIGS = new Map();
+  // 换到出门地址后带上接口地址的前缀（API_BASE）；这时图是跨源的，画进画布（发给 AI 的图）要按跨源取（crossOrigin），
+  // 不然画布被「污染」、导不出图。同源时不设，和以前一样（2026-12-13 第四步第一批阶段 2a）
+  function figUrl(name) {
+    if (!S.online && FIGOFF.has(name)) return FIGOFF.get(name); // 离线：平板上带着的那份（阶段 2b）
+    return `${API_BASE}/api/figure?f=${encodeURIComponent(name)}&${TOKEN ? 'd=' + encodeURIComponent(TOKEN) : 'k=' + encodeURIComponent(CODE)}`;
+  }
+  const FIGS = new Map(); // 图的名字 → Image；换地址时清空（setBase）
   function figImage(name) {
     let im = FIGS.get(name);
-    if (!im) { im = new Image(); im.src = figUrl(name); FIGS.set(name, im); }
+    if (!im) {
+      im = new Image();
+      if (API_BASE) im.crossOrigin = 'anonymous';
+      // 跨源时地址多带一个 c=1（服务不看它）：纸上 SVG 里的同一张图是不带 CORS 取的，分开两个地址，免得浏览器拿那一份来画画布
+      const u = figUrl(name);
+      im.src = u + (API_BASE && !u.startsWith('blob:') ? '&c=1' : '');
+      FIGS.set(name, im);
+    }
     return im;
   }
 
@@ -6897,7 +7032,8 @@
   // 这台手上的页序过时了，换成新的（syncOrder）
   async function fetchPage(nb, i) {
     const r = await api(`/api/page?nb=${encodeURIComponent(nb.id)}&i=${i}`);
-    const page = normalizePage(await r.json()), key = r.headers.get('X-Page-Key') || '', g = r.headers.get('X-Page-Gen');
+    const data = await r.json(), page = normalizePage(data), key = r.headers.get('X-Page-Key') || '', g = r.headers.get('X-Page-Gen');
+    if (key && !r.headers.get('X-Ink-Local')) carryFetched(nb.id, key, g, data); // 带着的本子：取来的这一页存进平板上那份（阶段 2b）
     if (key) {
       pageKeys.set(page, key);
       if (g !== null && /^\d+$/.test(g)) pageGens.set(page, Number(g));
@@ -6950,22 +7086,76 @@
     };
   }
 
+  // 什么时候存（2026-12-14 修存盘丢字 F3，用户：「应该优先保证写字过程流畅」）：停笔 1.2 秒存一次；连着写不停笔时，
+  // 离第一处没存的改动满 SAVE_MAX_WAIT 就在这一次抬笔时存（暂定 5 秒）。拼存盘内容、写平板都只在抬笔的空当做，笔落着（一笔写到一半、
+  // 擦到一半、套索画到一半）时往后挪，不在一笔中间打断。S.saveMaxWait 只给测试和量用时改
+  const SAVE_MAX_WAIT = 5000, SAVE_GAP = 300;
+  // 笔落着：抬笔事件偶尔会丢（落笔那里有说明），笔已经 INK_IDLE 没动就不算，前面写完的照常存（独立审查查到的）
+  const INK_IDLE = 2000;
+  const inkBusy = () => Boolean(S.cur || S.erasing || lassoBusy()) && Date.now() - (S.inkAt || 0) < INK_IDLE;
+  function saveTick() {
+    if (inkBusy()) { S.saveTimer = setTimeout(saveTick, 150); return; }
+    flushSave();
+  }
+  // 这一页现在存不上（断网、要访问码、上次存盘失败在重试、一份存盘挂了两秒还没回话）：这时写的每一笔抬笔就留到平板上，不等停笔。
+  // 平时连着、存得上的时候照旧不往平板上写（《产品定义》〔431〕）
+  function saveStuck() {
+    return !S.online || !$('#locked').hidden || S.saveState === '保存失败，稍后重试'
+      || (pendingSaves.size > 0 && S.saveTryAt > 0 && Date.now() - S.saveTryAt > 2000);
+  }
+  // 留到平板上要拼一份整页、写两处（一页 2000 笔时这台电脑上约 20 毫秒，CPU 放慢 4 倍约 100 毫秒，量的数在交付页）：
+  // 抬笔后停 KEEP_IDLE 才留，紧接着落下一笔就往后挪，不让下一笔一落下就卡；连着写不停时最多隔 KEEP_MAX 留一次
+  const KEEP_IDLE = 300, KEEP_MAX = 2000;
+  function keepTick() {
+    if (inkBusy()) { S.keepTimer = setTimeout(keepTick, 150); return; }
+    S.keepAt = 0;
+    queueSave(); // 断网时它自己留到平板上（留底和带着的本子的那份）
+    keepPending(); // 别的存不上的情形：排着的都留一份（同一份已经留过的不重写）
+    // 排进了队、还没存上：和 flushSave 一样记下从什么时候起没存上（不然排进队到下一次去存之间，看着像全存上了）
+    if (pendingSaves.size && !S.saveTryAt) S.saveTryAt = Date.now();
+  }
+  // 一些活（存上以后写平板上的镜像）放到笔抬起来的时候做，不在一笔中间做
+  function afterInk(fn) {
+    if (inkBusy()) { setTimeout(() => afterInk(fn), 150); return; }
+    fn();
+  }
+  // 刚发现存不上（断网、要访问码）：手上没存的这就排进队、留到平板上，不等下一次停笔或存盘失败。
+  // 发现之前那 1.2 秒里写的一笔，接着离开页面就丢了（测试加速那一批查到的）
+  function keepNow() {
+    if (!S.cfg) return;
+    clearTimeout(S.keepTimer);
+    keepTick();
+  }
+
   function markDirty() {
     S.dirty = true;
+    if (!S.dirtyAt) S.dirtyAt = Date.now();
     updateStatus('未保存');
     clearTimeout(S.saveTimer);
-    S.saveTimer = setTimeout(flushSave, 1200);
+    const max = typeof S.saveMaxWait === 'number' ? S.saveMaxWait : SAVE_MAX_WAIT;
+    // 满了最长等待：抬笔停 SAVE_GAP 再存，一笔接一笔（抬笔不到这么久就落下一笔）时不在两笔之间的空当存——量到 CPU 放慢 4 倍时，
+    // 抬笔那一下就存，30 毫秒后落下的下一笔要晚 50～78 毫秒才落上。这样又连着写满 SAVE_MAX_WAIT，抬笔就存（暂定）
+    const since = Date.now() - S.dirtyAt;
+    S.saveTimer = setTimeout(saveTick, since >= max + SAVE_MAX_WAIT ? 0 : since >= max ? SAVE_GAP : 1200);
+    if (saveStuck()) {
+      if (!S.keepAt) S.keepAt = Date.now();
+      clearTimeout(S.keepTimer);
+      S.keepTimer = setTimeout(keepTick, Date.now() - S.keepAt >= KEEP_MAX ? 0 : KEEP_IDLE);
+    }
   }
 
   // 待保存的页面按「本子#页的键」排队（jobKey）；保存失败的留在队里，翻页后也会继续重试。
   // 每一项：{nb, i（排队时的页码，只给旧服务看）, key（页的键，按它存）, gen（书页：取这一页时这本书更新过几次）, body, page}
   const pendingSaves = new Map();
 
+  // 打开一页时它在存盘队列里还有没存上的：显示的就是队里那一份的页面数据（2026-12-14 修存盘丢字 F4）。
+  // 有页面数据（这次打开页面以后写的）就用它本身，没有（重开后补存的、或别处排的）才按存盘内容新建一份并记回这一项：
+  // 存上以后的版本号、服务合进来的蓝字都落在屏幕上这一份上（原来落在看不见的旧对象上，之后再写会带着旧版本号去存）
   function pageFromQueue(job) {
-    const page = (job.recovered && job.page) || normalizePage(JSON.parse(job.body));
+    const page = job.page || normalizePage(JSON.parse(job.body));
     if (job.key) pageKeys.set(page, job.key);
     if (typeof job.gen === 'number') pageGens.set(page, job.gen);
-    if (job.recovered) job.page = page; // 补存超过八秒才回话时，版本号、冲突处理也要跟上这份已显示的字
+    job.page = page;
     return page;
   }
 
@@ -7112,7 +7302,7 @@
   function leavingSave() {
     queueSave();
     keepPending();
-    flushSave();
+    flushSave(undefined, true); // 页面要被切走：前一份还在路上也照发，等不了它回话（先后由服务按存盘序号认）
   }
 
   // 这一页有改动：排进保存队列（同步，换页前调用）
@@ -7120,33 +7310,74 @@
     if (S.dirty && S.page && S.nb) {
       const key = curKey(), gen = curGen();
       const k = jobKey(S.nb.id, key, S.idx, gen);
-      const job = { nb: S.nb.id, i: S.idx, key, gen, body: JSON.stringify(serializePage()), page: S.page };
+      const job = { nb: S.nb.id, i: S.idx, key, gen, body: JSON.stringify(serializePage()), page: S.page, mg0: mergeGen.get(S.page) || 0, seq: ++saveSeq };
       pendingSaves.set(k, job);
-      if (!S.online) keepUnsaved(k, job);
+      if (!S.online) { keepUnsaved(k, job); carryWrote(job); } // 带着的本子：平板上那份也跟着变，重开还看得到（阶段 2b）
       S.dirty = false;
+      S.dirtyAt = 0;
     }
   }
 
-  async function flushSave(reportNb) {
+  // 同一页同时只有一份存盘在路上（2026-12-14 修存盘丢字 F1、D）：键 → 那一份的 Promise（回话或出错后了结）。
+  // 后来的 flushSave 等它了结，再发队里最新的那份；两份同时在路上时旧的可能后到、整页盖掉新的
+  const saveFlight = new Map();
+  // 存盘序号：每拼一份存盘加一，随请求带给服务（地址参数 seq），同一份重试用同一个号。服务据此认出同一台先发出、后到的旧份，不写它
+  let saveSeq = 0;
+  const SAVE_FLIGHT_WAIT = 5000; // 暂定
+
+  // urgent：页面要被切走（leavingSave），前一份还在路上也不等，照发
+  async function flushSave(reportNb, urgent) {
     clearTimeout(S.saveTimer);
     queueSave();
     let failed = false, stale = '', saveError;
     const cleanup = [];
     const keepTimer = pendingSaves.size ? setTimeout(keepPending, 2000) : null;
     if (pendingSaves.size && !S.saveTryAt) S.saveTryAt = Date.now(); // 从这时起一直没存上（电脑睡了、网断了时请求会挂很久）：见 troubleText
-    for (const [key, job] of Array.from(pendingSaves)) {
-      if (pendingSaves.get(key) !== job) continue;
+    for (const key of Array.from(pendingSaves.keys())) {
       if (replaying.has(key)) { failed = true; continue; }
+      // 这一页前一份还在路上：等它了结（期间队里这一页可能换成了更新的一份、或已经存上），再发队里这时的那份
+      // 前一份一直不回话（连接死了、请求挂住）时最多等 SAVE_FLIGHT_WAIT，过了照发：先后由服务按存盘序号认，翻页、交 AI 也不被它一直挡住
+      const waitFrom = Date.now();
+      while (!urgent && saveFlight.has(key) && Date.now() - waitFrom < SAVE_FLIGHT_WAIT) {
+        await Promise.race([saveFlight.get(key), new Promise((r) => setTimeout(r, SAVE_FLIGHT_WAIT - (Date.now() - waitFrom)))]);
+      }
+      const job = pendingSaves.get(key);
+      if (!job) continue;
+      // 等满了、在路上的还是队里这同一份：不再发一遍（慢网时一份份叠着传，独立审查第二轮查到的）；它回了话自己了结，没回就稍后再看
+      if (!urgent && saveFlight.get(key)?.job === job) { failed = true; continue; }
+      if (replaying.has(key)) { failed = true; continue; }
+      // 离线新建的页、本子还没建到电脑上（临时键绝不发出去），或离线副本开着、已经知道连不上：不去碰网络，留在平板上（阶段 2b）
+      if (isTempJob(job) || offlineNow()) { failed = true; keepUnsaved(key, job); continue; }
       // 首次打开已经等够八秒后可以接着写；同一页的新请求要等旧的补存回来，以免旧字后到。
       if (job.recovered) replaying.add(key);
+      let settle;
+      const flight = new Promise((resolve) => { settle = resolve; });
+      flight.job = job;
+      saveFlight.set(key, flight);
       try {
-        const q = job.key ? '&key=' + encodeURIComponent(job.key) + (typeof job.gen === 'number' ? '&gen=' + job.gen : '') : '';
+        const q = (job.key ? '&key=' + encodeURIComponent(job.key) + (typeof job.gen === 'number' ? '&gen=' + job.gen : '') : '') + (job.seq ? '&seq=' + job.seq : '');
         const r = await api(`/api/page?nb=${encodeURIComponent(job.nb)}&i=${job.i}${q}`, {
           method: 'PUT', body: job.body, headers: { 'Content-Type': 'application/json' }, keepalive: job.body.length < 60000,
         });
         let d = {};
-        try { d = await r.json(); if (job.page && typeof d.rev === 'number') job.page.rev = d.rev; } catch (e) { /* 旧服务 */ }
-        finishQueued(key, job, !d.deleted && !d.unchanged, cleanup); // unchanged：电脑上已经是这一份了（上次其实存上了），不算补存
+        // 版本号只往大里回写：同一页两份的回话先后也可能乱
+        try { d = await r.json(); if (job.page && typeof d.rev === 'number' && d.rev > (job.page.rev || 0)) job.page.rev = d.rev; } catch (e) { /* 旧服务 */ }
+        // stale：这是先发出的旧份、后到了，服务没写它（更新的那份已经存过）：不回写版本号、不写平板镜像、不算存上。
+        // 队里这一页却还是这一份（同一页排成了两个键，比如书原地更新、改了名）：电脑上已经有这台后来存的那份，不拿这份旧的去盖它；
+        // 手上还有这一页就照手上的重拼一份再存（不丢东西），没有就算办完了（独立审查查到的）
+        if (d.stale && pendingSaves.get(key) === job) { if (job.page) saveAgain(key, job); else finishQueued(key, job, false, cleanup); continue; }
+        const both = !d.stale && d.merged && d.page && typeof d.page === 'object' ? d.page : null; // 两边各加了东西、服务合在一起存了（阶段 3）
+        if (both) absorbMerged(key, job, both);
+        // 合之前拼的那份（和合并那次存盘同时在路上）后到、直接覆盖了合好的：照手上这份再存一次，别处的蓝字不丢
+        else if (job.page && !d.stale && !d.deleted && !d.unchanged && (mergeGen.get(job.page) || 0) > (job.mg0 || 0) && (!pendingSaves.has(key) || pendingSaves.get(key) === job)) saveAgain(key, job);
+        finishQueued(key, job, !d.stale && !d.deleted && !d.unchanged, cleanup); // unchanged：电脑上已经是这一份了（上次其实存上了），不算补存
+        // 带着的本子：存上的那份连新版本号记进平板（阶段 2b）。队里这一页已经有更新的一份（这一份在路上时又写了字、或合好后重排了）时不写：
+        // 那样会拿这份旧的盖掉平板上更新的（修存盘丢字 D）；更新的那份存上时自己会写
+        // 写镜像要整页拼一次、写一次（大页时几十毫秒）：放到笔抬起来时做（修存盘丢字 F3，量到回话落在一笔中间时这一笔会卡），到时队里又有了更新的一份就不写
+        if (!d.stale && !d.deleted && typeof d.rev === 'number' && !pendingSaves.has(key)) {
+          const wrote = both ? Object.assign({}, job, { body: JSON.stringify(both) }) : job, rev = d.rev, savedKey = typeof d.key === 'string' ? d.key : '';
+          afterInk(() => { if (!pendingSaves.has(key)) carryWrote(wrote, rev, savedKey); });
+        }
         // 书页：服务说了实际存到的键和这本现在更新过几次（书在这一页取来以后更新过，键换成了新版里的）。这份页面数据记下新的，之后按新的存
         const k = typeof d.key === 'string' && d.key ? d.key : job.key;
         if (job.page && k && typeof d.gen === 'number') { pageKeys.set(job.page, k); pageGens.set(job.page, d.gen); }
@@ -7168,13 +7399,17 @@
           failed = true;
           keepUnsaved(key, pendingSaves.get(key));
         }
-      } finally { if (job.recovered) replaying.delete(key); }
+      } finally {
+        if (job.recovered) replaying.delete(key);
+        if (saveFlight.get(key) === flight) saveFlight.delete(key);
+        settle();
+      }
     }
     if (!pendingSaves.size) clearTimeout(keepTimer);
     if (stale) staleOrder(stale);
     if (failed) {
       updateStatus('保存失败，稍后重试');
-      S.saveTimer = setTimeout(flushSave, 5000);
+      S.saveTimer = setTimeout(saveTick, 5000);
     } else {
       if (!pendingSaves.size) S.saveTryAt = 0;
       updateStatus(S.dirty ? '未保存' : '已保存');
@@ -7184,9 +7419,56 @@
     return saveError;
   }
 
+  // 存页时服务说「两边各加了东西，合在一起存了」（2026-12-13 第四步第一批阶段 3）：别处落下的蓝字、读法、看全文记下的去向
+  // 收进手上这份（m 是服务合好的整页）。这次发出以后又写的字还在手上，不动。之后又排着的、甚至已经发出去的那一份是合之前拼的，
+  // 带着旧版本号、又是这台写的，服务会直接拿它覆盖，别处的蓝字就丢了：所以照手上这份（合好的加上后来写的）重新排一份，接着存
+  function absorbMerged(key, job, m) {
+    const page = job.page;
+    if (!page) return; // 补存的那份没显示过（重开后还没翻到）：之后打开时从电脑取，就是合好的
+    const mine = new Map(page.ai.map((a) => [a && a.id, a]));
+    let added = 0;
+    for (const a of Array.isArray(m.ai) ? m.ai : []) {
+      if (!a || !a.id) continue;
+      const have = mine.get(a.id);
+      if (!have) { page.ai.push(a); added++; } else if (a.moved && !have.moved) { have.moved = a.moved; delete have.spread; }
+    }
+    if (Array.isArray(m.reads)) {
+      let sent = null;
+      try { sent = JSON.stringify(JSON.parse(job.body).reads || []); } catch (e) { /* 拼不出：按条补 */ }
+      if (sent !== null && JSON.stringify(page.reads) === sent) page.reads = m.reads;
+      else {
+        const seen = new Set(page.reads.map((r) => JSON.stringify(r)));
+        for (const r of m.reads) if (!seen.has(JSON.stringify(r))) page.reads.push(r);
+      }
+    }
+    const here = page === S.page;
+    if (m.mg === true && !page.mg) { if (here) ensureMargin(); else page.mg = true; }
+    if (typeof m.h === 'number' && m.h > (page.h || 0)) {
+      page.h = m.h;
+      if (here) { S.storedH = Math.max(S.storedH || 0, m.h); S.pageH = Math.max(S.pageH, m.h); }
+    }
+    if (typeof m.lastSent === 'number' && m.lastSent > (page.lastSent || 0)) page.lastSent = m.lastSent;
+    mergeGen.set(page, (mergeGen.get(page) || 0) + 1);
+    saveAgain(key, job);
+    if (here) renderAI();
+    redrawAll();
+    if (added) (job.recovered ? unsavedToast : toast)('这一页在别处有了新的蓝字，已和你新写的合在一起', 5000);
+  }
+
+  // 合过几次（页面数据 → 次数）：存盘队列里每一份记着拼它时是第几次（mg0），回话到了据此认出合之前拼的
+  const mergeGen = new WeakMap();
+  function saveAgain(key, job) {
+    const page = job.page;
+    const again = { nb: job.nb, i: job.i, key: job.key, gen: job.gen, body: JSON.stringify(serializePage(page)), page, mg0: mergeGen.get(page) || 0, seq: ++saveSeq };
+    pendingSaves.set(key, again);
+    if (keptHere.has(key)) keepUnsaved(key, again);
+    clearTimeout(S.saveTimer);
+    S.saveTimer = setTimeout(saveTick, 300);
+  }
+
   // 只有能在平板上留字时才换提示，无痕模式、空间不够或旧服务仍提醒别刷新。
   function troubleText() {
-    if (!S.cfg) return ''; // 还没连上过：打开时的提示另有
+    if (!S.cfg) return S.bootWait ? '连不上电脑' : ''; // 还没连上过：打开时的提示另有；开过「出门也能用」的在等电脑时说连不上（见 init）
     const unsaved = S.dirty || pendingSaves.size > 0;
     if (!S.online) {
       if (!unsaved) return '连不上电脑';
@@ -7210,6 +7492,7 @@
       if (job.page && job.page === S.page) {
         if (S.undos) S.undos.delete(pageKey());
         S.dirty = false;
+        S.dirtyAt = 0;
         S.undo = [];
         setTimeout(() => reopenPage(job.key), 0);
       }
@@ -7357,6 +7640,7 @@
     S.nbList = list;
     S.folders = Array.isArray(fl.folders) ? fl.folders : [];
     S.top = Array.isArray(fl.top) ? fl.top : null;
+    carryList(); // 带着走：侧边栏存一份，离线时照它列（阶段 2b）
     renderNbList();
     setNbTitle();
     return S.nbList;
@@ -7677,7 +7961,13 @@
       row.appendChild(tag);
     }
     row.appendChild(acts);
-    row.addEventListener('click', () => openNotebook(nb.id, 0));
+    // 离线时没带着的本子（阶段 2b）：灰着，点了说一句，不去打开
+    const away = !S.online && S.cfg && carryOn() && !CARRY.have.has(nb.id);
+    if (away) row.classList.add('nb-away');
+    row.addEventListener('click', () => {
+      if (away && !S.online) { toast('这一本没带着走，连上电脑才能打开', 4000); return; }
+      openNotebook(nb.id, 0);
+    });
     if (nbMenuItems(nb).length) {
       const more = document.createElement('button');
       more.className = 'nb-more';
@@ -7753,6 +8043,7 @@
 
   // 点一本「⋯」菜单里的「放进文件夹…」：在「⋯」下面弹出一个小列表——现有的各个文件夹（它在的那个打 ✓）、「移出文件夹」（在文件夹里时才有）、「新建文件夹…」
   function openFolderPick(nb, anchor) {
+    if (needPc()) return; // 离线时做不了（阶段 2b）：按钮照旧在，点了说「连上电脑才能用」
     $('#targetPick').hidden = true;
     const box = $('#folderPick'), list = $('#folderPickList'), inF = folderOfNb(nb.id);
     list.innerHTML = '';
@@ -7818,6 +8109,8 @@
     if (own) out.push(['rename', '改名…', 'actRename', () => renameNotebook(nb)]);
     if (!pushNb(nb)) out.push(['copy', '复制这本…', 'actCopyNb', () => openCopy('nb', nb)]);
     out.push(['pad', '存到平板…', 'actToPad', () => openPadAsk(nb)]);
+    // 带着走（阶段 2b）：离线副本开着时才有；只记在这台平板上
+    if (carryOn() && !isTempNb(nb.id)) out.push(['carry', carryPinned(nb.id) ? '不再带着走' : '带着走', 'actCarry', () => toggleCarry(nb)]);
     if (cur && S.nb.savePdf) out.push(['save', '存回 PDF', 'actSavePdf', () => savePdf()]);
     if (own) out.push(['delete', '删除这本…', 'actDelete', () => deleteNotebook(nb)]);
     return out;
@@ -8099,6 +8392,7 @@
   function listDrop(L) {
     const at = L.at, o = L.o, home = L.home;
     if (!at || !home) return false;
+    if (needPc()) return false; // 离线时挪不了（阶段 2b）：回到原处
     const fname = (fid) => ((S.folders || []).find((f) => f.id === fid) || {}).name || '';
     if (at.kind === 'into' && !fname(at.fid)) return false;
     const was = (o.nb && drawerOrder().holder.get(o.id)) || '', moved = at.kind === 'into' || at.into !== was;
@@ -8121,6 +8415,7 @@
   }
   // 「⋯」里的「上移」「下移」：和同一层里上一个（dir 为 -1）、下一个换位置；挪完在它的新位置旁边重新打开菜单，可以接着点
   async function nbStep(nb, dir) {
+    if (needPc()) return; // 离线时做不了（阶段 2b）：按钮照旧在，点了说「连上电脑才能用」
     const O = drawerOrder(), into = O.holder.get(nb.id) || '', lst = into ? O.inF.get(into) || [] : O.top, k = lst.indexOf(nb.id), j = k + dir;
     if (k < 0 || j < 0 || j >= lst.length) return;
     const rest = lst.filter((i) => i !== nb.id), after = dir < 0 ? (rest[j - 1] || '') : lst[j];
@@ -8154,6 +8449,7 @@
 
   // 新建文件夹：起个名字（和新建本子一样，在一张卡片里写）；nb 给了就顺手把它放进去
   async function newFolder(nb) {
+    if (needPc()) return; // 离线时做不了（阶段 2b）：按钮照旧在，点了说「连上电脑才能用」
     const name = await askName('新建文件夹', '', '新建文件夹');
     if (name === null) return;
     try {
@@ -8165,6 +8461,7 @@
   }
 
   async function renameFolder(f) {
+    if (needPc()) return; // 离线时做不了（阶段 2b）：按钮照旧在，点了说「连上电脑才能用」
     const name = await askName('文件夹改名', f.name, '改名');
     if (name === null || name === f.name) return;
     try { await folderOp('/api/folders/rename', { id: f.id, name }); } catch (e) { toast('无法修改：' + e.message, 4000); return; }
@@ -8174,6 +8471,7 @@
 
   // 删非空文件夹前问一句；删了以后里面的本子回到外面，本子本身不动
   async function deleteFolder(f) {
+    if (needPc()) return; // 离线时做不了（阶段 2b）：按钮照旧在，点了说「连上电脑才能用」
     const n = f.items.length; // 服务给抽屉的列表只含还在的本子
     if (n && !(await askLocal({ yes: '删除文件夹', text: `删除文件夹「${f.name}」？\n里面的 ${n} 本回到外面，本子本身不动。` }))) return;
     try { await folderOp('/api/folders/delete', { id: f.id, onlyEmpty: !n }); }
@@ -8209,6 +8507,7 @@
   // 只在本地（不发给 AI）：在「这本发往」的列表里选（最下面那一项），选一个对话就取消。
   // 发送、整本发送都在平板上先拦下（服务端也拦）；设置记在电脑上
   async function setLocal(nb, on) {
+    if (needPc()) return false; // 离线时做不了（阶段 2b）
     if (!nb) return false;
     try {
       await api('/api/notebook/setting', { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -8244,6 +8543,7 @@
       return;
     }
     S.nb = info;
+    carryOpened(id); // 带着走：记进最近开过的，连着电脑就在后台存一份（阶段 2b）
     updateCheck(); // 「AI」按钮换成这一本的样子（这本交过、还没走完的那一轮；只在本地）
     S.page = null; // 别把上一本的页当成这一本的相邻页
     flowReset();
@@ -8327,8 +8627,10 @@
     } else {
       const key = pageKey();
       const k = jobKey(S.nb.id, keyAt(S.nb, i), i, nbGen(S.nb));
-      if (pendingSaves.get(k)?.recovered) {
-        // 补存仍在路上，继续写要接在平板留下的那几笔之后。等底图期间也有可能已经存好或另存。
+      if (pendingSaves.get(k)) {
+        // 这一页有没存上的（存不上在重试、断网、补存仍在路上）：以存盘队列里那份为准，连着网和断网都一样，
+        // 继续写要接在它后面（2026-12-14 修存盘丢字 F4；原来只对补存的这样，普通的从电脑取，没存上的字被旧页换掉）。
+        // 等底图期间也有可能已经存好或另存：那时从电脑取
         const nb = S.nb;
         img = await loadBgImage(nb, i);
         if (key !== pageKey()) return;
@@ -8471,6 +8773,7 @@
   }
 
   async function toggleCompare() {
+    if (needPc()) return; // 离线时做不了（阶段 2b）：按钮照旧在，点了说「连上电脑才能用」
     const pc = pageChange();
     if (!pc || pc.old === null || pc.old === undefined) return;
     const key = pageKey();
@@ -8494,6 +8797,7 @@
 
   // 改名：自己建的本子、推送本子改标题；导入的书连 PDF 文件一起改名，笔迹跟着走
   async function renameNotebook(target) {
+    if (needPc()) return; // 离线时做不了（阶段 2b）：按钮照旧在，点了说「连上电脑才能用」
     const nb = target || S.nb;
     if (!nb || !ownNb(nb)) return;
     const title = await askName('本子改名', nb.title, '改名');
@@ -8502,6 +8806,7 @@
       await flushSave();
       const res = await (await api('/api/notebook/rename', { method: 'POST', body: JSON.stringify({ nb: nb.id, title }),
         headers: { 'Content-Type': 'application/json' } })).json();
+      carryRenamed(nb.id, res.id); // 带着走的标记跟着新名字（阶段 2b）
       await loadNotebooks();
       if (S.nb && nb.id === S.nb.id) await openNotebook(res.id, S.idx); // 改的是正开着的这本
       toast(`已改名为「${res.title}」`, 2500);
@@ -8511,6 +8816,7 @@
   }
 
   async function deleteNotebook(target) {
+    if (needPc()) return; // 离线时做不了（阶段 2b）：按钮照旧在，点了说「连上电脑才能用」
     hideMenu();
     // pad：没有电脑上原文件的本子（自己建的、推送本子），确认的话里不说文件
     const nb = target || S.nb, pad = nb && !nb.id.startsWith('book:');
@@ -8531,6 +8837,7 @@
 
   // 存回 PDF：手写和 AI 的批注作为标准 PDF 批注写进原文件（电脑上先留底，存完能撤回；再存时替换上次写的）
   async function savePdf() {
+    if (needPc()) return; // 离线时做不了（阶段 2b）：按钮照旧在，点了说「连上电脑才能用」
     const nb = S.nb;
     if (!nb || !nb.savePdf) return;
     if (!nb.saved) {
@@ -8564,6 +8871,7 @@
   }
 
   async function updateBook() {
+    if (needPc()) return; // 离线时做不了（阶段 2b）：按钮照旧在，点了说「连上电脑才能用」
     const nb = S.nb;
     if (!nb || nb.kind !== 'book') return;
     // 只有原文件真要先转换的（PPT、Word 等）才说要等（阶段 D2 修的：原来 PDF 也这么说）
@@ -8587,6 +8895,7 @@
   // 不需要 Claude 在场；撤回后服务给改它的那个对话送一条简短的消息。
 
   async function undoEdit() {
+    if (needPc()) return; // 离线时做不了（阶段 2b）：按钮照旧在，点了说「连上电脑才能用」
     const nb = S.nb;
     if (!nb || nb.kind !== 'book' || S.undoing) return;
     let u;
@@ -8765,7 +9074,12 @@
       img.loading = 'lazy';
       img.draggable = false; // 按住拖是换页序（dragThumb），不是把图片拖出去
       img.alt = `第 ${i + 1} 页`;
-      img.src = `/api/thumb?nb=${encodeURIComponent(S.nb.id)}&i=${i}&${TOKEN ? 'd=' + encodeURIComponent(TOKEN) : 'k=' + encodeURIComponent(CODE)}&t=${S.thumbVer || 0}`;
+      if (!S.online && S.cfg && carryOn()) { // 离线：缩略图没带着，留个和这一页一样比例的空白（阶段 2b）
+        d.classList.add('th-off');
+        img.hidden = true;
+        const sz = (S.nb.sizes || [])[i];
+        d.style.aspectRatio = `${W} / ${(sz && sz.h) || SCRATCH_H}`;
+      } else img.src = `${API_BASE}/api/thumb?nb=${encodeURIComponent(S.nb.id)}&i=${i}&${TOKEN ? 'd=' + encodeURIComponent(TOKEN) : 'k=' + encodeURIComponent(CODE)}&t=${S.thumbVer || 0}`;
       // 页码后面的小字：书里插进去的空白页写「空白」，PPT 的隐藏页写「隐藏页」（以前写在 style.css 的 content 里，英文界面换不了；阶段 E 挪到这里，i18n.js 照常换）
       const label = document.createElement('span');
       label.textContent = String(i + 1);
@@ -8845,6 +9159,7 @@
   // 先存好手上的字，还有没存上的就不挪：存页是按页码存的，先挪了页，没存上的那份之后会存到别的页上。
   // 挪完眼前还是同一页（按页的键跟着走），页码跟着变；提示带「撤销」（挪回原位）
   async function movePage(from, to, undone) {
+    if (needPc()) return; // 离线时做不了（阶段 2b）：按钮照旧在，点了说「连上电脑才能用」
     const nb = S.nb, info = nb && nb.pageInfo;
     if (!nb || !info || !info[from] || S.replay || S.compare) return;
     const key = info[from].key;
@@ -8911,9 +9226,13 @@
 
   async function addPageAfter(orient) {
     if (!S.nb) return;
+    if (offlineNow()) { await offlineInsert(orient); return; } // 离线：先在平板上加，连上后建到电脑上（阶段 2b）
+    // 离线副本开着时带上操作编号：这一次连不上（请求可能其实到了电脑）转成离线插页时用同一个编号，重放不会多建一页
+    const opId = carryOn() && !isTempNb(S.nb.id) && !isTempKey(curKey()) ? newOpId() : undefined;
     try {
+      if (isTempNb(S.nb.id) || isTempKey(curKey())) throw new TypeError('offline'); // 插在还没建到电脑上的页后面：照离线的办
       // afterKey：眼前这一页的键（2026-11-17），页序在别处改过时服务照样插在它后面
-      const res = await pageOp('/api/page/insert', { nb: S.nb.id, after: S.idx, orient, afterKey: curKey() || undefined });
+      const res = await pageOp('/api/page/insert', { nb: S.nb.id, after: S.idx, orient, afterKey: curKey() || undefined, op: opId });
       S.nb = res.notebook;
       flowReset(); // 页号变了
       queueSave();
@@ -8921,7 +9240,10 @@
       S.thumbVer = Date.now();
       await openPage(res.page);
       toast(`已在第 ${res.page} 页后加了一张空白页`, 2000);
-    } catch (e) { toast('无法添加：' + e.message, 4000); }
+    } catch (e) {
+      if (e instanceof TypeError && (carryOn() || store.get('offOps', false)) && S.nb) { await offlineInsert(orient, opId); return; } // 这一次连不上：照离线的办
+      toast('无法添加：' + e.message, 4000);
+    }
   }
 
   // 左上角和顶栏上的「加页」：在这一页后面加一张和它同方向的空白页（这一页横着——转过的算转过以后——就加横版，否则竖版），
@@ -8948,6 +9270,7 @@
   }
 
   async function deletePage() {
+    if (needPc()) return; // 离线时做不了（阶段 2b）：按钮照旧在，点了说「连上电脑才能用」
     if (!S.nb) return;
     if (S.nb.pages <= 1) { toast('无法删除最后一页'); return; }
     // 先记住正在删的页；提示条和抽屉都按键还原，页序变了也不会还原错。
@@ -8967,6 +9290,7 @@
   }
 
   async function restorePage(nb, key) {
+    if (needPc()) return; // 离线时做不了（阶段 2b）：按钮照旧在，点了说「连上电脑才能用」
     try {
       const res = await pageOp('/api/page/restore', { nb, key });
       ownDeleted.delete(key);
@@ -8983,6 +9307,7 @@
   }
 
   async function showHidden() {
+    if (needPc()) return; // 离线时做不了（阶段 2b）：按钮照旧在，点了说「连上电脑才能用」
     const box = $('#hiddenList');
     if (!box.hidden) { box.hidden = true; return; }
     const nb = S.nb.id;
@@ -9023,7 +9348,18 @@
     try {
       const body = { title, paper: $('#newNbPaper').value };
       if (fid) body.folder = fid;
-      const info = await pageOp('/api/notebook/new', body);
+      let info;
+      if (carryOn()) body.op = newOpId(); // 这一次连不上转成离线新建时用同一个编号，重放不会多建一本
+      try {
+        if (offlineNow()) throw new TypeError('offline');
+        info = await pageOp('/api/notebook/new', body);
+      } catch (e) {
+        if (!(e instanceof TypeError && carryOn())) throw e;
+        // 离线（或这一次连不上）：先在平板上建，连上后建到电脑上（阶段 2b）
+        const op = await offlineNewNotebook(title, body.paper, fid, body.op);
+        if (!op) return;
+        info = { id: op.nb, title, folder: fid && (S.folders || []).some((f) => f.id === fid) ? fid : '' };
+      }
       $('#newNb').hidden = true;
       S.newNbIn = '';
       if (info.folder) setFolded(info.folder, false); // 收着的文件夹展开：抽屉里看得到新建的那本
@@ -9194,6 +9530,7 @@
 
   // kind：'nb' 整本（nb 是抽屉列表里那一本）、'page' 眼前这一页
   function openCopy(kind, nb) {
+    if (needPc()) return; // 离线时做不了（阶段 2b）：按钮照旧在，点了说「连上电脑才能用」
     if (kind === 'nb' && (!nb || pushNb(nb))) return;
     if (kind === 'page') {
       if (!S.nb || !S.page) return;
@@ -9298,6 +9635,7 @@
   }
 
   async function openImport() {
+    if (needPc()) return; // 离线时做不了（阶段 2b）：按钮照旧在，点了说「连上电脑才能用」
     hideMenu();
     toggleDrawer(false);
     await refreshSessions();
@@ -9517,6 +9855,7 @@
   }
 
   async function uploadPdf(file) {
+    if (needPc()) return; // 离线时做不了（阶段 2b）：按钮照旧在，点了说「连上电脑才能用」
     if (!file) return;
     $('#importSheet').hidden = true; // 先关面板，提示才看得见
     toast(importingText(file.name), 180000);
@@ -9556,10 +9895,12 @@
       startRound(res.id, nbId, res.target); // 「AI」按钮变成「已发送」
       sentNotice(`已把 ${res.pages} 页发给「${sentName(res)}」`, 3000);
       catchUpSend(res.id);
+      return true;
     } catch (e) {
       if (e.data?.onceGone) finishOnce(choice);
-      if (!choice && e.status === 410 && (await refreshSessions(), targetGone(retry))) return;
+      if (!choice && e.status === 410 && (await refreshSessions(), targetGone(retry))) return e;
       sendFailed(e);
+      return e;
     } finally {
       earlyRoundEvents.length = 0;
       S.sending = false;
@@ -9575,6 +9916,11 @@
     lassoOff();
     if (!S.page || S.sending || S.checking) return;
     if (localBlocked()) return;
+    // 连不上电脑，或这一页、这本是离线新建、还没建到电脑上的：先排着，连上后自动交（2026-12-13 第四步第一批阶段 3）
+    if ((!S.online || isTempNb(S.nb.id) || isTempKey(curKey())) && canQueueSend()) {
+      if (!only?.size && !S.page.strokes.some((s) => !s.erasedAt) && !(S.page.ai || []).some((a) => !a.erasedAt)) { toast('这一页还没写字'); return; }
+      return queueSend(only);
+    }
     S.checking = true;
     try {
       const page = S.page, choice = currentOnce();
@@ -9854,7 +10200,7 @@
     const vw = document.documentElement.clientWidth, vh = document.documentElement.clientHeight;
     const w = Math.min(560, vw - 32), L = (vw - w) / 2, R = L + w;
     let top = TOP_SAFE + 8, bottom = vh - 12;
-    for (const sel of ['#chipRow', '#bar', '#verchip', '#trouble', '#offerBar', '#tools']) {
+    for (const sel of ['#chipRow', '#bar', '#verchip', '#trouble', '#awayTip', '#sendQ', '#offerBar', '#tools']) {
       const e = $(sel);
       if (!e || e.hidden || !e.getClientRects().length) continue;
       const r = e.getBoundingClientRect();
@@ -9982,7 +10328,9 @@
       row.className = 'cq';
       const t = document.createElement('div');
       t.className = 'q';
-      t.textContent = `${c.questions.length > 1 ? k + 1 + '. ' : ''}${q.question}`;
+      // AI 没写问题时服务给的缺省问话（server.py CONFIRM_ASK）是界面的话：英文界面跟着翻译（这一块别的字是 AI 写的，i18n.js 不换）
+      const ask = q.question === CONFIRM_ASK && window.InkLang ? window.InkLang.t(q.question) : q.question;
+      t.textContent = `${c.questions.length > 1 ? k + 1 + '. ' : ''}${ask}`;
       if (fixing) t.setAttribute('data-lang-keep', '');
       row.appendChild(t);
       if (q.img) {
@@ -10723,6 +11071,8 @@
     if (S.padAsk && S.padAsk.online !== S.online) openPadAsk(S.padAsk.nb);
     tr.hidden = !msg;
     placeToast();
+    placeAwayTip();
+    if (SENDQ.list.length) renderSendQ(); // 排着交给 AI 的那一条（阶段 3）：连上、断开时那句话跟着变，排在这一句下面
     if (was !== tr.hidden) placeQ(); // 出问题时那一句出来、收起：顶上的卡片跟着让开
   }
 
@@ -10738,6 +11088,7 @@
     $('#pairUrl').textContent = 'http://127.0.0.1' + (location.port ? ':' + location.port : '') + '/qr';
     $('#locked').hidden = false;
     $('#codeInput').value = CODE || '';
+    keepNow(); // 存不上了：手上没存的这就留到平板上
   }
 
   function bindUI() {
@@ -10748,6 +11099,9 @@
     $('#toolsUndo').addEventListener('click', undo);
     $('#toolsRedo').addEventListener('click', redo);
     $('#check').addEventListener('click', () => check());
+    // 离线时点「AI」排着的那一条（阶段 3）：列出排着哪几页、收起；没交成的那一项再交一次
+    $('#sendQMore').addEventListener('click', () => { SENDQ.open = !SENDQ.open; renderSendQ(); });
+    $('#sendQRetry').addEventListener('click', () => sendQueued(true));
     $('#barCheck').addEventListener('click', () => check());
     // 「AI」旁边的回答长短开关（右下角那一条、顶栏上各一个）：点开小单子，点一行换成那一档。单子里的行：手掌、手环碰到不算
     for (const id of ['#sizeBtn', '#barSize']) $(id).addEventListener('click', (e) => { e.stopPropagation(); openSizePick(e.currentTarget); });
@@ -10927,6 +11281,7 @@
 
     $('#pdfFile').addEventListener('change', (e) => { uploadPdf(e.target.files[0]); e.target.value = ''; });
     $('#codeInput').addEventListener('input', () => { $('#codeErr').hidden = true; });
+    $('#awayTipClose').addEventListener('click', closeAwayTip);
     $('#codeOk').addEventListener('click', () => {
       const code = $('#codeInput').value.trim();
       if (!code) {
@@ -11081,6 +11436,1062 @@
     window.addEventListener('pagehide', leavingSave);
   }
 
+  // ------------------------------------------------------------ 离线副本和「出门也能用」的提示（2026-12-13 第四步第一批阶段 2a）
+
+  const SHELL_CACHE = 'ink-shell'; // 离线副本的缓存名都以它开头（static/sw.js）
+  const SHELL_META = 'ink-shell-meta'; // 其中不随版本换的那一个：启动状况、起不来过的版本（static/sw.js 的 META）
+  const isLoopback = (host) => ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(host);
+
+  // 清掉这台平板上的离线副本：注销 Service Worker、删掉它的缓存。服务那边的开关、「出门也能用」关了时都走这里。
+  // 带着走的本子副本也在这里一起清（阶段 2b，clearCarry）。没存上的字（IndexedDB inkthink-unsaved）、离线新建还没重放的页不动
+  async function clearOffline() {
+    try {
+      if (navigator.serviceWorker) for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister();
+      if (window.caches) for (const k of await caches.keys()) if (k.startsWith(SHELL_CACHE)) await caches.delete(k);
+    } catch (e) { /* 存储用不了：本来也没有离线副本 */ }
+    await clearCarry(); // 带着走的本子副本（阶段 2b）：镜像清掉；离线时新建、还没重放的页和本子留着
+  }
+
+  // 按 /api/config 的 away 登记或注销离线副本。登记的条件：开着「出门也能用」，并且页面就是从页面地址或出门地址打开的；
+  // 别的情形（没开；局域网的 http 地址；电脑本机 127.0.0.1、localhost）一律不登记，已经登记过的注销、清掉缓存。
+  // away.reset 和这台记着的上一次不一样（二维码页上点了「让平板清掉离线副本」）：打开时（opening）清掉、重新打开这一页（返回 'reload'），
+  // 重新打开时重新登记；开着页面时连上读到的不在这时清，留到下次打开。第一次见到只记下、不清。只在和页面同一个地址连着时才清（这时重新打开取得到网上那一版；只连得上出门地址时
+  // 清了，页面地址又打不开，就什么都没有了），换回来以后再清
+  async function syncShell(opening) {
+    const a = (S.cfg && S.cfg.away) || null;
+    // 没开「出门也能用」时平板上不多存一个字节（默认不变）：只在开着时记下，关了就删掉以前记的
+    if (a) store.set('away', a);
+    else { try { localStorage.removeItem('inkthink.away'); } catch (e) { /* 隐私模式 */ } }
+    if (!navigator.serviceWorker || !window.caches) return null;
+    try {
+      if (!a || ![a.page, a.alt].includes(location.origin)) {
+        if ((await navigator.serviceWorker.getRegistrations()).length || (await caches.keys()).some((k) => k.startsWith(SHELL_CACHE))) await clearOffline();
+        return null;
+      }
+      const seen = store.get('awayReset', null);
+      if (seen === null) store.set('awayReset', a.reset);
+      else if (seen !== a.reset && !API_BASE && opening) { // 开着页面时（断了又连上）不清：留到下次打开，清完重新打开这一页
+        store.set('awayReset', a.reset); // 先记下再清：清完重新打开时不再清一遍
+        await clearOffline(); // 连同「起不来过」的记录一起清：服务那边让清，就从头再来
+        location.reload();
+        return 'reload';
+      }
+      // 这一版在这台平板上从离线副本起不来过（static/sw.js 的 giveUp 记在 META 里）：不再登记，等上线了新的一版
+      const meta = await (await caches.open(SHELL_META)).match('/__ink_shell_meta').then((r) => (r ? r.json() : {})).catch(() => ({}));
+      if (S.cfg.shell && (meta.bad || []).includes(S.cfg.shell)) {
+        for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister();
+        for (const k of await caches.keys()) if (k.startsWith(SHELL_CACHE) && k !== SHELL_META) await caches.delete(k);
+        return null;
+      }
+      const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' });
+      reg.update().catch(() => { /* 连不上页面地址：接着用现有的这一版 */ });
+      S.shellReg = reg;
+    } catch (e) { /* 登记不上（存储用不了、证书不认……）：照旧在线用 */ }
+    return null;
+  }
+
+  // 连上电脑时（刚打开以外，比如断了又连上）再看一次 away：「出门也能用」关了就注销；开关变了留到下次打开再清（见 syncShell）
+  async function refreshAway() {
+    if (!S.cfg) return;
+    try { const d = await (await api('/api/config')).json(); S.cfg.away = d.away; S.cfg.shell = d.shell; } catch (e) { return; }
+    syncShell(false);
+  }
+
+  // 没补存的字还有几页（这台平板、这个地址的 inkthink-unsaved）
+  async function unsavedCount() {
+    try { return (await unsavedTransaction('readonly', (pages) => unsavedRequest(pages.count()))) || 0; } catch (e) { return 0; }
+  }
+
+  // 打开以后的两句提示（一次只出一句，点「不再提示」这台设备上就不再出）：
+  // ① 开着「出门也能用」、页面却是从别的地址（局域网 http）打开的：有新地址，换之前先等没存上的字补存完；给新地址（不带访问码，
+  //    新地址要重新配对一次）。电脑本机（127.0.0.1、localhost）上打开的不提示（页面地址本身就是本机名时除外，那是测试）。
+  // ② 离线副本登记上了、但不是从主屏幕图标打开的：添加到主屏幕，出门没网也能打开（Safari 标签页里的网站数据可能被系统清掉）
+  async function showAwayTips() {
+    const a = S.cfg && S.cfg.away;
+    if (!a) return;
+    if (![a.page, a.alt].includes(location.origin) && !store.get('tipMoveOff', false)) {
+      if (isLoopback(location.hostname) && !isLoopback(new URL(a.page).hostname)) return;
+      const n = await unsavedCount();
+      showAwayTip('move', n ? `「出门也能用」已开启，草稿纸有了新地址。请先等这台平板上没存上的 ${n} 页存完再换过去，新地址要重新扫码配对一次：`
+        : '「出门也能用」已开启，草稿纸有了新地址。请先等没存上的字存完再换过去，新地址要重新扫码配对一次：', a.page + '/');
+      return;
+    }
+    if (!S.shellReg || store.get('tipHomeOff', false)) return;
+    const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+    if (standalone) return;
+    // 等离线副本装好（装不上的——比如这一版起不来过——不提示）
+    const ok = await Promise.race([navigator.serviceWorker.ready.then(() => true), new Promise((r) => setTimeout(() => r(false), 30000))]);
+    if (ok && !store.get('tipHomeOff', false) && $('#awayTip').hidden) showAwayTip('home', '添加到主屏幕，出门没网也能打开：点 Safari 的分享按钮，再点「添加到主屏幕」');
+  }
+
+  function showAwayTip(kind, msg, link) {
+    const tip = $('#awayTip'), a = $('#awayTipLink');
+    tip.dataset.kind = kind;
+    $('#awayTipMsg').textContent = msg;
+    $('#awayTipClose').textContent = kind === 'carry' ? '知道了' : '不再提示'; // 没带全那句（阶段 2b）只是收起，下次没带全照样说
+    a.hidden = !link;
+    if (link) { a.href = link; a.textContent = link; }
+    tip.hidden = false;
+    placeAwayTip();
+    placeQ();
+  }
+
+  // 出问题那一句（#trouble）也在时，排到它下面
+  function placeAwayTip() {
+    const tip = $('#awayTip'), tr = $('#trouble');
+    tip.style.top = '';
+    if (tip.hidden || tr.hidden) return;
+    const r = tr.getBoundingClientRect();
+    if (r.height) tip.style.top = Math.round(r.bottom + 8) + 'px';
+  }
+
+  function closeAwayTip() {
+    const tip = $('#awayTip');
+    if (tip.dataset.kind !== 'carry') store.set(tip.dataset.kind === 'move' ? 'tipMoveOff' : 'tipHomeOff', true);
+    tip.hidden = true;
+    placeQ();
+  }
+
+  // ------------------------------------------------------------ 带着走的本子：离线打开、写、新建页和本子（2026-12-13 第四步第一批阶段 2b）
+  //
+  // 只在离线副本开着时（carryOn：开着「出门也能用」、页面从页面地址或出门地址打开、Service Worker 登记上了）才往平板多存东西；
+  // 没开时不开这个库、不写这些 localStorage 键，什么都和以前一样。
+  // 带着的：最近开过的 CARRY_RECENT 本，加上「⋯」里标了「带着走」的（标记只记在这台平板上）。存在 IndexedDB inkthink-offline 里，
+  // 按数据编号（dataId）分开：nb（本子信息）、page（每页的页面数据）、blob（文档页、推送页的底图，AI 放上来的图）、meta（侧边栏的本子和文件夹），
+  // 这四样只是电脑上那份的镜像，退路（clearOffline）整个清掉。
+  // 用户的笔迹只认两处：inkthink-unsaved（没补存的字，照以前的路子）和 ops（离线时插的页、建的本子，连上后按顺序重放）。
+  // 离线插的页、建的本子先用临时的键（t 开头）、临时的本子 id（tnb: 开头），这些键绝不发给电脑（flushSave 里挡着）；
+  // 重放时插页、建本子带着操作编号 op（服务记着，同一个编号只办一次），拿到真键后平板各处换成真键，再补存。
+  // 连得上电脑时在后台更新镜像：打开本子时、存完一页后、收到这一页或这一本有更新的事件时；一次一个请求，有字在写、在存时让着。
+
+  const CARRY_RECENT = 5; // 带着最近开过的几本（暂定）
+  const CARRY_FULL_MS = 10 * 60 * 1000; // 打开一本时离上次把每页都重取一遍超过这么久，才再全取一遍（暂定）；不到的只取本子信息、缺的页
+  const OFF_DB = 'inkthink-offline';
+  const OFF_MIRROR = ['nb', 'page', 'blob', 'meta']; // 镜像（退路清掉）；ops 不在里面
+  // have：平板上带着（有镜像）的本子 id；short：存储不够、没带全的；queue：等着更新的（id → {mode, keys}）；told：说过没带全的
+  const CARRY = { have: new Set(), short: new Set(), queue: new Map(), busy: false, told: new Set() };
+  const FIGOFF = new Map(); // 离线时 AI 放上来的图：图的名字 → 平板上那份的 blob 地址（figUrl 用）
+  const isTempKey = (k) => typeof k === 'string' && /^t[0-9a-f]+$/.test(k);
+  const isTempNb = (id) => typeof id === 'string' && id.startsWith('tnb:');
+  const isTempJob = (job) => isTempKey(job.key) || isTempNb(job.nb);
+  const tempHex = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, '0')).join('');
+  const nap = (ms) => new Promise((r) => setTimeout(r, ms));
+  S.carryGap = 120; // 后台更新镜像时两个请求之间至少隔这么久（毫秒，暂定；测试里不调）
+
+  // 离线副本开着：只有这时才带本子
+  function carryOn() {
+    const a = awayCfg();
+    if (!a || ![a.page, a.alt].includes(location.origin) || !window.indexedDB) return false;
+    return Boolean(S.shellReg || (navigator.serviceWorker && navigator.serviceWorker.controller));
+  }
+  const offlineNow = () => !S.online && Boolean(S.cfg) && carryOn();
+  const offData = () => (S.cfg && S.cfg.dataId) || '';
+  const offKey = (...parts) => [offData(), ...parts].join('\n');
+  const offRange = (...parts) => IDBKeyRange.bound(offKey(...parts, ''), offKey(...parts, '￿'));
+
+  // 这个请求取的是离线新建的本子、或眼前这本里离线新建的那一页
+  function tempPath(path) {
+    if (!store.get('offOps', false)) return false;
+    const u = new URL(path, location.href), q = u.searchParams, nb = q.get('nb') || '';
+    if (isTempNb(nb)) return true;
+    return u.pathname === '/api/page' && Boolean(S.nb) && S.nb.id === nb && isTempKey(keyAt(S.nb, Number(q.get('i') || 0)));
+  }
+
+  // 离线时做不了的（导入、复制、删页、挪页、改名、换文件夹……）：按钮照旧在，点了说一句
+  function needPc() {
+    if (!offlineNow()) return false;
+    toast('连上电脑才能用', 3000);
+    return true;
+  }
+
+  // ---- 库
+  let offDbP = null;
+  function offDb() {
+    if (!offDbP) {
+      store.set('offDb', true); // 平板上有这个库了（退路只在有的时候才去开它：开库就会建库）
+      const p = new Promise((resolve, reject) => {
+        const req = indexedDB.open(OFF_DB, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          for (const n of OFF_MIRROR) if (!db.objectStoreNames.contains(n)) db.createObjectStore(n);
+          if (!db.objectStoreNames.contains('ops')) db.createObjectStore('ops', { keyPath: 'seq', autoIncrement: true });
+        };
+        req.onsuccess = () => {
+          const db = req.result;
+          db.onversionchange = () => { db.close(); offDbP = null; };
+          resolve(db);
+        };
+        req.onerror = () => reject(req.error);
+        req.onblocked = () => reject(new Error('blocked'));
+      });
+      offDbP = p;
+      p.catch(() => { if (offDbP === p) offDbP = null; });
+    }
+    return offDbP;
+  }
+
+  // 一次事务：work 里只能等 IndexedDB 自己的请求（等别的会让事务先提交掉）。写失败（存储不够、配额错误……）抛出的错带 store: true
+  async function offTx(names, mode, work) {
+    let out;
+    try {
+      const db = await offDb();
+      const tx = db.transaction(names, mode);
+      const done = new Promise((resolve, reject) => {
+        tx.oncomplete = resolve;
+        tx.onerror = tx.onabort = () => reject(tx.error || new DOMException('aborted', 'AbortError'));
+      });
+      done.catch(() => {});
+      const os = {};
+      for (const n of [].concat(names)) os[n] = tx.objectStore(n);
+      try { out = await work(os); } catch (e) { try { tx.abort(); } catch (x) { /* 已经结束了 */ } throw e; }
+      await done;
+    } catch (e) {
+      const err = e instanceof Error ? e : new Error(String(e && e.name || e));
+      err.store = true;
+      throw err;
+    }
+    return out;
+  }
+  const offGet = (name, key) => offTx(name, 'readonly', (o) => unsavedRequest(o[name].get(key)));
+  const offPut = (name, key, value) => offTx(name, 'readwrite', (o) => unsavedRequest(o[name].put(value, key)));
+
+  // ---- 带哪几本：最近开过的、标了带着走的（记在这台平板的 localStorage，按数据编号分开）
+  function carryState() {
+    const st = (store.get('carry', {}) || {})[offData()] || {};
+    return { recent: Array.isArray(st.recent) ? st.recent : [], pin: Array.isArray(st.pin) ? st.pin : [] };
+  }
+  function saveCarryState(st) {
+    const all = store.get('carry', {}) || {};
+    all[offData()] = st;
+    store.set('carry', all);
+  }
+  const carryWanted = () => { const st = carryState(); return new Set([...st.recent, ...st.pin]); };
+  const carryPinned = (id) => carryState().pin.includes(id);
+
+  // 打开了一本：记进最近开过的，连着电脑就在后台把它存一份
+  function carryOpened(id) {
+    if (!carryOn() || !offData() || isTempNb(id)) return;
+    const st = carryState();
+    st.recent = [id, ...st.recent.filter((x) => x !== id)].slice(0, CARRY_RECENT);
+    saveCarryState(st);
+    if (S.online) carryLater(id, 'open');
+  }
+
+  // 「⋯」里的「带着走」「不再带着走」
+  function toggleCarry(nb) {
+    const st = carryState(), on = !st.pin.includes(nb.id);
+    st.pin = on ? [...st.pin, nb.id] : st.pin.filter((x) => x !== nb.id);
+    saveCarryState(st);
+    toast(on ? `《${padName(nb)}》带着走了：连不上电脑也能打开` : `《${padName(nb)}》不再带着走`, 3000);
+    if (on && S.online) carryLater(nb.id, 'open');
+    else carryLater(null); // 不再带着的（也不在最近开过的里）删掉
+  }
+
+  // ---- 后台更新镜像
+  // mode：open（打开时：本子信息，隔一阵每页重取一遍）、light（本子信息、缺的页）；keys：这几页要重取
+  function carryLater(id, mode, key) {
+    if (!carryOn() || !offData()) return;
+    if (id && !isTempNb(id)) {
+      const job = CARRY.queue.get(id) || { mode: 'light', keys: new Set() };
+      if (mode === 'open') job.mode = 'open';
+      if (key) job.keys.add(String(key));
+      CARRY.queue.set(id, job);
+    }
+    if (!CARRY.busy) setTimeout(carryRun, 0);
+  }
+
+  async function carryRun() {
+    if (CARRY.busy) return;
+    CARRY.busy = true;
+    try {
+      while (CARRY.queue.size && carryOn() && S.online) {
+        const [id, job] = CARRY.queue.entries().next().value;
+        CARRY.queue.delete(id);
+        if (!carryWanted().has(id)) continue;
+        try { await carryNb(id, job); } catch (e) { if (e.store) carryShort(id, e); }
+      }
+      if (carryOn() && S.online) await carryPrune().catch(() => {});
+    } finally {
+      CARRY.busy = false;
+      if (CARRY.queue.size && carryOn() && S.online) setTimeout(carryRun, 0); // 清的时候又排进来的
+    }
+  }
+
+  // 一次一个请求，不和写字、存页抢：有字在写、有没存上的页时先等一会儿（最多十秒）
+  async function carryPace() {
+    await nap(S.carryGap);
+    for (let t = 0; t < 50 && (S.cur || S.dirty || pendingSaves.size); t++) await nap(200);
+  }
+
+  // 一本的底图存在哪个键下：书页按页的键和书的版本，推送页按页的键；空白纸没有底图
+  function bgKeyOf(info, i) {
+    const pi = (info.pageInfo || [])[i];
+    if (!pi || pi.blank || (info.kind !== 'book' && info.kind !== 'board')) return null;
+    return offKey('bg', info.id, String(pi.key), String(info.kind === 'book' ? info.v || 0 : ''));
+  }
+  function bgPathOf(info, i) {
+    const pi = info.pageInfo[i];
+    return info.kind === 'book' ? `/api/bookpage?nb=${encodeURIComponent(info.id)}&i=${i}&v=${info.v || 0}`
+      : `/api/boardbg?nb=${encodeURIComponent(info.id)}&i=${i}${pi && pi.board != null ? '&b=' + pi.board : ''}`;
+  }
+  const figNames = (text) => {
+    if (!text.includes('"fig"')) return []; // 没有图的页不用整页解析一遍
+    try { return (JSON.parse(text).ai || []).filter((a) => a && a.fig && typeof a.img === 'string').map((a) => a.img); } catch (e) { return []; }
+  };
+  async function blobRec(r) { return { dataId: offData(), type: r.headers.get('Content-Type') || '', buf: await r.arrayBuffer() }; }
+
+  async function carryNb(id, job) {
+    const info = await (await api('/api/notebook?nb=' + encodeURIComponent(id))).json();
+    if (!carryOn() || !S.online || info.id !== id) return;
+    const old = await offGet('nb', offKey(id));
+    const all = job.mode === 'open' && (!old || !old.full || Date.now() - (old.fullAt || 0) > CARRY_FULL_MS
+      || (old.info || {}).v !== info.v || (old.info || {}).gen !== info.gen);
+    const rec = { dataId: offData(), id, info, full: false, fullAt: (old && old.fullAt) || 0, at: Date.now() };
+    await offPut('nb', offKey(id), rec);
+    CARRY.have.add(id);
+    const keys = (info.pageInfo || []).map((p) => String(p.key));
+    const had = new Set((await offTx('page', 'readonly', (o) => unsavedRequest(o.page.getAllKeys(offRange(id))))).map((k) => k.split('\n').pop()));
+    const bgs = new Set((await offTx('blob', 'readonly', (o) => unsavedRequest(o.blob.getAllKeys(offRange('bg', id))))));
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      let text = null;
+      if (all || !had.has(k) || job.keys.has(k)) {
+        await carryPace();
+        if (!carryOn() || !S.online) return;
+        const r = await api(`/api/page?nb=${encodeURIComponent(id)}&i=${i}`);
+        if (r.headers.get('X-Page-Key') !== k) { carryLater(id, 'light'); return; } // 页序在这当中变了：重来一遍
+        text = await r.text();
+        await carryPutPage(id, k, text, r.headers.get('X-Page-Gen'), false);
+      }
+      const bk = bgKeyOf(info, i);
+      if (bk && !bgs.has(bk)) {
+        await carryPace();
+        if (!carryOn() || !S.online) return;
+        await offPut('blob', bk, await blobRec(await api(bgPathOf(info, i))));
+        bgs.add(bk);
+      }
+      if (text) for (const name of figNames(text)) await carryFig(name);
+    }
+    // 页序里已经没有的页、旧版本的底图：删掉
+    await offTx(['page', 'blob'], 'readwrite', async (o) => {
+      for (const k of had) if (!keys.includes(k)) await unsavedRequest(o.page.delete(offKey(id, k)));
+      const now = new Set(keys.map((k, i) => bgKeyOf(info, i)).filter(Boolean));
+      for (const bk of bgs) if (!now.has(bk)) await unsavedRequest(o.blob.delete(bk));
+    });
+    await offPut('nb', offKey(id), Object.assign(rec, { full: true, fullAt: all ? Date.now() : rec.fullAt, short: false }));
+    CARRY.short.delete(id);
+  }
+
+  async function carryFig(name) {
+    const fk = offKey('fig', name);
+    if (await offTx('blob', 'readonly', (o) => unsavedRequest(o.blob.count(fk)))) return;
+    await carryPace();
+    if (!carryOn() || !S.online) return;
+    await offPut('blob', fk, await blobRec(await api(`/api/figure?f=${encodeURIComponent(name)}`)));
+  }
+
+  // 平板拼的存盘内容 rev 在最后（serializePage）：从结尾直接读、直接换，不为一个版本号把整页解析、再拼一遍（大页时几十毫秒，修存盘丢字 F3）。
+  // 结尾对不上（服务合好的那份，键的次序不定）时返回 null，照旧整页解析
+  const REV_TAIL = /"rev":(-?\d+)\}$/;
+  function bodyRev(text) {
+    const m = REV_TAIL.exec(text.slice(-32));
+    return m ? Number(m[1]) || 0 : null;
+  }
+
+  // 存一页的镜像。force：平板自己刚写的、刚存上的（不比版本号）；否则是从电脑取来的：已存的版本号更新、或这一页还有没补存的字，不盖
+  async function carryPutPage(nb, key, text, gen, force) {
+    let rev = bodyRev(text);
+    if (rev === null) { try { rev = Number(JSON.parse(text).rev) || 0; } catch (e) { return; } }
+    const k = offKey(nb, key);
+    await offTx('page', 'readwrite', async (o) => {
+      if (!force) {
+        const cur = await unsavedRequest(o.page.get(k));
+        if (cur && cur.rev > rev) return;
+        for (const job of pendingSaves.values()) if (job.nb === nb && job.key === key) return;
+      }
+      await unsavedRequest(o.page.put({ dataId: offData(), nb, key, gen: gen == null ? null : Number(gen), rev, body: text }, k));
+    });
+  }
+
+  // 平板上写了（离线时排进存盘队列）、存上了（服务回了新版本号）、取来了（在线打开一页）：镜像跟着变
+  // 每页镜像最后写的是哪一份存盘（存盘序号）：先发出的那份回话后到时，不拿它的旧内容去盖更新的（独立审查查到的：页面要被切走时新的一份照发、先到）
+  const carrySeq = new Map();
+  function carryWrote(job, rev, savedKey) {
+    if (!carryOn() || !offData() || !(CARRY.have.has(job.nb) || isTempNb(job.nb))) return;
+    const key = savedKey || job.key;
+    if (!key) return;
+    if (job.seq) {
+      const mk = job.nb + '\n' + key;
+      if ((carrySeq.get(mk) || 0) > job.seq) return;
+      carrySeq.set(mk, job.seq);
+    }
+    let text = job.body;
+    if (typeof rev === 'number') {
+      const tail = REV_TAIL.exec(text.slice(-32));
+      if (tail) text = text.slice(0, text.length - tail[0].length) + '"rev":' + rev + '}';
+      else { try { const p = JSON.parse(job.body); p.rev = rev; text = JSON.stringify(p); } catch (e) { return; } }
+    }
+    carryPutPage(job.nb, key, text, job.gen, true).catch((e) => carryShort(job.nb, e));
+    // AI 放上来的图是落到纸上、存了这一页才进页面数据的：存上时顺手把图带上
+    if (S.online) for (const name of figNames(text)) carryFig(name).catch((e) => carryShort(job.nb, e));
+  }
+
+  // 本子换了 id（改名、书换了新版）：带着走的标记、最近开过的跟着换
+  function carryRenamed(oldId, newId) {
+    if (!oldId || !newId || oldId === newId || !offData() || !store.get('carry', null)) return;
+    const st = carryState(), m = (x) => (x === oldId ? newId : x);
+    saveCarryState({ recent: [...new Set(st.recent.map(m))], pin: [...new Set(st.pin.map(m))] });
+    carryLater(newId, 'open');
+  }
+  function carryFetched(nb, key, gen, data) {
+    if (!carryOn() || !offData() || !CARRY.have.has(nb) || !key) return;
+    carryPutPage(nb, key, JSON.stringify(data), gen, false).catch((e) => carryShort(nb, e));
+  }
+
+  // 不带着的本子（掉出了最近开过的、又没标带着走）：删掉镜像
+  async function carryPrune() {
+    const want = carryWanted();
+    const ids = (await offTx('nb', 'readonly', (o) => unsavedRequest(o.nb.getAllKeys(offRange()))))
+      .map((k) => k.slice(offData().length + 1)).filter((id) => !id.includes('\n'));
+    for (const id of ids) {
+      if (want.has(id) || isTempNb(id)) continue;
+      await offTx(['nb', 'page', 'blob'], 'readwrite', async (o) => {
+        await unsavedRequest(o.nb.delete(offKey(id)));
+        await unsavedRequest(o.page.delete(offRange(id)));
+        await unsavedRequest(o.blob.delete(offRange('bg', id)));
+      });
+      CARRY.have.delete(id);
+      CARRY.short.delete(id);
+    }
+  }
+
+  // 存储不够（写入报错、配额错误）：顶上说一句哪本没带全，那本标成不全
+  function carryShort(id, e) {
+    if (!e || !e.store) return;
+    CARRY.short.add(id);
+    offGet('nb', offKey(id)).then((rec) => rec && offPut('nb', offKey(id), Object.assign(rec, { full: false, short: true }))).catch(() => {});
+    if (CARRY.told.has(id)) return;
+    CARRY.told.add(id);
+    const nb = (S.nbList || []).find((n) => n.id === id) || (S.nb && S.nb.id === id ? S.nb : null);
+    showAwayTip('carry', `平板空间不够，《${nb ? padName(nb) : id}》没存全，离线时可能打不开其中几页`);
+  }
+
+  // 侧边栏的本子和文件夹（连着时存一份，离线时侧边栏照它列）
+  function carryList() {
+    if (!carryOn() || !offData() || !S.online) return;
+    offPut('meta', offData(), { dataId: offData(), list: S.nbList || [], folders: S.folders || [], top: S.top || null })
+      .catch(() => {});
+  }
+
+  // 平板上带着哪几本（离线打开时侧边栏据此把没带的灰掉）
+  async function carryLoadHave() {
+    if (!offData()) return;
+    try {
+      const keys = await offTx('nb', 'readonly', (o) => unsavedRequest(o.nb.getAllKeys(offRange())));
+      for (const k of keys) { const id = k.slice(offData().length + 1); if (!id.includes('\n')) CARRY.have.add(id); }
+      for (const op of await opsList()) if (op.type === 'newnb') CARRY.have.add(op.nb);
+    } catch (e) { /* 存储用不了 */ }
+  }
+
+  // 服务来的事件：这一页、这一本有更新，重取镜像；删了的本子删掉
+  function carryEvent(ev) {
+    if (ev && (ev.type === 'updated' || ev.type === 'undone') && ev.old && ev.old !== ev.nb && carryOn()) carryRenamed(ev.old, ev.nb);
+    if (!carryOn() || !ev || !CARRY.have.has(ev.nb)) { if (ev && ev.type === 'deleted') carryLater(null); return; }
+    if (ev.type === 'ai' && ev.key) carryLater(ev.nb, 'light', ev.key);
+    else if (ev.type === 'fullPage' || ev.type === 'show') carryLater(ev.nb, 'light');
+    else if (ev.type === 'updated' || ev.type === 'undone') carryLater(ev.nb, 'open');
+    else if (ev.type === 'deleted') carryLater(null);
+  }
+
+  // ---- 离线时从平板上取（api() 在知道连不上、或这一次连不上时调）。取不到返回 null
+  const localJson = (d, head) => new Response(JSON.stringify(d), { status: 200, headers: Object.assign({ 'Content-Type': 'application/json', 'X-Ink-Local': '1' }, head || {}) });
+
+  async function localGet(path) {
+    if (!offData() || !store.get('offDb', false)) return null;
+    const u = new URL(path, location.href), q = u.searchParams;
+    try {
+      switch (u.pathname) {
+        case '/api/notebooks': return localJson((await localLists()).list);
+        case '/api/folders': { const l = await localLists(); return localJson({ folders: l.folders, top: l.top }); }
+        case '/api/notebook': {
+          const info = await localInfo(q.get('nb') || 'scratch');
+          if (!info) return null;
+          if (q.get('key')) {
+            info.at = info.pageInfo.findIndex((p) => String(p.key) === q.get('key'));
+            if (info.at < 0) return null;
+          }
+          return localJson(info);
+        }
+        case '/api/page': return await localPage(q.get('nb') || 'scratch', Number(q.get('i') || 0));
+        case '/api/bookpage': case '/api/boardbg': {
+          if (q.get('old')) return null;
+          const info = await localInfo(q.get('nb') || ''), bk = info && bgKeyOf(info, Number(q.get('i') || 0));
+          const rec = bk && await offGet('blob', bk);
+          return rec ? new Response(new Blob([rec.buf], { type: rec.type }), { headers: { 'Content-Type': rec.type, 'X-Ink-Local': '1' } }) : null;
+        }
+        default: return null;
+      }
+    } catch (e) { return null; }
+  }
+
+  // 侧边栏：上次连着时存的那份，加上离线新建的本子（放进它建在的那个文件夹）
+  async function localLists() {
+    const meta = await offGet('meta', offData());
+    const ops = await opsList();
+    let list, flds, top = null;
+    if (meta) { list = meta.list.slice(); flds = JSON.parse(JSON.stringify(meta.folders || [])); top = meta.top; } else {
+      // 没存过侧边栏：列带着的那几本
+      list = [];
+      for (const id of CARRY.have) {
+        const rec = await offGet('nb', offKey(id));
+        if (rec) list.push({ id, title: rec.info.title });
+      }
+      flds = [];
+    }
+    for (const op of ops) {
+      if (op.type !== 'newnb' || op.done || list.some((n) => n.id === op.nb)) continue;
+      list.push({ id: op.nb, title: op.title });
+      const f = op.folder && flds.find((x) => x.id === op.folder);
+      if (f) f.items = [...(f.items || []), op.nb];
+    }
+    return { list, folders: flds, top };
+  }
+
+  // 一本的样子：电脑上那份的镜像（离线新建的本子照它的建本操作现编），再叠上离线插的页
+  async function localInfo(id) {
+    const ops = await opsList();
+    const mk = ops.find((o) => o.type === 'newnb' && o.nb === id && !o.done);
+    let info;
+    if (mk) {
+      info = { id, title: mk.title, kind: 'pad', pages: 1, sizes: [{ w: W, h: blankH(mk.paper, null, 0) }],
+        pageInfo: [{ key: mk.tkey, pdf: null, board: null, blank: true, hiddenSlide: false }], hidden: 0, paper: mk.paper,
+        flow: false, flowSet: false, local: false, target: null };
+    } else {
+      const rec = await offGet('nb', offKey(id)).catch(() => null);
+      if (rec) info = JSON.parse(JSON.stringify(rec.info));
+      else if (S.nb && S.nb.id === id) info = JSON.parse(JSON.stringify(S.nb)); // 没带着（或退路清掉了），可眼前开着它：照手上的
+      else return null;
+    }
+    for (const op of ops) if (op.type === 'insert' && op.nb === id && !op.done) overlayInsert(info, op);
+    return info;
+  }
+
+  // 空白纸的高度：和服务的 blank_height 一样（竖版 A4；横版跟前面最近一页文档页一样大，那一页是横的话，否则 A4 横向）
+  function blankH(orient, info, at) {
+    if (orient !== 'landscape') return SCRATCH_H;
+    for (let j = at - 1; info && j >= 0; j--) {
+      const p = info.pageInfo[j];
+      if (p && p.pdf !== null && p.pdf !== undefined) { const h = info.sizes[j].h; if (h < W) return h; break; }
+    }
+    return Math.round((W / 1.414) * 10) / 10;
+  }
+
+  function overlayInsert(info, op) {
+    if (info.pageInfo.some((p) => String(p.key) === op.tkey)) return;
+    const j = info.pageInfo.findIndex((p) => String(p.key) === op.afterKey), at = j < 0 ? info.pageInfo.length : j + 1;
+    info.pageInfo.splice(at, 0, { key: op.tkey, pdf: null, board: null, blank: true, hiddenSlide: false });
+    info.sizes.splice(at, 0, { w: W, h: blankH(op.orient || info.paper, info, at) });
+    if (Array.isArray(info.titles)) info.titles.splice(at, 0, '空白页');
+    info.pages = info.pageInfo.length;
+  }
+
+  // 一页：平板上最新的那份——存盘队列里还没存上的（离线写的、没补存的）先，没有再用镜像；离线新建的页一开始是空的
+  async function localPage(nb, i) {
+    const info = await localInfo(nb), pi = info && info.pageInfo[i];
+    if (!pi) return null;
+    const key = String(pi.key);
+    let body = null;
+    for (const job of pendingSaves.values()) if (job.nb === nb && job.key === key) body = job.body;
+    if (!body) { const rec = await offGet('page', offKey(nb, key)); if (rec) body = rec.body; }
+    if (!body && isTempKey(key)) body = JSON.stringify({ v: 1, strokes: [], ai: [], reads: [] });
+    if (!body) return null;
+    for (const name of figNames(body)) {
+      if (FIGOFF.has(name)) continue;
+      const rec = await offGet('blob', offKey('fig', name)).catch(() => null);
+      if (rec) FIGOFF.set(name, URL.createObjectURL(new Blob([rec.buf], { type: rec.type })));
+    }
+    const head = { 'X-Page-Key': key };
+    if (typeof info.gen === 'number') head['X-Page-Gen'] = String(info.gen);
+    return new Response(body, { headers: Object.assign({ 'Content-Type': 'application/json', 'X-Ink-Local': '1' }, head) });
+  }
+
+  // ---- 离线操作队列（ops）：离线插的页、建的本子。阶段 3 往里排「离线点 AI」
+  // 一项：{ seq（自动编号，顺序）, dataId, id（操作编号，发给服务的 op）, type: 'insert' | 'newnb', at,
+  //        insert: nb（本子 id，可以是临时的）, afterKey（插在哪一页后面，可以是临时键）, orient, tkey（新页的临时键）
+  //        newnb: nb（临时 id）, title, paper, folder, tkey（第一页的临时键）
+  //        done（重放完了：{ nb（真 id）, key（真键）}；换完键就删掉这一项） }
+  // localStorage 的 offOps 记着有没有排着的（没开离线副本时也照样重放：里面是用户新建的页）
+  async function opsList() {
+    if (!offData() || !store.get('offDb', false)) return [];
+    try { return (await offTx('ops', 'readonly', (o) => unsavedRequest(o.ops.getAll()))).filter((op) => op.dataId === offData()); } catch (e) { return []; }
+  }
+  const newOpId = () => 'op-' + tempHex() + tempHex();
+  async function opsAdd(op) {
+    await offTx('ops', 'readwrite', (o) => unsavedRequest(o.ops.add(Object.assign({ dataId: offData(), id: newOpId(), at: Date.now() }, op))));
+    store.set('offOps', true);
+  }
+
+  // 离线（或这一次连不上）时插一页：先用临时键排进队列，眼前这本叠上这一页，翻过去
+  async function offlineInsert(orient, opId) {
+    const nb = S.nb;
+    queueSave();
+    const op = { type: 'insert', nb: nb.id, afterKey: curKey(), orient: orient || undefined, tkey: 't' + tempHex() };
+    if (opId) op.id = opId;
+    try { await opsAdd(op); } catch (e) { toast('平板存储用不了，离线时不能加页', 4000); return; }
+    if (S.nb !== nb) return;
+    const info = JSON.parse(JSON.stringify(nb));
+    overlayInsert(info, op);
+    const at = info.pageInfo.findIndex((p) => String(p.key) === op.tkey);
+    remapOrder(info);
+    S.page = null;
+    S.thumbVer = Date.now();
+    await openPage(at);
+    toast(`已在第 ${at} 页后加了一张空白页`, 2000);
+    if (S.online) setTimeout(replayOps, 1500); // 其实连着（只是这一次没连上）：过一会儿就建到电脑上
+  }
+
+  // 离线（或这一次连不上）时新建本子
+  async function offlineNewNotebook(title, paper, folder, opId) {
+    const op = { type: 'newnb', nb: 'tnb:' + tempHex(), title, paper: paper === 'landscape' ? 'landscape' : 'portrait', folder: folder || '', tkey: 't' + tempHex() };
+    if (opId) op.id = opId;
+    try { await opsAdd(op); } catch (e) { toast('平板存储用不了，离线时不能新建本子', 4000); return null; }
+    CARRY.have.add(op.nb);
+    if (S.online) setTimeout(replayOps, 1500);
+    return op;
+  }
+
+  // ---- 离线点「AI」先排着（2026-12-13 第四步第一批阶段 3）：ops 里 type 为 'send' 的那几项，不走上面 done 那一套
+  // 一项：{ seq, dataId, id, at（点的时刻）, type: 'send', nb（本子 id，可以是临时的）, key（页的键，可以是临时的），
+  //        i（点时是第几页）、title（本子名）——只给顶上那一条说是哪一页，entry：'page'（点「AI」）| 'sel'（套索圈着点的，ids 是圈中的笔迹），
+  //        viewport（点的时候屏幕上看得见的那块，交的时候照它）, fail（上次没交成的原因：停在这一项，等用户「再交一次」或「不交了」） }
+  // 同一页排两次只算一页：后点的那次换掉前一次的内容，位置不动。连上以后等重放、补存都办完，按顺序照现有交稿那条路交出去，
+  // 交的是交出去那一刻这一页的样子（暂定：服务按存着的页拼消息，排队那一刻的样子服务那边没有；排着以后接着写的字多半也想让 AI 看到）
+  const SENDQ = { list: [], busy: false, open: false };
+  const canQueueSend = () => Boolean(window.indexedDB && offData() && (carryOn() || store.get('offOps', false)));
+  async function sendOps() { return (await opsList()).filter((op) => op.type === 'send').sort((a, b) => a.seq - b.seq); }
+  async function refreshSendQ() {
+    SENDQ.list = await sendOps().catch(() => []);
+    renderSendQ();
+  }
+  const putOp = (op) => offTx('ops', 'readwrite', (o) => unsavedRequest(o.ops.put(op)));
+  const dropOp = (seq) => offTx('ops', 'readwrite', (o) => unsavedRequest(o.ops.delete(seq)));
+
+  async function queueSend(only) {
+    queueSave();
+    const nb = S.nb, sel = Boolean(only && only.size);
+    const op = { type: 'send', nb: nb.id, key: curKey(), i: S.idx, title: nb.title || '', entry: sel ? 'sel' : 'page',
+      ids: sel ? [...only] : undefined, viewport: sel ? undefined : { ...visiblePageWindow(), w: VW, h: VH } };
+    let again = null;
+    try {
+      again = (await sendOps()).find((o) => o.nb === op.nb && o.key === op.key) || null;
+      if (again) { delete again.fail; await putOp(Object.assign(again, op, { at: Date.now() })); } else await opsAdd(op);
+    } catch (e) { toast('平板存储用不了，离线时不能排队发给 AI', 4000); return; }
+    await refreshSendQ();
+    toast(again ? '这一页已在排队，连上电脑后自动发给 AI' : '已排队，连上电脑后自动发给 AI', 3000);
+    if (S.online) setTimeout(() => replayOps().then(() => sendQueued()), 1500); // 连着（这一页是离线新建的）：先建到电脑上再交
+  }
+
+  async function unqueueSend(seq) {
+    await dropOp(seq).catch(() => {});
+    if (!(await opsList()).length) store.set('offOps', false);
+    await refreshSendQ();
+    if (S.online && SENDQ.list.length) sendQueued(); // 拿掉的是停住的那一项：后面的接着交
+  }
+
+  // 连上以后按顺序交排着的。retry：用户点了「再交一次」（上次停在没交成的那一项上，平时不自动再试它）
+  async function sendQueued(retry) {
+    if (SENDQ.busy || !S.online || !S.cfg || !offData() || !store.get('offDb', false)) return;
+    SENDQ.busy = true;
+    let later = false;
+    try {
+      const ops = await sendOps();
+      if (!ops.length || (ops[0].fail && !retry)) return;
+      renderSendQ();
+      await refreshSessions();
+      const covered = new Set(); // 几页一起交时一起交掉的：「本子\n键」
+      for (const op of ops) {
+        if (covered.has(op.nb + '\n' + op.key)) { await dropOp(op.seq).catch(() => {}); continue; }
+        const r = await sendOne(op);
+        if (r && r.ok) {
+          for (const k of r.keys) covered.add(op.nb + '\n' + k);
+          await dropOp(op.seq).catch(() => {});
+          await refreshSendQ();
+          continue;
+        }
+        if (r === null) { later = true; break; } // 又连不上了、还在补存、这一页还没建到电脑上：过一会儿接着，不算没交成
+        op.fail = String(r || '没发出去');
+        await putOp(op).catch(() => {});
+        break;
+      }
+      if (!(await opsList()).length) store.set('offOps', false);
+    } finally {
+      SENDQ.busy = false;
+      await refreshSendQ();
+    }
+    if (later && S.online) setTimeout(sendQueued, 5000);
+  }
+
+  // 交一项：交出去了 { ok, keys（这次一起交掉的页的键）}；没交成是一句原因；null 是先等一会儿
+  async function sendOne(op) {
+    if (isTempNb(op.nb) || isTempKey(op.key)) return null; // 这一页（这本）还没建到电脑上：等重放办完
+    const unsaved = () => (S.dirty && S.nb && S.nb.id === op.nb && curKey() === op.key)
+      || Array.from(pendingSaves.values()).some((j) => j.nb === op.nb && j.key === op.key);
+    if (unsaved()) await flushSave();
+    if (unsaved()) return null; // 这一页的字还没存上：交出去的会是旧的，等存上
+    if (S.page && S.nb && S.nb.id === op.nb && curKey() === op.key) return sendHere(op);
+    return sendElsewhere(op);
+  }
+  const sendOutcome = (r, keys) => (r === true ? { ok: true, keys } : r instanceof TypeError ? null : r && r.message ? r.message : r === undefined ? null : '没发出去');
+
+  // 排着的正是眼前这一页：照点「AI」的那条路（别的页也有新写的就几页一起交，否则交这一页；套索圈着点的只交圈中的）
+  async function sendHere(op) {
+    const page = S.page, nb = S.nb;
+    if (S.sending || S.checking) return null;
+    if (nb.local) return `《${nb.title}》当前只在本地，不发给 AI`;
+    if (!S.sessions.length) return NO_SESSION;
+    const t = nbTarget();
+    if (!currentOnce() && (t.gone || t.pick)) return t.gone ? `原对话「${t.gone.label}」已断开：打开这一页再点「AI」换个对话` : '这本还没选对话：打开这一页再点「AI」选一个';
+    if (op.entry === 'sel' && Array.isArray(op.ids)) {
+      const only = new Set(op.ids.filter((id) => page.strokes.some((s) => s.id === id && !s.erasedAt)));
+      if (only.size) return sendOutcome(await send(only), [op.key]);
+    }
+    const d = await newPages();
+    if (page !== S.page || nb !== S.nb) return null;
+    if (d.more) return sendOutcome(await sendAll(true, d.others, op.viewport), [op.key, ...d.others.map((i) => keyAt(nb, i))]);
+    if (!page.strokes.some((s) => !s.erasedAt) && !(page.ai || []).some((a) => !a.erasedAt)) return '这一页还没写字';
+    return sendOutcome(await send(undefined, op.viewport), [op.key]);
+  }
+
+  // 排着的不是眼前这一页：不翻过去（用户可能正在别的页上写），照「几页一起交」那条路由电脑画这本里新写的页交出去
+  async function sendElsewhere(op) {
+    const enc = encodeURIComponent;
+    try {
+      const info = await (await api('/api/notebook?nb=' + enc(op.nb))).json();
+      if (info.local) return `《${info.title || op.title}》当前只在本地，不发给 AI`;
+      if (!(info.pageInfo || []).some((p) => p && String(p.key) === op.key)) return '这一页已经删了';
+      const d = await (await api(`/api/new-pages?nb=${enc(op.nb)}&key=${enc(op.key)}`)).json();
+      const keys = (d.keys || []).map(String);
+      if (!keys.includes(op.key)) return '上次发给 AI 以后没写新的：打开这一页再点「AI」';
+      const body = { nb: op.nb, target: '', only_new: true, key: op.key, size: S.size };
+      if (op.viewport) body.viewport = op.viewport;
+      const res = await postJson('/api/send-all', body);
+      if (S.nb && S.nb.id === op.nb) startRound(res.id, op.nb, res.target);
+      sentNotice(`已把 ${res.pages} 页发给「${sentName(res)}」`, 3000);
+      catchUpSend(res.id);
+      return { ok: true, keys };
+    } catch (e) {
+      if (e instanceof TypeError) return null;
+      if (e.status === 404) return '这一本已经删了';
+      if (e.status === 410 && e.data && (e.data.gone || e.data.pick)) return '原对话不在了：打开这一页再点「AI」另选一个';
+      return e.message || '没发出去';
+    }
+  }
+
+  // 顶上那一条：排着几页、正在交、哪一页没交成；点「排着哪几页」列出每一页，各带一个「不交了」
+  function sendQPageNo(op) {
+    const j = S.nb && S.nb.id === op.nb ? indexOfKey(op.key) : -1;
+    return (j >= 0 ? j : op.i || 0) + 1;
+  }
+  function renderSendQ() {
+    const bar = $('#sendQ');
+    if (!bar) return;
+    const list = SENDQ.list, n = list.length;
+    bar.hidden = !n;
+    if (!n) { SENDQ.open = false; $('#sendQList').hidden = true; placeQ(); return; }
+    const fail = list[0].fail;
+    $('#sendQMsg').textContent = fail ? `《${list[0].title}》第 ${sendQPageNo(list[0])} 页没发出去：${fail}`
+      : SENDQ.busy && S.online ? `正在把排队的 ${n} 页发给 AI` : `${n} 页在排队，连上电脑后自动发给 AI`;
+    $('#sendQRetry').hidden = !fail || !S.online;
+    const more = $('#sendQMore');
+    more.textContent = SENDQ.open ? '收起' : '看排队的页';
+    more.setAttribute('aria-expanded', String(SENDQ.open));
+    const ul = $('#sendQList');
+    ul.hidden = !SENDQ.open;
+    ul.textContent = '';
+    for (const op of list) {
+      const li = document.createElement('li');
+      const name = document.createElement('span');
+      name.textContent = `《${op.title}》第 ${sendQPageNo(op)} 页`;
+      const b = document.createElement('button');
+      b.textContent = '不发了';
+      b.addEventListener('click', () => unqueueSend(op.seq));
+      li.append(name, b);
+      ul.append(li);
+    }
+    placeSendQ();
+    placeQ();
+  }
+  // 排在出问题那一句、「出门也能用」那句提示下面
+  function placeSendQ() {
+    const bar = $('#sendQ');
+    if (!bar || bar.hidden) return;
+    bar.style.top = '';
+    let bottom = 0;
+    for (const sel of ['#trouble', '#awayTip']) {
+      const e = $(sel);
+      if (e && !e.hidden) { const r = e.getBoundingClientRect(); if (r.height) bottom = Math.max(bottom, r.bottom); }
+    }
+    if (bottom) bar.style.top = Math.round(bottom + 8) + 'px';
+  }
+
+  // 连上了：按顺序重放，拿到真键再换掉平板各处的临时键，补存。重放到一半又断了的，下次接着（已经办完的记着结果，不再发）
+  let replaying2 = null;
+  function replayOps() {
+    if (!replaying2) replaying2 = doReplay().finally(() => { replaying2 = null; });
+    return replaying2;
+  }
+  async function doReplay() {
+    if (!store.get('offOps', false) || !offData()) return;
+    const ops = (await opsList()).sort((a, b) => a.seq - b.seq);
+    const nbMap = {}, keyMap = {};
+    for (const op of ops) if (op.done) { nbMap[op.nb] = op.done.nb; keyMap[op.tkey] = op.done.key; }
+    for (const op of ops) {
+      if (op.done) continue;
+      let done;
+      try {
+        if (op.type === 'newnb') done = await replayNew(op, op.id, op.title, op.paper, op.folder);
+        else if (op.type === 'insert') {
+          const nb = nbMap[op.nb] || op.nb, after = keyMap[op.afterKey] || op.afterKey;
+          if (isTempNb(nb)) continue; // 建它的那一步没办成：等下次
+          done = await replayInsert(op, nb, after);
+        } else continue; // 阶段 3 以后排的别的事
+      } catch (e) {
+        if (e instanceof TypeError) break; // 又连不上了：下次接着
+        toast('离线加的页没能存到电脑上：' + e.message + '（字还留在这台平板上）', 8000);
+        break;
+      }
+      nbMap[op.nb] = done.nb;
+      keyMap[op.tkey] = done.key;
+      op.done = done;
+      await offTx('ops', 'readwrite', (o) => unsavedRequest(o.ops.put(op))).catch(() => {});
+    }
+    if (!Object.keys(keyMap).length) return;
+    // 排着交给 AI 的（阶段 3）：临时的本子 id、页键换成真的（办完的那几项下面就删了，换的对照表留不到下次）
+    await offTx('ops', 'readwrite', async (o) => {
+      for (const op of await unsavedRequest(o.ops.getAll())) {
+        if (op.type !== 'send' || op.dataId !== offData() || !(nbMap[op.nb] || keyMap[op.key])) continue;
+        await unsavedRequest(o.ops.put(Object.assign(op, { nb: nbMap[op.nb] || op.nb, key: keyMap[op.key] || op.key })));
+      }
+    }).catch(() => {});
+    await remapTemp(nbMap, keyMap); // 眼前这本的页序换成电脑上的：连回来时 carryBack 在重放、补存以后做（carrySyncCurrent，阶段 3 起这里不再重复做）
+    // 换完了：办完的那几项删掉
+    await offTx('ops', 'readwrite', async (o) => { for (const op of ops) if (op.done) await unsavedRequest(o.ops.delete(op.seq)); }).catch(() => {});
+    if (!(await opsList()).length) store.set('offOps', false);
+    await flushSave();
+    await refreshSendQ();
+  }
+
+  // 眼前这本的页序、本子信息换成电脑上的（离线新建的本子拿到全的信息、离线插的页排到电脑上的位置）。
+  // 照 syncOrder 的规矩：这一页还在载入、正在写、擦、套索、挪纸、回放、对比时等一会儿再换
+  async function carrySyncCurrent() {
+    const busy = () => !S.page || orderBusy || S.cur || S.erasing || lassoBusy() || touches.size || gesture || S.replay || S.compare;
+    for (let t = 0; t < 200 && S.nb && busy(); t++) await nap(300);
+    const nb = S.nb;
+    if (!nb || isTempNb(nb.id) || busy()) return;
+    orderBusy = true;
+    try {
+      let info;
+      try { info = await (await api('/api/notebook?nb=' + encodeURIComponent(nb.id))).json(); } catch (e) { return; }
+      if (S.nb !== nb || !S.page || info.id !== nb.id || nbGen(info) !== nbGen(nb)) return;
+      relabelPages(info);
+    } finally {
+      orderBusy = false;
+    }
+  }
+
+  const postJson = async (path, body) => (await api(path, { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } })).json();
+
+  async function replayNew(op, id, title, paper, folder) {
+    const body = { title, paper, op: id };
+    if (folder) body.folder = folder;
+    const info = await postJson('/api/notebook/new', body);
+    return { nb: info.id, key: String(info.pageInfo[0].key) };
+  }
+
+  // 插页的退路：插在后面的那一页在别处删掉了，就插到这本最后；整本在别处删掉了，另建一本「原名（离线时加的页）」放这一页
+  async function replayInsert(op, nb, after) {
+    const body = { nb, after: -1, orient: op.orient, op: op.id };
+    if (after && !isTempKey(after)) body.afterKey = after;
+    try {
+      const res = await postJson('/api/page/insert', body);
+      return { nb, key: String(res.key) };
+    } catch (e) {
+      if (e.status === 400 && body.afterKey) {
+        delete body.afterKey;
+        body.after = 1e6;
+        const res = await postJson('/api/page/insert', body);
+        return { nb, key: String(res.key) };
+      }
+      if (e.status === 404) {
+        const t = ((S.nbList || []).find((n) => n.id === nb) || {}).title || '';
+        return replayNew(op, op.id + '.nb', (t ? t + '（' : '（') + '离线时加的页）', op.orient === 'landscape' ? 'landscape' : 'portrait', '');
+      }
+      throw e;
+    }
+  }
+
+  // 临时键、临时本子 id 换成真的：存盘队列、留在平板的字、手上的页、本子信息、侧边栏、记着的位置、最近开过的、镜像
+  // 先把手上（内存里）的全换完，中间不等任何东西：换到一半时存盘的定时器到了，排进来的也是真键；再改库里的留底和镜像。
+  // 返回眼前这本换过没有
+  async function remapTemp(nbMap, keyMap) {
+    const nbOf = (id) => nbMap[id] || id, keyOf = (k) => keyMap[k] || k;
+    for (const [k, job] of Array.from(pendingSaves)) {
+      const nn = nbOf(job.nb), nk = keyOf(job.key);
+      if (nn === job.nb && nk === job.key) continue;
+      pendingSaves.delete(k);
+      job.nb = nn;
+      job.key = nk;
+      if (job.page) pageKeys.set(job.page, nk);
+      const k2 = jobKey(nn, nk, job.i, job.gen);
+      pendingSaves.set(k2, job);
+      const row = keptHere.get(k);
+      if (row) { keptHere.delete(k); keptHere.set(k2, Object.assign({}, row, { nb: nn, key: nk })); } // 库里那一份下面一起改
+    }
+    for (const [k, row] of Array.from(keptHere)) { // 不在存盘队列里的留底（正在存的那一刻）
+      if (!nbMap[row.nb] && !keyMap[row.key]) continue;
+      keptHere.delete(k);
+      keptHere.set(jobKey(nbOf(row.nb), keyOf(row.key), row.i, row.gen), Object.assign({}, row, { nb: nbOf(row.nb), key: keyOf(row.key) }));
+    }
+    for (const pg of [S.page, ...Array.from(S.flowCache.values()).map((e) => e.page)]) if (pg && keyMap[pageKeys.get(pg)]) pageKeys.set(pg, keyMap[pageKeys.get(pg)]);
+    const cur = S.nb;
+    let touched = false;
+    if (cur) {
+      if (nbMap[cur.id]) {
+        const old = cur.id;
+        cur.id = nbMap[old];
+        const re = (pk) => (pk.startsWith(old + '#') ? cur.id + pk.slice(old.length) : pk);
+        for (const [k, v] of Array.from(S.undos)) { S.undos.delete(k); S.undos.set(re(k), v); }
+        for (const [k, v] of Array.from(held)) { held.delete(k); held.set(re(k), v); }
+        for (const k of Array.from(S.pendingPages)) { S.pendingPages.delete(k); S.pendingPages.add(re(k)); }
+        touched = true;
+      }
+      for (const p of cur.pageInfo || []) if (keyMap[p.key]) { p.key = keyMap[p.key]; touched = true; }
+    }
+    for (const n of S.nbList || []) if (nbMap[n.id]) n.id = nbMap[n.id];
+    for (const f of S.folders || []) if (Array.isArray(f.items)) f.items = f.items.map(nbOf);
+    const pos = store.get('pos', null);
+    if (pos && nbMap[pos.nb]) store.set('pos', Object.assign(pos, { nb: nbMap[pos.nb] }));
+    if (store.get('carry', null)) {
+      const st = carryState();
+      saveCarryState({ recent: st.recent.map(nbOf), pin: st.pin.map(nbOf) });
+    }
+    for (const id of Object.keys(nbMap)) { CARRY.have.delete(id); if (carryOn()) CARRY.have.add(nbMap[id]); }
+    if (touched) { renderNbList(); setNbTitle(); S.thumbVer = Date.now(); if (!$('#drawer').hidden) renderThumbs(); }
+    S.remapped = (S.remapped || 0) + 1;
+    // 库里：留在平板上的字（这次打开载入过的、没载入过的都在这里）换成真的本子 id 和键
+    await unsavedTransaction('readwrite', async (pages) => {
+      const [slots, rows] = await Promise.all([unsavedRequest(pages.getAllKeys()), unsavedRequest(pages.getAll())]);
+      for (let n = 0; n < rows.length; n++) {
+        const row = rows[n];
+        if (!row || row.dataId !== offData() || (!nbMap[row.nb] && !keyMap[row.key])) continue;
+        await unsavedRequest(pages.delete(slots[n]));
+        await unsavedRequest(pages.put(Object.assign({}, row, { nb: nbOf(row.nb), key: keyOf(row.key) }), jobKey(nbOf(row.nb), keyOf(row.key), row.i, row.gen)));
+      }
+    });
+    // 镜像里临时的那几份删掉（连着时后台重取真的）
+    if (carryOn()) {
+      await offTx('page', 'readwrite', async (o) => {
+        const ks = await unsavedRequest(o.page.getAllKeys(offRange()));
+        for (const k of ks) { const parts = k.split('\n'); if (isTempKey(parts[2]) || isTempNb(parts[1])) await unsavedRequest(o.page.delete(k)); }
+      }).catch(() => {});
+      for (const id of new Set(Object.values(nbMap))) carryLater(id, 'open');
+    }
+    return touched;
+  }
+
+  // ---- 离线打开：开过「出门也能用」、带着本子、连不上电脑时，不等电脑，用平板上的那份打开
+  function canBootOffline() {
+    const c = store.get('offCfg', null);
+    return Boolean(TOKEN && c && c.dataId && carryOn() && store.get('offDb', false));
+  }
+
+  async function bootOffline() {
+    const c = store.get('offCfg', null);
+    S.cfg = { pdf: Boolean(c.pdf), dataId: c.dataId, away: awayCfg(), shell: c.shell };
+    await carryLoadHave();
+    if (!CARRY.have.size) { S.cfg = null; return false; } // 一本也没带着：照旧在等电脑
+    S.offBoot = true;
+    S.online = false;
+    S.bootWait = false;
+    booted();
+    $('#actUpload').hidden = !S.cfg.pdf;
+    await restoreUnsaved(); // 没补存的字载进存盘队列（这时连不上，先不补存）
+    await loadNotebooks().catch(() => { S.nbList = []; });
+    const pos = store.get('pos', { nb: 'scratch', i: 0 });
+    const first = CARRY.have.has('scratch') ? 'scratch' : (S.nbList || []).map((n) => n.id).find((id) => CARRY.have.has(id)) || [...CARRY.have][0];
+    const start = CARRY.have.has(pos.nb) ? pos : { nb: first, i: 0 };
+    await openNotebook(start.nb, start.i);
+    updateStatus();
+    refreshSendQ(); // 排着交给 AI 的（阶段 3）
+    eventsLoop();
+    setInterval(() => { if (S.saveTryAt) updateStatus(); }, 3000);
+    return true;
+  }
+
+  // 断了又连上（eventsLoop 里）：核对是同一份数据，重放离线时排下的、换键、补存，侧边栏和页序换成电脑上的，镜像接着更新。
+  // 从平板上那份打开的（离线打开），init 里没走完的这时补上
+  async function carryBack() {
+    if (S.rejoining) return;
+    S.rejoining = true;
+    try {
+      let cfg;
+      try { cfg = await (await api('/api/config')).json(); } catch (e) { return; }
+      if (S.cfg.dataId && cfg.dataId !== S.cfg.dataId) { // 换了一份数据：留着的字留着（另一份的不补存），重新打开
+        queueSave();
+        keepPending();
+        location.reload();
+        return;
+      }
+      S.cfg.pdf = cfg.pdf;
+      $('#actUpload').hidden = !S.cfg.pdf;
+      if (S.offBoot) { S.offBoot = false; saveOffCfg(cfg); }
+      await replayOps();
+      await flushSave();
+      await loadNotebooks().catch(() => {});
+      await carrySyncCurrent(); // 页序、本子信息换成电脑上的
+      if (carryOn()) for (const id of carryWanted()) carryLater(id, 'light');
+    } finally {
+      S.rejoining = false;
+    }
+    sendQueued(); // 离线时点了「AI」排着的（阶段 3）：重放、补存都办完了，按顺序交出去
+  }
+
+  function saveOffCfg(cfg) {
+    if (!carryOn() || !cfg || !cfg.dataId) return;
+    store.set('offCfg', { pdf: Boolean(cfg.pdf), dataId: cfg.dataId, shell: cfg.shell || '' });
+  }
+
+  // 退路（clearOffline 调）：镜像整个清掉；离线操作队列里重放完的删掉，没重放的留着（那是用户新建的页）
+  async function clearCarry() {
+    CARRY.have.clear();
+    CARRY.queue.clear();
+    CARRY.short.clear();
+    if (!store.get('offDb', false) || !window.indexedDB) return;
+    try {
+      const left = await offTx([...OFF_MIRROR, 'ops'], 'readwrite', async (o) => {
+        for (const n of OFF_MIRROR) await unsavedRequest(o[n].clear());
+        const ops = await unsavedRequest(o.ops.getAll());
+        for (const op of ops) if (op.done) await unsavedRequest(o.ops.delete(op.seq));
+        return ops.filter((op) => !op.done).length;
+      });
+      if (!left) {
+        const db = await offDb();
+        db.close();
+        offDbP = null;
+        await new Promise((resolve) => { const r = indexedDB.deleteDatabase(OFF_DB); r.onsuccess = r.onerror = r.onblocked = resolve; });
+        store.set('offDb', false);
+        store.set('offOps', false);
+      }
+    } catch (e) { /* 存储用不了：本来也没有 */ }
+  }
+
+  // 主屏幕打开时请浏览器别清这台平板上的存储（结果记在 localStorage 的 offPersist，iPad 上给不给看 WebKit 的规矩）
+  function askPersist() {
+    const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+    if (!standalone || !carryOn() || !navigator.storage || !navigator.storage.persist || store.get('offPersist', null)) return;
+    navigator.storage.persist().then((ok) => store.set('offPersist', { ok, at: Date.now() }), () => {});
+  }
+
   async function init() {
     applyIcons(document);
     initLongPress();
@@ -11095,6 +12506,9 @@
     placeTools(); // 右下角那一条这时才显示出来：摆回拖到过的位置
     try { await document.fonts.load(`${NOTE_FS}px Xiaolai`); } catch (e) { /* 用系统字体 */ }
     if (!TOKEN && !CODE) { showLocked(); return; }
+    // 开着「出门也能用」（上次记下了 away）：先挑一个通的地址——页面地址连不上、出门地址通，就走出门地址
+    // 两个都不通：先说「连不上电脑」（下面接着等）
+    if (awayOrigins() && !(await reroute())) { S.bootWait = true; updateStatus(); booted(); }
     if (!TOKEN) {
       try {
         const ua = navigator.userAgent, pad = /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
@@ -11110,31 +12524,55 @@
         return;
       }
     }
-    try {
-      S.cfg = await (await api('/api/config')).json();
-    } catch (e) {
-      if (e.message !== '访问码不对') toast('无法连接电脑：' + e.message, 8000);
-      return;
+    for (;;) {
+      try {
+        S.cfg = await (await api('/api/config', awayCfg() ? { timeout: PROBE_MS } : undefined)).json();
+        break;
+      } catch (e) {
+        if (e.message === '访问码不对') return;
+        // 开过「出门也能用」的（上次记下了 away）连不上电脑时不就此停下：顶上说「连不上电脑」，隔几秒再试，连上了接着打开
+        // （这时页面多半是从离线副本打开的；离线时打开带着走的本子是阶段 2b 的事）。没开过的和以前一样
+        if (!(awayCfg() && e instanceof TypeError)) { toast('无法连接电脑：' + e.message, 8000); return; }
+        // 带着本子（阶段 2b）：不等电脑，用平板上的那份打开；连上了由 eventsLoop 接上（carryBack）
+        if (canBootOffline() && await bootOffline()) return;
+        if (!S.bootWait) { S.bootWait = true; updateStatus(); booted(); }
+        await new Promise((r) => setTimeout(r, 3000));
+      }
     }
+    if (S.bootWait) { S.bootWait = false; updateStatus(); }
+    if (await syncShell(true) === 'reload') return;
+    saveOffCfg(S.cfg); // 带着走（阶段 2b）：离线打开时要用的数据编号这些（只在离线副本开着时记）
+    if (carryOn()) await carryLoadHave();
+    // 脚本都跑起来了、和电脑说上了话：算走完启动（离线副本那一版起得来）。不等载本子、载底图：出门时网慢，那一步可能要好几秒，
+    // 不能因此把好好的一版当成起不来
+    booted();
     $('#actUpload').hidden = !S.cfg.pdf;
     S.online = true;
     await restoreUnsaved();
+    if (store.get('offOps', false)) await replayOps(); // 上次离线时新建的页、本子还没建到电脑上：先建、换键、补存（阶段 2b）
     await refreshSessions();
     const pos = store.get('pos', { nb: 'scratch', i: 0 });
     const list = await loadNotebooks(pos.nb);
     const start = list.some((n) => n.id === pos.nb) ? pos : { nb: 'scratch', i: 0 };
     await openNotebook(start.nb, start.i);
     eventsLoop();
+    if (store.get('offOps', false)) refreshSendQ().then(() => sendQueued()); // 上次离线时点了「AI」排着的（阶段 3）
     setInterval(() => { if (S.saveTryAt) updateStatus(); }, 3000); // 有字一直没存上时，过几秒把提示亮出来（见 troubleText）
     loadCards();
     loadOffers(false); // 以前就有、还没处理的新文件：只进抽屉那一组、☰ 上带小圆点，不在屏幕上方出那一条
     if (!store.get('guideSeen', false)) openGuide(); // 这台设备上第一次打开：新手引导
+    else showAwayTips();
+    askPersist();
+    carryLater(null); // 不再带着的删掉
   }
 
   // 方便自动化测试
   window.__ink = { wrapText, S, check, send, sendAll, computeGroups, openPage, openNotebook, replay, processPending, loadCards, tapAiItem, inkStrokes, flowStrip, toggleFlow, setVerdict, undo, renderAI,
     openCard, closeCard, neighborOnScreen, loadNotebooks, cardItem, isDot, noteTextBox, roomObstacles, writeOnZones,
-    ago, whenText, startText, formatBytes, toast, readLabels, setReads, openGuide, closeGuide, loadOffers, showStraight, isOpen, openBox, openRowBoxes };
+    ago, whenText, startText, formatBytes, toast, readLabels, setReads, openGuide, closeGuide, loadOffers, showStraight, isOpen, openBox, openRowBoxes,
+    apiBase: () => API_BASE, figImage, carryOn, CARRY, replayOps, addPageAfter, sendQueued, SENDQ };
 
-  init();
+  // 走完启动（或在等电脑），告诉离线副本这一版起得来（index.html 开头那段）；启动当中抛了错，告诉它起不来
+  function booted() { if (window.__inkBooted) window.__inkBooted(); }
+  init().then(booted, (e) => { if (window.__inkBootFailed) window.__inkBootFailed(); throw e; });
 })();

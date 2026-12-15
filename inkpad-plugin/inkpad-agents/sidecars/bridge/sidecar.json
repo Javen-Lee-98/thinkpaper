@@ -1,9 +1,20 @@
 {
   "display_name": "ThinkPaper Bridge",
-  "description": "替接上草稿纸的对话取页，平板交页后叫醒对应的对话。",
+  "description": "替接上草稿纸的对话取页，并在 Antigravity 侧边栏提供草稿纸状态与快捷控制面板。",
   "command": "python",
   "args": [
     "bridge.py"
   ],
-  "restart_policy": "always"
+  "restart_policy": "always",
+  "has_web_ui": true,
+  "ui_config": {
+    "display_name": "草稿纸 ThinkPaper",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "草稿纸 ThinkPaper"
+      }
+    ]
+  }
 }

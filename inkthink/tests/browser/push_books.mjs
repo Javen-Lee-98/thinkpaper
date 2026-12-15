@@ -9,9 +9,9 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { boot, PY } from '../browser_lib.mjs';
+import { boot, PY, SP } from '../browser_lib.mjs';
 
-const NAME = 'push-books', SP = process.argv[2] || join((await import('node:os')).tmpdir(), 'inkthink-browser-tests');
+const NAME = 'push-books';
 const PAPER = join(SP, NAME, 'proj', 'paper'), IDEA = join(SP, NAME, 'proj', 'idea');
 const SESS = [
   { sid: 'A1', label: 'paper', cwd: PAPER },

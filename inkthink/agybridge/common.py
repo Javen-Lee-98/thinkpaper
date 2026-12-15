@@ -15,6 +15,85 @@ POLL_WAIT_S = 5
 BRIDGE_ALIVE_S = POLL_WAIT_S + 15
 DEFAULT_URL = "http://127.0.0.1:8765"
 WINDOWS = os.name == "nt"  # /ink 替你启动服务、起不来时怎么说，按这个分（测试里改它，不改 os.name）
+_NO_PROXY_OPENER = None
+_SETTINGS_STATE = {"path": "", "mtime_ns": None}
+_SETTINGS_ENV_MAP = (
+    ("url", "INKPAD_URL"),
+    ("ai", "INKPAD_AI"),
+    ("data", "INKPAD_DATA"),
+    ("books", "INKPAD_BOOKS"),
+)
+
+
+def reload_settings_if_changed() -> bool:
+    """检查插件 settings.json 是否有更新；变动时热刷新非外部覆盖的环境变量。"""
+    raw_path = os.environ.get("INKPAD_AGY_SETTINGS", "").strip()
+    if not raw_path:
+        return False
+    path = Path(raw_path)
+    try:
+        mtime_ns = path.stat().st_mtime_ns
+    except OSError:
+        return False
+    if _SETTINGS_STATE["path"] == raw_path and _SETTINGS_STATE["mtime_ns"] == mtime_ns:
+        return False
+    try:
+        config = json.loads(path.read_text("utf-8"))
+        if not isinstance(config, dict):
+            return False
+    except (OSError, ValueError):
+        return False
+    external = {k for k in os.environ.get("INKPAD_AGY_EXTERNAL_KEYS", "").split(",") if k}
+    for key, env_key in _SETTINGS_ENV_MAP:
+        if env_key in external:
+            continue
+        if config.get(key):
+            os.environ[env_key] = str(config[key])
+        else:
+            os.environ.pop(env_key, None)
+    _SETTINGS_STATE["path"] = raw_path
+    _SETTINGS_STATE["mtime_ns"] = mtime_ns
+    return True
+
+
+def _opener():
+    """本机请求不走系统代理（Windows 上 urllib 会读注册表代理，可能把 127.0.0.1 转出去）。"""
+    global _NO_PROXY_OPENER
+    if _NO_PROXY_OPENER is None:
+        import urllib.request
+        _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    return _NO_PROXY_OPENER
+
+
+def ai_from_model(model_name: str) -> str:
+    """从 Antigravity 钩子报来的 modelName 推断显示在平板上的 AI 名字；认不出返回空串。"""
+    low = " ".join(str(model_name or "").split()).lower()
+    if not low or low in ("auto", "default"):
+        return ""
+    if "gemini" in low or "neon" in low:
+        return "Gemini"
+    if "claude" in low:
+        return "Claude"
+    if "codex" in low:
+        return "Codex"
+    if re.search(r"(^|[^a-z])(gpt|o1|o3|o4)([^a-z0-9]|$)", low) or "openai" in low:
+        return "GPT"
+    return ""
+
+
+def resolve_ai_name(model_name: str = "", sess: dict | None = None) -> str:
+    """确定报给服务的 AI 名字：显式配置（INKPAD_AI）> 当前模型推断 > 会话已有记录 > 默认 Gemini。"""
+    override = " ".join(os.environ.get("INKPAD_AI", "").split())[:40]
+    if override:
+        return override
+    inferred = ai_from_model(model_name)
+    if inferred:
+        return inferred
+    if isinstance(sess, dict):
+        saved = " ".join(str(sess.get("ai") or "").split())[:40]
+        if saved:
+            return saved
+    return AI_NAME
 
 
 def state_dir():
@@ -241,10 +320,13 @@ def file_uri_to_path(uri: str) -> str:
 
 
 def find_agentapi() -> str:
-    """跨平台定位 agentapi（Windows 为 agentapi.BAT，Unix 为 agentapi）。"""
+    """跨平台定位 agentapi：显式覆盖 > Antigravity 注入的可执行文件 > PATH > 默认安装位置。"""
     import shutil
     if os.environ.get("INKPAD_AGENTAPI"):
         return os.environ["INKPAD_AGENTAPI"]
+    env_exe = os.environ.get("ANTIGRAVITY_AGENTAPI_EXE", "").strip()
+    if env_exe and os.path.isfile(env_exe):
+        return env_exe
     found = shutil.which("agentapi")
     if found:
         return found
@@ -254,6 +336,60 @@ def find_agentapi() -> str:
         if cand.exists():
             return str(cand)
     return ""
+
+
+def get_conversation_state(sid: str, timeout: float = 2.0) -> tuple[bool | None, dict]:
+    """经 Antigravity 本机 Language Server 的 ConversationService/GetConversation 查询实时状态。
+
+    返回 (exists, info):
+    - exists=True: 对话存在，info 含 run_state、archived、title、summary
+    - exists=False: 平台明确返回该对话不存在
+    - exists=None: 未提供 LS 地址/令牌或接口暂不可用（调用方回退到本地状态 / agentapi）
+    """
+    import urllib.error
+    import urllib.request
+    addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
+    token = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
+    if not sid or not addr or not token:
+        return None, {}
+    base = addr if addr.lower().startswith(("http://", "https://")) else f"http://{addr}"
+    url = base.rstrip("/") + "/product.v1.ConversationService/GetConversation"
+    body = json.dumps({"conversationId": sid}, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
+            "x-antigravity-csrf-token": token,
+        },
+    )
+    try:
+        with _opener().open(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+            data = json.loads(raw) if raw.strip() else {}
+    except urllib.error.HTTPError as e:
+        raw = ""
+        try:
+            raw = e.read().decode("utf-8", "replace").lower()
+        except Exception:
+            pass
+        if e.code == 404 or any(k in raw for k in ("not_found", "not found", "no such conversation")):
+            return False, {}
+        return None, {}
+    except (OSError, ValueError):
+        return None, {}
+    if not isinstance(data, dict) or not data.get("id"):
+        return None, {}
+    state = data.get("state") if isinstance(data.get("state"), dict) else {}
+    ann = data.get("annotations") if isinstance(data.get("annotations"), dict) else {}
+    return True, {
+        "run_state": str(state.get("runState") or ""),
+        "archived": bool(ann.get("archived")),
+        "title": str(ann.get("title") or ""),
+        "summary": str(state.get("summary") or ""),
+    }
 
 
 def fetch_conversation_metadata(sid: str, timeout: float = 8.0) -> tuple[bool | None, dict]:
@@ -316,7 +452,8 @@ def hint_of(text: str) -> str:
         return ""
     plain = XML_BLOCK_RE.sub("", sanitize_text(text)).strip()
     line = (plain.splitlines()[0] if plain else "").strip()
-    if not line or line.startswith("/") or line.startswith("<") or line.startswith("【草稿纸"):
+    # 草稿纸自己发的话（【草稿纸…】开头；英文是 [ThinkPaper…] 开头，2026-12-13）不算用户说的
+    if not line or line.startswith("/") or line.startswith("<") or line.startswith("【草稿纸") or line.startswith("[ThinkPaper"):
         return ""
     return line[:40]
 
@@ -333,6 +470,13 @@ def parse_slash_command(text: str) -> str | None:
 
 
 def agentapi_command(path):
+    base = os.path.basename(path).lower()
+    env_exe = os.environ.get("ANTIGRAVITY_AGENTAPI_EXE", "").strip()
+    if base in ("language_server.exe", "language_server") or (
+        env_exe and not os.environ.get("INKPAD_AGENTAPI")
+        and os.path.normcase(os.path.normpath(path)) == os.path.normcase(os.path.normpath(env_exe))
+    ):
+        return [path, "agentapi"]
     if sys.platform != "win32" or not path.lower().endswith((".bat", ".cmd")):
         return [path]
     try:
@@ -357,12 +501,34 @@ def agentapi_command(path):
 
 def run_agentapi(args, timeout):
     command = agentapi_command(find_agentapi() or "agentapi")
+    kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
     return subprocess.run([*command, *args], capture_output=True,
-                          text=True, encoding="utf-8", errors="replace", timeout=timeout)
+                          text=True, encoding="utf-8", errors="replace", timeout=timeout, **kw)
 
 
-def adapt_text(text):
+# adapt_text 的英文改写（2026-12-13）：英文里「用 Read 工具看」的几种说法（use / using / with + Read）换成 read_file。
+# 单独的 Read（路径、书名、用户写的字）不动。
+_EN_READ = re.compile(r"\b([Uu]se|[Uu]sing|[Ww]ith|[Vv]ia) (the )?Read( tool)?\b(?![/\\\w]|\.\w)")
+
+
+def text_lang(text, lang=None):
+    """一段服务发来的话按哪种语言改写：给了 lang 用它；没给时看开头的标记（[ThinkPaper 是英文、【草稿纸 是中文），
+    都没有就用桥存着的 aiLang（ai_lang）。"""
+    if lang in AI_LANGS:
+        return lang
+    head = str(text or "").lstrip()[:12]
+    if head.startswith("[ThinkPaper"):
+        return "en"
+    if head.startswith("【草稿纸"):
+        return "zh"
+    return ai_lang()
+
+
+def adapt_text(text, lang=None):
+    """Claude Code 的说法换成 Antigravity 的：去掉工具名前缀，「用 Read 看」换成 read_file。lang 见 text_lang；中文的改写一字不动。"""
     text = sanitize_text(text).replace("mcp__inkpad__", "")
+    if text_lang(text, lang) == "en":
+        text = _EN_READ.sub(lambda m: f"{m[1]} read_file", text)
     return re.sub(r"用 *Read *(?=逐页|看)", "用 read_file ", text)
 
 
@@ -381,8 +547,9 @@ def mark_delivered(sub_id: str):
         atomic_write_json(state_dir() / "delivered.json", d)
 
 
-def save_protocol(proto):
-    atomic_text(state_dir() / "protocol.txt", adapt_text(proto))
+def save_protocol(proto, lang=None):
+    """lang：这份规矩的语言（服务回话里的 rulesLang）；没给按 adapt_text 的办法认。"""
+    atomic_text(state_dir() / "protocol.txt", adapt_text(proto, lang))
 
 
 def load_protocol():
@@ -390,6 +557,33 @@ def load_protocol():
         return (state_dir() / "protocol.txt").read_text("utf-8")
     except FileNotFoundError:
         return ""
+
+
+AI_LANGS = ("zh", "en")
+
+
+def save_ai_lang(data):
+    """服务回话（hello、status）里的 aiLang（AI 读的话此刻用什么语言，2026-12-13）存进桥的状态，照 save_protocol 那样。
+    回话里没有、或不是 zh/en 的不动。"""
+    lang = data.get("aiLang") if isinstance(data, dict) else None
+    if lang in AI_LANGS and lang != ai_lang(None):
+        atomic_text(state_dir() / "ai_lang.txt", lang)
+
+
+def ai_lang(default="zh"):
+    """存着的 aiLang（save_ai_lang）；没有就是 default。"""
+    try:
+        lang = (state_dir() / "ai_lang.txt").read_text("utf-8").strip()
+    except OSError:
+        return default
+    return lang if lang in AI_LANGS else default
+
+
+def ping_ai_lang(timeout=0.8):
+    """还没登记就要定语言时（tools/list）：问服务 /bridge/ping 的 aiLang，等得很短；连不上、没给就是 "zh"。"""
+    ok, data = http_json("GET", "/bridge/ping", timeout=timeout)
+    lang = data.get("aiLang") if ok and isinstance(data, dict) else None
+    return lang if lang in AI_LANGS else "zh"
 
 
 def inbox_path(sub_id):
@@ -413,7 +607,7 @@ def http_json(method: str, path: str, body=None, timeout: float = 10.0):
     if data_bytes is not None:
         req.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _opener().open(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", "replace")
             return True, json.loads(raw) if raw.strip() else {}
     except urllib.error.HTTPError as e:
@@ -426,7 +620,22 @@ def http_json(method: str, path: str, body=None, timeout: float = 10.0):
             msg = f"HTTP {e.code}"
         return False, msg
     except (OSError, ValueError):
-        return False, "连不上草稿纸服务。"
+        return False, say("SERVICE_DOWN", SERVICE_DOWN)
+
+
+def remember_rules_lang(sid, data):
+    """服务回话里钉住了的规则语言（rulesPinned 为真时的 rulesLang）记进这个对话的记录，下次 hello 带上（2026-12-14）：
+    服务重启后内存里没了钉住的，照它钉回去，存着的规矩不跟着平板换。没有记录的对话不建，没变不写。"""
+    lang = data.get("rulesLang") if isinstance(data, dict) and data.get("rulesPinned") is True else None
+    if lang not in AI_LANGS:
+        return
+
+    def put(record):
+        if not record or record.get("rulesLang") == lang:
+            return False
+        record["rulesLang"] = lang
+
+    update_session(sid, put)
 
 
 def strip_sensitive_status(data: dict) -> dict:
@@ -438,12 +647,12 @@ def hello_session(sess: dict, timeout=8.0):
     """向草稿纸服务登记会话。绝不泄露敏感返回字段。"""
     sid = sess.get("sid") or ""
     if not sid:
-        return False, "缺少 sid"
+        return False, say("NO_SID", NO_SID)
     payload = {
         "sid": sid,
         "label": sess.get("label") or label_of(sess.get("cwd") or ""),
         "cwd": sess.get("cwd") or "",
-        "ai": sess.get("ai") or AI_NAME,
+        "ai": resolve_ai_name(sess=sess),
     }
     if sess.get("started"):
         payload["started"] = int(sess["started"])
@@ -452,10 +661,14 @@ def hello_session(sess: dict, timeout=8.0):
         payload["hint"] = hint
     if sess.get("ink"):
         payload["ink"] = True
+    if sess.get("rulesLang") in AI_LANGS:  # 服务上回说钉住了的规则语言：服务重启后照它钉回去（2026-12-14，见 remember_rules_lang）
+        payload["rulesLang"] = sess["rulesLang"]
     ok, data = http_json("POST", "/bridge/hello", payload, timeout=timeout)
     if ok and isinstance(data, dict):
         if data.get("protocol"):
-            save_protocol(data["protocol"])
+            save_protocol(data["protocol"], data.get("rulesLang"))
+        save_ai_lang(data)
+        remember_rules_lang(sid, data)
         save_service_meta(
             submissions_dir=str(data.get("submissionsDir") or ""),
             skip_dirs=data.get("skipDirs") if isinstance(data.get("skipDirs"), list) else None,
@@ -609,6 +822,181 @@ TARGET_OTHER = "平板上开着的那本现在不是发往这个对话：要发�
 
 BRIDGE_READY = "之后平板上点「AI」交来的页会自己进这个对话，这一轮可以结束，不用等。"
 BRIDGE_MISSING = "但后台的桥没有在运行：这个插件要在 Antigravity 桌面程序里用，并且要在设置里启用它的后台进程；现在交来的页进不了这个对话。"
+# 状态、/ink 快捷命令回给 AI 的话（2026-12-13 从函数里挪成常量，中文一字不动）
+NOT_CONNECTED = "本对话还没接上草稿纸。"
+UNKNOWN_LABEL = "未知"
+SERVICE_DOWN = "连不上草稿纸服务。"
+NO_SID = "缺少 sid"
+STOPPED = "草稿纸服务已停止。下次启动后桥会自己连上。"
+STOP_DOWN = "草稿纸服务现在连不上。"
+OFF_DONE = "已断开并从平板列表撤下。"
+OFF_LOCAL = "已在本地断开，服务现在连不上。"
+OFF_AGAIN = "再打 /ink 可以接上。"
+STATUS_DOWN = "草稿纸服务现在连不上。"
+STATUS_JOINED = "本对话已登记接入。"
+STATUS_NOT_JOINED = "本对话未接入。"
+UNKNOWN_COMMAND = "无法识别这个草稿纸命令。"
+STARTED = "草稿纸服务没开，已经启动。"
+START_WINDOWS = ("已记下这个对话。请运行草稿纸所在文件夹里 inkthink 文件夹中的 start.bat，"
+                 "服务启动后后台的桥会自己连上。")
+START_MAC_LINUX = ("已记下这个对话。请在终端里进到草稿纸所在文件夹里的 inkthink 文件夹，运行 .venv/bin/python launch.py；"
+                   "服务启动后后台的桥会自己连上。")
+HERE_DOWN = "已接上草稿纸，改发时连不上服务。"
+HERE_NO_STATUS = "已请求改发，现在查不到平板状态。"
+
+# 桥（common、bridge、hook、mcp 四个文件）给 AI 的话的英文（2026-12-13）：键是那句中文常量的名字（在四个文件里哪一个都行），
+# 占位符和中文一样（tests/test_en_agybridge.py 守着）；缺了的退回中文，不报错。按 ai_lang()（桥存着的服务 aiLang）选。
+# 和 mcp_server 同名的几句（CONNECT_HEAD、TABLET_*、TARGET_*）和 mcp_server.EN 一字不差（测试守着）。
+# 放在这里、不另开文件：tools/deploy.py 的 CHAT_FILES 要列出 MCP 进程导入的每个文件，那个文件不归这一批改。
+EN = {
+    "CONNECT_HEAD": "ThinkPaper is connected ({ai}, folder \"{label}\").",
+    "TABLET_OPEN": "ThinkPaper is open on the tablet.",
+    "TABLET_CLOSED": "ThinkPaper is not open on the tablet now.",
+    "TARGET_HERE": "The notebook open on the tablet, \"{nb}\", sends to this session.",
+    "TARGET_LOCAL": "The notebook open on the tablet is set to Local only and is not sent to AI.",
+    "TARGET_UNSET": ("The notebook open on the tablet has no session chosen to send to yet: ask the user to tap "
+                     "the small button left of AI on the tablet and choose this session."),
+    "TARGET_OTHER": ("The notebook open on the tablet does not send to this session now: to send here, ask the user to tap "
+                     "the small button left of AI on the tablet and change the choice."),
+    "BRIDGE_READY": ("From now on, pages the user sends by tapping AI on the tablet will arrive in this session "
+                     "automatically; you can end this turn; there is no need to wait."),
+    "BRIDGE_MISSING": ("But the background bridge is not running: this plugin has to be used in the Antigravity desktop app, "
+                       "with its background process turned on in the settings; pages sent now cannot get into this session."),
+    "NOT_CONNECTED": "This session is not connected to ThinkPaper yet.",
+    "UNKNOWN_LABEL": "unknown",
+    "SERVICE_DOWN": "Cannot connect to the ThinkPaper server.",
+    "NO_SID": "sid is missing",
+    "STOPPED": "The ThinkPaper server has stopped. The bridge will connect automatically the next time it starts.",
+    "STOP_DOWN": "Cannot reach the ThinkPaper server now.",
+    "OFF_DONE": "Disconnected and removed from the tablet's list.",
+    "OFF_LOCAL": "Disconnected locally; the server cannot be reached now.",
+    "OFF_AGAIN": "Type /ink again to connect.",
+    "STATUS_DOWN": "Cannot reach the ThinkPaper server now.",
+    "STATUS_JOINED": "This session is registered as connected.",
+    "STATUS_NOT_JOINED": "This session is not connected.",
+    "UNKNOWN_COMMAND": "This ThinkPaper command is not recognized.",
+    "STARTED": "The ThinkPaper server was not running; it has been started.",
+    "START_WINDOWS": ("This session is noted. Please run start.bat in the inkthink folder inside the ThinkPaper folder; "
+                      "once the server starts, the background bridge will connect automatically."),
+    "START_MAC_LINUX": ("This session is noted. Please go to the inkthink folder inside the ThinkPaper folder in a terminal "
+                        "and run .venv/bin/python launch.py; once the server starts, the background bridge will connect by "
+                        "itself."),
+    "HERE_DOWN": "Connected to ThinkPaper, but the server could not be reached when routing the notebook here.",
+    "HERE_NO_STATUS": "Sent a request to route the notebook here; the tablet status cannot be checked now.",
+    # bridge.py
+    "TRIGGER": ("[ThinkPaper] A new page came from the tablet (submission={sub}). A system message gives this page's details "
+                "and the images to look at: first use read_file to look at the images it lists, then use ink_reply "
+                "(submission set to {sub}) to write your answer and the readings back on the page, and in the session say "
+                "only in half a sentence what you wrote. If you do not see that system message, this page has already been handled "
+                "or the user withdrew it: do nothing, just end this turn."),
+    # hook.py
+    "CLAIM_DOWN": "The ThinkPaper server cannot be reached now; this page will be sent again later. Just end this turn.",
+    "CLAIM_GONE": ("The user has withdrawn this page or sent it to another session; there is nothing to do. "
+                   "Just end this turn."),
+    "FAST_DONE": "[ThinkPaper: command done]\n{result}\nPlease tell the user the status above briefly and end this turn.",
+    # mcp.py
+    "CONFIRM_LATE": ("Waited about 45 seconds; the user has not answered yet (the confirmation card stays on the tablet; "
+                     "once answered, the answer will arrive in the session automatically as a new message "
+                     "[ThinkPaper: confirmed]). "
+                     "Go on with your own understanding for now, and mark in your reply which parts are guesses."),
+    "ASK_PENDING": ("The user has not answered yet (the card stays on the tablet). Stop this turn here and wait: "
+                    "do not choose for the user, and do not go ahead with any of the options; once the user answers, "
+                    "the answer will arrive automatically as a new message ([ThinkPaper: answer])."),
+    "EDIT_PENDING": ("The user has not chosen yet (the card stays at the top of the tablet). Stop this turn here and wait: "
+                     "do not choose for the user, and do not touch this file yet; once the user chooses, it will arrive "
+                     "automatically as a new message ([ThinkPaper: answer]); then call ink_edit again with mode as that "
+                     "message says."),
+    "ITEMS_EMPTY": "Error: items must not be empty.",
+    "REPLY_FAILED": "Writing back to ThinkPaper failed: {error}",
+    "REPLY_DONE": "Wrote {count} items back to \"{page}\".",
+    "REPLY_OFFLINE": ("Note: ThinkPaper is not open on the tablet now; the write-back is queued and will appear on the page "
+                      "once it is opened."),
+    "REPLY_NOTE": "Note from the server: {note}",
+    "NO_PATH": "Error: path is missing.",
+    "SHOW_FAILED": "Not pushed: {error}",
+    "PUSH_BOOK": "Pushed",
+    "SHOW_LATER": "a notice will pop up on the tablet",
+    "SHOW_LATER_OFFLINE": "ThinkPaper is not open on the tablet now; once it is opened, the page is in the notebook \"{book}\"",
+    "SHOW_DONE": ("Pushed to the tablet: \"{title}\" (page {no} of \"{book}\"); {later}. After the user marks it up, "
+                  "it will come back as a [ThinkPaper] message."),
+    "IMPORT_FAILED": "Not imported: {error}",
+    "IMPORT_UPDATED": ("Updated \"{title}\" in place ({pages} pages; the handwriting is kept): {updated}. "
+                       "On the tablet, changed pages show where the changes are, and can be compared with the old "
+                       "version.{remind}"),
+    "IMPORT_LATER_OFFLINE": "ThinkPaper is not open on the tablet now; once it is opened, it is in the notebook list at the top left",
+    "IMPORT_DONE": "Imported: \"{title}\", {pages} pages; {later}.",
+    "IMG_TOO_BIG": "too large ({mb:.1f} MB)",
+    "IMG_ENOUGH": "enough images are already attached this time",
+    "DROPPED_HEAD": "\n\n(The {n} images below are not attached to the result; use read_file to view them by path.)\n",
+    "DROPPED_ROW": "- {path}: {why}",
+    "SNAPSHOT_FAILED": "Could not get the snapshot: {error}",
+    "SCAN_FAILED": "Could not get the whole-notebook check result: {error}",
+    "NO_QUESTIONS": "Error: questions is missing.",
+    "CONFIRM_FAILED": "The confirmation card was not sent: {error}",
+    "CONFIRM_OFFLINE": ("ThinkPaper is not open on the tablet now: the confirmation card stays on that page, and once the user "
+                        "opens it, the answer will arrive automatically as a new message. Go on with your own understanding "
+                        "for now, and mark in your reply which parts are guesses."),
+    "CONFIRM_WAIT_FAILED": ("No confirmation answer came: {error}. Go on with your own understanding for now, "
+                            "and mark in your reply which parts are guesses."),
+    "ASK_ONE": "Error: give exactly one of question and result.",
+    "ASK_TOO_MANY": "Error: options can have at most 4 items.",
+    "ASK_FAILED": "The card was not sent: {error}",
+    "ASK_OFFLINE": "ThinkPaper is not open on the tablet now, so the card was not sent: ask the user in the session instead.",
+    "RESULT_OFFLINE": ("ThinkPaper is not open on the tablet now, so the card was not sent: write the result directly in "
+                       "the session."),
+    "RESULT_SHOWN": ("The result card is now shown at the top of the tablet; it disappears once the user reads it and taps Got it. "
+                     "No need to wait."),
+    "CARD_WAIT_FAILED": "No answer came ({error}). {pending}",
+    "EDIT_NO_PATH": "Error: path is missing (the path of the original file to change).",
+    "EDIT_BAD_MODE": "Error: mode can only be overwrite or saveas; leave it out when unsure.",
+    "EDIT_FAILED": "Not done: {error}",
+    "EDIT_WAIT_FAILED": "The user's choice did not come ({error}). {pending}",
+    "NO_SESSION": "Cannot tell which session this is; nothing was done",
+    "MCP_FAILED": "The ThinkPaper MCP server failed to handle this.",
+    "UNKNOWN_TOOL": "Unknown tool: {name}",
+    "UNKNOWN_METHOD": "Unsupported method: {method}",
+}
+
+
+# 数量是 1 时的英文（2026-12-14，同 mcp_server.EN_ONE）：键是 EN 里带数量的那几条，占位符不多于 EN 那条；say_n 用。
+EN_ONE = {
+    "REPLY_DONE": "Wrote {count} item back to \"{page}\".",
+    "IMPORT_UPDATED": ("Updated \"{title}\" in place ({pages} page; the handwriting is kept): {updated}. "
+                       "On the tablet, changed pages show where the changes are, and can be compared with the old "
+                       "version.{remind}"),
+    "IMPORT_DONE": "Imported: \"{title}\", {pages} page; {later}.",
+    "DROPPED_HEAD": "\n\n(The image below is not attached to the result; use read_file to view it by path.)\n",
+}
+
+
+def say_n(name, zh, n, lang=None):
+    """带数量 n 的一句：英文、n 是 1 时取 EN_ONE[name]（单数），别的同 say。"""
+    if (lang if lang in AI_LANGS else ai_lang()) == "en" and name in EN_ONE:
+        try:
+            if not isinstance(n, bool) and int(n) == 1:
+                return EN_ONE[name]
+        except (TypeError, ValueError):
+            pass
+    return say(name, zh, lang)
+
+
+def say(name, zh, lang=None):
+    """一句给 AI 的话：zh 是那句中文（调用处的常量），name 是它的名字。语言是 "en"（没给 lang 就按 ai_lang()）时取 EN[name]，
+    EN 里没有就退回中文，不报错。"""
+    if (lang if lang in AI_LANGS else ai_lang()) != "en":
+        return zh
+    return EN.get(name, zh)
+
+
+def joined(parts, lang=None):
+    """几句接成一段：中文直接接（和原来一样）；英文句子之间隔一个空格。"""
+    parts = [p for p in parts if p]
+    if (lang if lang in AI_LANGS else ai_lang()) != "en":
+        return "".join(parts)
+    out = ""
+    for p in parts:
+        out = p if not out else (out + p if out[-1].isspace() or p[0].isspace() else out + " " + p)
+    return out
 
 
 def progress(sid, sub, stage):
@@ -620,28 +1008,29 @@ def ack(sid, sub):
 
 
 def format_status(sess, data):
+    lang = ai_lang()
     if sess.get("ink"):
-        label = label_of(sess.get("cwd", "")) or sess.get("label") or "未知"
-        text = CONNECT_HEAD.format(ai=AI_NAME, label=label)
+        label = label_of(sess.get("cwd", "")) or sess.get("label") or say("UNKNOWN_LABEL", UNKNOWN_LABEL, lang)
+        parts = [say("CONNECT_HEAD", CONNECT_HEAD, lang).format(ai=resolve_ai_name(sess=sess), label=label)]
     else:
-        text = "本对话还没接上草稿纸。"
+        parts = [say("NOT_CONNECTED", NOT_CONNECTED, lang)]
     if data.get("tabletOnline"):
-        text += TABLET_OPEN
+        parts.append(say("TABLET_OPEN", TABLET_OPEN, lang))
         if data.get("isTarget"):
-            text += TARGET_HERE.format(nb=data.get("targetNb", ""))
+            parts.append(say("TARGET_HERE", TARGET_HERE, lang).format(nb=data.get("targetNb", "")))
         elif data.get("targetLocal"):
-            text += TARGET_LOCAL
+            parts.append(say("TARGET_LOCAL", TARGET_LOCAL, lang))
         elif data.get("targetUnset"):
-            text += TARGET_UNSET
+            parts.append(say("TARGET_UNSET", TARGET_UNSET, lang))
         else:
-            text += TARGET_OTHER
+            parts.append(say("TARGET_OTHER", TARGET_OTHER, lang))
     else:
-        text += TABLET_CLOSED
+        parts.append(say("TABLET_CLOSED", TABLET_CLOSED, lang))
     if sess.get("ink"):
         alive = read_json(state_dir() / "bridge.alive", 0)
         running = isinstance(alive, (int, float)) and 0 <= time.time() - alive <= BRIDGE_ALIVE_S
-        text += BRIDGE_READY if running else BRIDGE_MISSING
-    return text
+        parts.append(say("BRIDGE_READY", BRIDGE_READY, lang) if running else say("BRIDGE_MISSING", BRIDGE_MISSING, lang))
+    return joined(parts, lang)
 
 
 def local_service_port():
@@ -657,10 +1046,14 @@ def local_service_port():
 def start_local_service(port, timeout):
     root = Path(__file__).resolve().parents[1]
     python = (root / ".venv" / "Scripts" / "python.exe") if WINDOWS else (root / ".venv" / "bin" / "python")
+    cmd = [str(python) if python.is_file() else sys.executable, str(root / "launch.py"), "--port", str(port)]
+    if os.environ.get("INKPAD_DATA"):
+        cmd.extend(["--data", os.environ["INKPAD_DATA"]])
+    if os.environ.get("INKPAD_BOOKS"):
+        cmd.extend(["--books", os.environ["INKPAD_BOOKS"]])
     # /ink 是用户主动启动，不带 --auto。launch.py 会等服务应答，server.py 启动时清掉停用标记。
     try:
-        result = subprocess.run([str(python) if python.is_file() else sys.executable,
-                                 str(root / "launch.py"), "--port", str(port)], cwd=root,
+        result = subprocess.run(cmd, cwd=root,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=timeout)
         return result.returncode == 0
@@ -672,7 +1065,7 @@ def connect_action(sid, action="connect", about=None):
     from urllib.parse import quote
     if action == "stop":
         ok, _ = http_json("POST", "/bridge/stop", {}, timeout=6)
-        return "草稿纸服务已停止。下次启动后桥会自己连上。" if ok else "草稿纸服务现在连不上。"
+        return say("STOPPED", STOPPED) if ok else say("STOP_DOWN", STOP_DOWN)
     if action == "off":
         def disconnect(record):
             sent_path(sid).unlink(missing_ok=True)
@@ -680,16 +1073,18 @@ def connect_action(sid, action="connect", about=None):
 
         update_session(sid, disconnect)
         ok, _ = http_json("POST", "/bridge/bye", {"sid": sid}, timeout=4)
-        return ("已断开并从平板列表撤下。" if ok else "已在本地断开，服务现在连不上。") + "再打 /ink 可以接上。"
+        return joined([say("OFF_DONE", OFF_DONE) if ok else say("OFF_LOCAL", OFF_LOCAL), say("OFF_AGAIN", OFF_AGAIN)])
     status_path = "/bridge/status?sid=" + quote(sid, safe="")
     if action == "status":
         sess = load_session(sid)  # 只查不记：没接上的对话查一下状态，不为它建记录
         ok, data = http_json("GET", status_path, timeout=4)
         if ok:
+            save_ai_lang(data)
             return format_status(sess, data)
-        return "草稿纸服务现在连不上。" + ("本对话已登记接入。" if sess.get("ink") else "本对话未接入。")
+        return joined([say("STATUS_DOWN", STATUS_DOWN),
+                       say("STATUS_JOINED", STATUS_JOINED) if sess.get("ink") else say("STATUS_NOT_JOINED", STATUS_NOT_JOINED)])
     if action not in ("connect", "here"):
-        return "无法识别这个草稿纸命令。"
+        return say("UNKNOWN_COMMAND", UNKNOWN_COMMAND)
     port = local_service_port()
     # 快捷命令的钩子最多等 12 秒。本机登记、启动、重连和改发共用这段时间。
     deadline = time.monotonic() + 10.5
@@ -697,8 +1092,8 @@ def connect_action(sid, action="connect", about=None):
     def remaining(limit):
         return min(limit, max(0.01, deadline - time.monotonic())) if port else limit
 
-    ensure_session_cwd(sid, timeout=3.5 if port else 8)
-    fields = dict(ink=True, sleeping=False, ai=AI_NAME, last_active_at=time.time())
+    existing = ensure_session_cwd(sid, timeout=3.5 if port else 8)
+    fields = dict(ink=True, sleeping=False, ai=resolve_ai_name(sess=existing), last_active_at=time.time())
     if isinstance(about, str) and (about := " ".join(about.split())[:40]):
         fields["about"] = about
     sess = update_session(sid, fields)
@@ -706,19 +1101,17 @@ def connect_action(sid, action="connect", about=None):
     prefix = ""
     if not ok and port and start_local_service(port, remaining(9)):
         ok, data = hello_session(sess, timeout=remaining(2))
-        prefix = "草稿纸服务没开，已经启动。"
+        prefix = say("STARTED", STARTED)
     if not ok:
         if WINDOWS:
-            return ("已记下这个对话。请运行草稿纸所在文件夹里 inkthink 文件夹中的 start.bat，"
-                    "服务启动后后台的桥会自己连上。")
-        return ("已记下这个对话。请在终端里进到草稿纸所在文件夹里的 inkthink 文件夹，运行 .venv/bin/python launch.py；"
-                "服务启动后后台的桥会自己连上。")
+            return say("START_WINDOWS", START_WINDOWS)
+        return say("START_MAC_LINUX", START_MAC_LINUX)
     if action == "here":
         ok, _ = http_json("POST", "/bridge/claim", {"sid": sid}, timeout=remaining(4))
         if not ok:
-            return prefix + "已接上草稿纸，改发时连不上服务。"
+            return joined([prefix, say("HERE_DOWN", HERE_DOWN)])
         ok, data = http_json("GET", status_path, timeout=remaining(4))
         if not ok:
-            return prefix + "已请求改发，现在查不到平板状态。"
+            return joined([prefix, say("HERE_NO_STATUS", HERE_NO_STATUS)])
     baseline_files(sid, sess.get("cwd", ""))
-    return prefix + format_status(sess, data)
+    return joined([prefix, format_status(sess, data)])

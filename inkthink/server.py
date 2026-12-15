@@ -12,6 +12,9 @@ from __future__ import annotations
 import argparse
 import atexit
 import base64
+import collections
+import contextlib
+import copy
 import difflib
 import faulthandler
 import gzip
@@ -25,6 +28,7 @@ import re
 import secrets
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -53,6 +57,7 @@ import paragraphs
 import pdfsave
 from prep_reco import PreparedRecognition
 import prompt
+import server_en
 import inksheet
 import red_runs
 import relations
@@ -78,7 +83,9 @@ except ImportError:
     qrcode = None
 
 ROOT = Path(__file__).resolve().parent
-STATIC = ROOT / "static"
+# 平板页面的文件。INK_TEST_STATIC 只给浏览器测试用（tests/browser/offline_update.mjs 拷一份 static 到临时文件夹、改一个文件，
+# 看离线副本换不换新版；2026-12-13 第四步第一批阶段 2a）；平时不设
+STATIC = Path(os.environ["INK_TEST_STATIC"]).resolve() if os.environ.get("INK_TEST_STATIC") else ROOT / "static"
 
 PAGE_W, MARGIN_W, SCRATCH_H = 1000, 380, 1414
 TW = PAGE_W + MARGIN_W
@@ -149,16 +156,135 @@ SCAN_MAX_PAGES = 40
 # 快照（平板画的图）里长回答的卡片、小蓝点上的红字都看不到、也不附卡片的图：消息里如实说一句（snapshot_unsent）。
 # 这两句本该和别的消息文字一起放在 prompt.py；这次那个文件另有人在改，先放在这里
 SCAN_DOT_UNSENT = "（这个小蓝点浮出来时我在上面写了红字，还没交：图里只有这个点，看不到红字；我在平板上点「AI」时它会收成圈号，连同红字一起交给你）"
+SNAP_CARDS = "{n} 张卡片"
+SNAP_DOTS = "{n} 个小蓝点"
+SNAP_JOIN = "、"
+SNAP_SHOWN_CARDS = "圈号"
+SNAP_SHOWN_DOTS = "小蓝点"
+SNAP_SHOWN_JOIN = "和"
+SNAPSHOT_UNSENT = ("这一页有 {what}上有我还没交的红字：快照的图里只有{shown}，看不到这些红字；"
+                   "我在平板上点「AI」时会连同红字一起交给你。")
+# 「页面：」那句说的是哪一页（App.page_label）
+LABEL_ORIG = "，原文件第 {n} 页"
+LABEL_HIDDEN = "，PPT 里的隐藏页"
+LABEL_CITE = "；Zotero 文献：{who}《{title}》，条目 {item}"
+LABEL_DOC = "《{title}》第 {no} 页（文档页{orig}{hid}{cite}，我在上面写写画画）"
+LABEL_AFTER = "插在原文件第 {n} 页后"
+LABEL_FRONT = "插在最前面"
+LABEL_INSERTED = "《{title}》第 {no} 页（{where}的空白纸）"
+LABEL_OTHER_IN = "另一个对话（「{label}」文件夹里的）"
+LABEL_OTHER = "另一个对话"
+LABEL_PUSHED_BY = "{who}推送到平板的「{title}」（我在上面写写画画）"
+LABEL_PUSHED_YOU = "你推送到平板的「{title}」（我在上面写写画画）"
+LABEL_BOARD_BLANK = "「{title}」第 {no} 页（插入的空白纸）"
+LABEL_BLANK = "{title}第 {no} 页（空白草稿纸）"
+# 消息里怎么称呼别的对话（App.who_name）、卡片下面接着回的一段（App.others_on）
+WHO_TAG = " {ai} "
+WHO_NO_LABEL = "别的{tag}对话"
+WHO_LABEL = "「{label}」的{another}{tag}对话"
+WHO_ANOTHER = "另一个"
+WHO_THE = ""
+CARD_MORE = "圈号 {n} 下面接着回的一段"
+# 写回的一条不收时为什么（item_problem），短批注写长了收成卡片时放在哪（settle_items）
+PROBLEM_NOT_ITEM = "不是一条批注（要写成 {type, …}）"  # 不经 format
+PROBLEM_TYPE = "type「{t}」不认识"
+PROBLEM_TEXT = "缺 text"
+PROBLEM_LINK = "缺 from 或 to（连线的两头）"
+PROBLEM_GROUP = "缺 anchors（归成一类的那几组）"
+PROBLEM_RESULT = "缺 anchor（s 编号）或 ok（true / false）"
+PROBLEM_FORMULA = "缺 tex（LaTeX）"
+PROBLEM_SKETCH = "nodes（或旧写法的 shapes）里没有能画的"
+PROBLEM_FIGURE = "缺 path（图的文件路径）"
+PROBLEM_OTHER = "缺必填的内容"
+WHERE_ANCHOR = " {a} "
+WHERE_BOX = " box 指的那块"
+WHERE_LAST = "这一轮最后一句还没答的红笔问题"
+LIST_SEP = "、"  # 几个组号、页号连起来
+# 导入时原地更新：这次改了什么（App.change_headline；和 change_summary 的 headline 同样的话，那边给平板的 text 也用它的拼法）
+HEAD_CHANGED = "第 {pages} 页有改动"
+HEAD_ADDED = "新增第 {pages} 页"
+HEAD_REMOVED = "删掉了旧版第 {pages} 页"
+HEAD_REMOVED_INK = "（上面的手写另存了）"
+HEAD_JOIN = "；"
+HEAD_SAME = "内容没有变化"
+HEAD_RENAMED = "从《{old}》换成了《{new}》：{what}"
+CONFIRM_ASK = "这里写的是？"  # 确认卡片上 AI 没写问题时的问话（平板上照中文显示；回给英文的 AI 时换成英文）
 
 
-def snapshot_unsent(cards, dots):
-    """快照消息里的一句：这一页有几张卡片、几个小蓝点上有还没交的红字，快照的图里看不到。都没有返回 None。"""
-    what = "、".join(x for x in (f"{cards} 张卡片" if cards else "", f"{dots} 个小蓝点" if dots else "") if x)
+# -- 给 AI 的话的英文版（2026-12-13）：server.py 里在 prompt.build_* 之外拼给 AI 的固定的话，挪成有名字的常量（中文一字不动），
+# 英文在 server_en.EN（键是常量名，占位符一样；tests/test_en_server.py 守着）。只翻给 AI 的：经 /bridge/* 回给插件、Codex、桥的字，
+# 和拼进交给 AI 的消息里的片段。平板上显示的字（/api/*、卡片上的问话和选项、提示条）照旧发中文，由平板的 i18n.js 按平板的语言换。
+
+def say(name, lang="zh"):
+    """按名字取一句给 AI 的话：lang 是 "en" 时取 server_en.EN[name]（没有就退回中文，不报错）；别的都是本文件里那个常量的原值。"""
+    zh = globals()[name]
+    return server_en.EN.get(name, zh) if lang == "en" else zh
+
+
+def undo_warning(warning, lang="zh"):
+    """撤回的说明（undo_book 的 warning，「；」连着几句）拼进给 AI 的撤回消息时：英文按「；」拆开，逐句照 server_en.UNDO_WARNINGS 换，
+    用 "; " 接；对不上的那一句照中文（2026-12-14 F2）。中文、没有说明时原样。"""
+    if lang != "en" or not isinstance(warning, str) or not warning:
+        return warning
+    return "; ".join(bridge_error(w, "en", server_en.UNDO_WARNINGS) for w in warning.split("；"))
+
+
+def ai_name(name, lang="zh"):
+    """自带的本子名（草稿本、推送本子没改过名时的「推送」「推送 · 文件夹名」、以前那本「Claude 推送」）给英文的 AI 说成英文，
+    和平板英文界面（i18n.js 的 BUILT_IN、「Pushed · 」）一样；别的名字（用户起的、文件名）原样。中文时原样。"""
+    if lang != "en" or not isinstance(name, str):
+        return name
+    if name in server_en.NAMES:
+        return server_en.NAMES[name]
+    if name.startswith(server_en.PUSH_PREFIX_ZH):
+        return server_en.PUSH_PREFIX + name[len(server_en.PUSH_PREFIX_ZH):]
+    return name
+
+
+def name_from_ai(name):
+    """ai_name 反过来：英文的 AI 照消息里写的英文名（Scratchpad、Pushed · 文件夹名）找本子时换回中文名；不是这几个返回 None。"""
+    back = {v: k for k, v in server_en.NAMES.items()}
+    if name in back:
+        return back[name]
+    if name.startswith(server_en.PUSH_PREFIX) and len(name) > len(server_en.PUSH_PREFIX):
+        return server_en.PUSH_PREFIX_ZH + name[len(server_en.PUSH_PREFIX):]
+    return None
+
+
+def _en_piece(text):
+    """报错里截出来的一段（本子的说法、书名、列表……）换成英文：认得的说法查 server_en.PHRASES，《书名》写成 "书名"，
+    自带的本子名按 ai_name；别的（路径、文件名、系统的报错）原样。"""
+    if text in server_en.PHRASES:
+        return server_en.PHRASES[text]
+    m = re.fullmatch(r"《(.*)》", text, re.S)
+    if m:
+        return f"\"{ai_name(m[1], 'en')}\""
+    return ai_name(text, "en")
+
+
+def bridge_error(msg, lang="zh", table=None):
+    """经 /bridge/* 回给 AI 的报错换成英文（lang 是 "en" 时）：按 server_en.ERRORS 的中文句式整句对上，截出来的几段经 _en_piece
+    换（名字以 list 开头的那段按「、」拆开逐个换，用 ", " 接）；对不上的照中文。中文时原样。table：换一张同样写法的表（undo_warning 用）。"""
+    if lang != "en" or not isinstance(msg, str):
+        return msg
+    for pat, en in server_en.ERRORS if table is None else table:
+        m = re.fullmatch(pat, msg, re.S)
+        if m:
+            parts = {k: (", ".join(_en_piece(x) for x in v.split("、")) if k.startswith("list") else _en_piece(v))
+                     for k, v in m.groupdict(default="").items()}
+            return en.format(**parts)
+    return msg
+
+
+def snapshot_unsent(cards, dots, lang="zh"):
+    """快照消息里的一句：这一页有几张卡片、几个小蓝点上有还没交的红字，快照的图里看不到。都没有返回 None。lang：收消息的对话的语言。"""
+    what = say("SNAP_JOIN", lang).join(x for x in (say("SNAP_CARDS", lang).format(n=cards) if cards else "",
+                                                   say("SNAP_DOTS", lang).format(n=dots) if dots else "") if x)
     if not what:
         return None
-    shown = "和".join(x for x in ("圈号" if cards else "", "小蓝点" if dots else "") if x)
-    return (f"这一页有 {what}上有我还没交的红字：快照的图里只有{shown}，看不到这些红字；"
-            "我在平板上点「AI」时会连同红字一起交给你。")
+    shown = say("SNAP_SHOWN_JOIN", lang).join(x for x in (say("SNAP_SHOWN_CARDS", lang) if cards else "",
+                                                          say("SNAP_SHOWN_DOTS", lang) if dots else "") if x)
+    return say("SNAPSHOT_UNSENT", lang).format(what=what, shown=shown)
 # 平板浏览电脑文件夹时不进去的文件夹（另外跳过 . 和 $ 开头的）
 BROWSE_SKIP = {"node_modules", "__pycache__", "venv", "env", "site-packages", "system volume information"}       # 整本检测一次最多交几页
 CONFIRM_WAIT_S = 25       # 等用户回答确认卡片时，一次长轮询最多挂这么久
@@ -457,6 +583,7 @@ class ClientGone(Exception):
 # ---------------------------------------------------------------- 对话登记与事件
 
 LEASE_S = 30   # 交给对话后多久没确认收到就重新给（插件取到后出错时不丢）
+AI_LANGS = prompt.LANGS  # AI 读的话认的语言（"zh"、"en"），见 App.ai_lang
 
 
 class Bridge:
@@ -482,6 +609,9 @@ class Bridge:
         self.where = None      # 平板当前打开的 {nb, page}
         self.leases = {}       # 投递编号 -> 交出去的时刻：已交给对话、等它确认收到
         self.withdrawn = {}    # (原对话, 投递编号) -> 收回通知的到期时刻，只在内存里留十分钟
+        # 平板上选的界面语言（"zh"/"en"，平板每次等事件时带着报来，见 api_events）：只在内存里，不存盘，服务重启后等平板再报
+        #（2026-12-13，AI 那一边的话加英文版；App.ai_lang 的第 3 级）
+        self.tablet_lang = None
 
     def persist(self):
         """排队待取的投递、还没回答的确认卡片和问话卡片存到文件：服务重启（比如更新代码）后接着用。"""
@@ -557,21 +687,37 @@ class Bridge:
     def tablet_online(self):
         return time.time() - self.tablet_seen < TABLET_ALIVE_S
 
-    def hello(self, sid, label, cwd, started=None, hint="", ink=False, ai=""):
+    def hello(self, sid, label, cwd, started=None, hint="", ink=False, ai="", lang=None, default_lang="zh", rules_lang=None):
         """插件登记（或重新登记）这个对话。started：对话开始的时刻（毫秒；插件从 $.session.usage() 取，拿不到就不给，
         这里也不另编一个）；hint：插件连上时从对话记录里取的最后一句用户打的话；ink：这个对话里执行过 /ink；
         ai：这个对话是哪个 AI（2026-11-17，为以后接别的 AI 留的；写回纸上的蓝字记作者、推的页上记是谁推的时用，没报过的记 Claude，见 App.author_of）。
+        lang：这个对话明说要 AI 读哪种语言（"zh"/"en"，Codex 的 ink_connect language、Claude 的 /ink en；2026-12-13），
+        记成 lang；固定规则的语言 rulesLang 第一次登记时钉住（明说的，没明说就是 default_lang：调用的人给的 App.ai_lang(None)），
+        之后只有明说了、又和钉住的不同才改。两样都只在内存里。
+        rules_lang：来登记的一方手里的规则已经是钉住的哪种（插件、桥在服务回话的 rulesPinned 为真时记下，hello 带回来；2026-12-14）：
+        服务重启后内存里没了钉住的，照它钉回去，不按此刻的平板重钉。次序：明说的 lang → 已钉住的 → rules_lang → 原来的办法。
         没给的沿用上次登记时记下的。"""
         with self.cond:
             now = time.time()
             old = self.sessions.get(sid) or {}
             good_start = isinstance(started, (int, float)) and not isinstance(started, bool) and started > 0
+            said = lang if lang in AI_LANGS else old.get("lang")
+            rules = old.get("rulesLang")
+            if lang in AI_LANGS:
+                rules = lang
+            elif rules not in AI_LANGS and rules_lang in AI_LANGS:
+                rules = rules_lang
+            elif rules not in AI_LANGS:
+                # 第一次登记时只有缺省的中文可依（对话没明说、config 没写、平板还没报）：先不钉，等 App.rules_lang 头一回看到
+                # 有来处的语言再钉（服务刚启动、/ink 刚拉起服务时，插件的 hello 常比平板的第一次 /api/events 早到）
+                rules = said or (default_lang if default_lang in AI_LANGS else None)
             self.sessions[sid] = {"sid": sid, "label": label or "对话", "cwd": cwd or "",
                                   "seen": now, "active": old.get("active", now),
                                   "started": int(started) if good_start else old.get("started"),
                                   "hint": hint[:40] if hint else old.get("hint"),
                                   "ink": bool(ink) or bool(old.get("ink")),
-                                  "ai": ai[:40] if ai else old.get("ai") or ""}
+                                  "ai": ai[:40] if ai else old.get("ai") or "",
+                                  "lang": said, "rulesLang": rules}
             self.queues.setdefault(sid, [])
         self.emit("sessions")
 
@@ -731,6 +877,21 @@ class App:
         self.cfg = load_config(Path(args.config) if args.config else ROOT / "config.json")
         self.host = args.host or self.cfg.get("host") or "0.0.0.0"
         self.port = int(args.port or self.cfg.get("port") or 8765)
+        # 可选的 HTTPS 和「出门也能用」（2026-12-13 第四步第一批阶段 1）：都在本机不提交的 config.json 里，没写就和以前一样。
+        # 证书、私钥的相对路径按 config.json 所在的文件夹算（暂定）；HTTPS 另开一个端口，缺省 http 端口加一（暂定），
+        # 原来的 http 端口照旧开着（插件、launch.py、mcp_server.py 都连 http://127.0.0.1:端口）。
+        cfg_dir = (Path(args.config) if args.config else ROOT / "config.json").resolve().parent
+        cert, key = (str(self.cfg.get(k) or "").strip() for k in ("tls_cert", "tls_key"))
+        self.tls_paths = (cfg_dir / cert, cfg_dir / key) if cert and key else None
+        if bool(cert) != bool(key):
+            print("[HTTPS] config.json 里 tls_cert 和 tls_key 要一起写；只写了一个，这次不开 HTTPS")
+        hp = self.cfg.get("https_port")
+        self.https_port = int(hp) if hp not in (None, "") else (self.port + 1 if self.port else 0)
+        self.page_origin = web_origin(self.cfg.get("page_url"), "page_url")  # 页面地址：在家时平板打开的
+        self.alt_origin = web_origin(self.cfg.get("away_url"), "away_url")    # 出门地址（可选）：页面地址连不上时平板改走它
+        self.https = None    # HTTPS 真开起来了（证书加载成功、端口占上了）才是那组证书文件（TlsFiles），见 start_https
+        self.servers = []    # 在跑的服务（http，开了时还有 https）：停止服务时一起停
+        self.reset_lock = threading.Lock()
         self.data_id = self._data_id()
         self.bridge_token = self._bridge_token()
         self._wsl_nets = []
@@ -750,6 +911,14 @@ class App:
         self.send_lock = threading.RLock()  # 单页选收件人到实际入队之间，不让另一次交页或换发往插进来
         self._rounds = {}  # 投递编号 -> 已经记过的进展
         self.page_lock = threading.Lock()
+        # 平板离线时插的页、建的本子，连上后重放（2026-12-13 第四步第一批阶段 2b）：带着操作编号 op 来，同一个编号只办一次。
+        # 记最近 OP_KEEP 个编号办出来的结果（本子 id、新页的键），只在内存里：服务重启后记不住（见 replay_op）
+        self.ops_done = collections.OrderedDict()
+        self.op_lock = threading.Lock()
+        # 两边各加了东西、合在一起存过的页（2026-12-13 阶段 3）：页文件路径 -> 合好那次的版本号，最近 OP_KEEP 页，只在内存里（见 put_page）
+        self.merged_at = collections.OrderedDict()
+        # 同一台平板的存盘序号（2026-12-14 修存盘丢字 F1、D）：(X-Client, 页文件路径) -> 见过的最大号，最近 OP_KEEP 个，只在内存里（见 put_page）
+        self.save_seq = collections.OrderedDict()
         self.prep_reco = PreparedRecognition()
         self.correction_lock = threading.Lock()  # 存页时也记更正，不能在存页锁里倒过来等文件锁。
         self.dev_seen = {}  # 设备 id -> (最近一次请求的时刻, IP)，只在内存里  # 存页面：比版本号和写文件之间不让别的请求插进来
@@ -757,6 +926,8 @@ class App:
         self._hidden_cache = {}
         self._ans_cache = {}  # 页的数据文件 -> ((修改时间, 大小), 上面没擦掉的长回答有几条)；见 answer_count
         self.bridge = Bridge()
+        # 这一次请求是哪台平板发的、它选的语言（请求头 X-Lang；见 tablet_said）：每个处理请求的线程各一份（2026-12-14）
+        self._req = threading.local()
         self.bridge.pref_file = self.data / "preferred_target.txt"
         if self.bridge.pref_file.exists():
             self.bridge.preferred = self.bridge.pref_file.read_text("utf-8").strip() or None
@@ -914,7 +1085,60 @@ class App:
         f.write_text(code, "utf-8")
         return code
 
+    # -- AI 读的话用什么语言（2026-12-13，AI 那一边的话加英文版；次序是「定」定的，暂定）
+
+    def ai_lang(self, sid=None, tablet=None):
+        """发给 sid 这个对话的话用什么语言（"zh"/"en"），前面的说了算：这个对话明说过的（hello 的 lang）→ config.json 的
+        ai_language → 平板的语言 → "zh"。sid 是空的（不知道发给谁）就从第 2 级起算。别的值一律当没说。
+        平板的语言（第 3 级，2026-12-14 起分平板）：给了 tablet（卡片上记着的、答它的那台平板的）用它；这次请求是平板发的
+        （交页、重写、卡片的回答、撤回……，见 tablet_said）用发请求的那台的；都没有用最近报来的（Bridge.tablet_lang）。"""
+        return self.lang_source(sid, tablet) or "zh"
+
+    def lang_source(self, sid=None, tablet=None):
+        """ai_lang 的前三级：有来处的语言（对话明说的、config.json 的、平板的），都没有返回 None（ai_lang 再退到 "zh"）。"""
+        s = self.bridge.sessions.get(sid) if sid else None
+        for v in ((s or {}).get("lang"), self.cfg.get("ai_language"), self.request_tablet_lang(tablet)):
+            if v in AI_LANGS:
+                return v
+        return None
+
+    def request_tablet_lang(self, tablet=None):
+        """第 3 级用哪台平板的语言：给了的 → 这次请求是平板发的、带了 X-Lang 的 → 最近报来的。"""
+        for v in (tablet, getattr(self._req, "tablet", None), self.bridge.tablet_lang):
+            if v in AI_LANGS:
+                return v
+        return None
+
+    @contextlib.contextmanager
+    def tablet_said(self, lang):
+        """这一段里拼给 AI 的话，第 3 级按 lang（发请求的那台平板选的语言）；认不出的当没说。Handler.route 给平板的每次 /api/ 请求
+        都套上（请求头 X-Lang），这台平板报的语言照旧记进 Bridge.tablet_lang（不带对话时、AI 发起的话用）。"""
+        lang = lang if lang in AI_LANGS else None
+        if lang:
+            self.bridge.tablet_lang = lang
+        old = getattr(self._req, "tablet", None)
+        self._req.tablet = lang
+        try:
+            yield
+        finally:
+            self._req.tablet = old
+
+    def rules_lang(self, sid):
+        """这个对话的固定规则（prompt.protocol）用什么语言：第一次登记时钉住的（Bridge.hello 的 rulesLang），
+        没登记过的按现在的 ai_lang(sid)。登记时还只有缺省中文可依、没钉住的（见 Bridge.hello）：这时有了来处就钉上。"""
+        s = self.bridge.sessions.get(sid) if sid else None
+        pinned = (s or {}).get("rulesLang")
+        if pinned in AI_LANGS:
+            return pinned
+        src = self.lang_source(sid)
+        if s is not None and src:
+            with self.bridge.cond:
+                s["rulesLang"] = src
+        return src or "zh"
+
     def tablet_url(self):
+        if self.away_origins():  # 出门也能用开着：给页面地址（插件 /ink、/bridge/status 给用户看的就是它；2026-12-13）
+            return f"{self.page_origin}/?k={self.code}"
         ips = lan_ips()
         return f"http://{ips[0]}:{self.port}/?k={self.code}" if ips else f"http://127.0.0.1:{self.port}/?k={self.code}"
 
@@ -922,6 +1146,56 @@ class App:
         """用电脑名访问（电脑名.local）：换了网络、IP 变了也不用重新扫码；有的网络屏蔽这种广播，就只能用 IP。"""
         name = local_name()
         return f"http://{name}:{self.port}/?k={self.code}" if name else None
+
+    # -- 出门也能用（可选）：HTTPS 开着、页面地址是 https:// 时才算开着
+
+    def away_origins(self):
+        """平板页面可能在的来源（页面地址，有出门地址时再加它）：跨源请求只认这几个。没开「出门也能用」时是空的。"""
+        if self.https is None or not self.page_origin:
+            return ()
+        return tuple(o for o in (self.page_origin, self.alt_origin) if o)
+
+    def away_info(self):
+        """/api/config 里的 away：没开时是 None（回话里不带这个键，平板据此不登记离线副本）。"""
+        if not self.away_origins():
+            return None
+        return {"page": self.page_origin, "alt": self.alt_origin, "reset": self.offline_reset()}
+
+    def offline_reset(self):
+        """「让平板清掉离线副本」按过几次：平板记着上次看到的数，变了就清（平板那一半是阶段 2）。"""
+        try:
+            n = int((self.data / "offline_reset.txt").read_text("utf-8").strip())
+        except (OSError, ValueError):
+            return 0
+        return max(n, 0)
+
+    OP_KEEP = 1000
+
+    def replay_op(self, op, do):
+        """带操作编号的插页、建本子（平板离线时排下、连上后重放的，阶段 2b）。op 空：照旧直接办。
+        同一个编号再来（上次的回话平板没等到，又重放一次）：不再办，回上次办出来的结果（do 返回的那个小字典）。
+        查和办在同一把锁里，两个同编号的请求同时到也只办一次。只记最近 OP_KEEP 个，只在内存里，服务重启后记不住（已知限制）。"""
+        if not op:
+            return do()
+        with self.op_lock:
+            if op in self.ops_done:
+                self.ops_done.move_to_end(op)
+                return self.ops_done[op]
+            res = do()
+            self.ops_done[op] = res
+            while len(self.ops_done) > self.OP_KEEP:
+                self.ops_done.popitem(last=False)
+            return res
+
+    def bump_offline_reset(self):
+        with self.reset_lock:
+            n = self.offline_reset() + 1
+            f = self.data / "offline_reset.txt"
+            tmp = f.with_suffix(".tmp")
+            tmp.write_text(str(n), "utf-8")
+            os.replace(tmp, f)
+        print("[离线副本] 二维码页上点了「让平板清掉离线副本」", flush=True)
+        return n
 
     # -- 书（PDF）
 
@@ -1659,6 +1933,27 @@ class App:
         return {"id": nb, "old_id": old_id, "title": Path(nb[5:]).stem, "changed": changed, "added": added,
                 "removed": [i + 1 for i in ch["removed"]], "text": text, "headline": headline,
                 "prev": ch["from"] if renamed else None, "page": page}
+
+    def change_headline(self, nb, lang="zh"):
+        """change_summary 的 headline（给 AI 的那句：原文件的页号）按 lang 拼，英文的回给英文的 AI（bridge_import）。
+        拼法和 change_summary 的 describe(changed, added, "删掉了") 一样；lang="zh" 时和那句逐字节一样（tests/test_en_server.py 守着）。
+        中文那句照旧由 change_summary 出（平板、日志也用它）。"""
+        ch = self.changes(nb) or {"pages": {}, "removed": [], "removed_with_ink": []}
+        changed = sorted(int(j) + 1 for j, p in ch["pages"].items() if p["status"] == "changed")
+        added = sorted(int(j) + 1 for j, p in ch["pages"].items() if p["status"] == "new")
+        sep = say("LIST_SEP", lang)
+        parts = []
+        if changed:
+            parts.append(say("HEAD_CHANGED", lang).format(pages=sep.join(map(str, changed))))
+        if added:
+            parts.append(say("HEAD_ADDED", lang).format(pages=sep.join(map(str, added))))
+        if ch["removed"]:
+            parts.append(say("HEAD_REMOVED", lang).format(pages=sep.join(str(i + 1) for i in ch["removed"]))
+                         + (say("HEAD_REMOVED_INK", lang) if ch.get("removed_with_ink") else ""))
+        file_text = say("HEAD_JOIN", lang).join(parts) or say("HEAD_SAME", lang)
+        if ch.get("from") and ch.get("to") and ch["from"] != ch["to"]:
+            return say("HEAD_RENAMED", lang).format(old=ch["from"], new=ch["to"], what=file_text)
+        return file_text
 
     def old_page_jpeg(self, nb, j):
         """更新前那一版里，与新版第 j 页对应的那一页（渲染成图）。"""
@@ -2584,7 +2879,7 @@ class App:
         """存平板发来的第 i 页（按页码；平板现在按页的键存，见 put_page）。返回存好后的版本号。"""
         return self.put_page(nb, i, body, client)["rev"]
 
-    def put_page(self, nb, i, body, client="", key=None, gen=None):
+    def put_page(self, nb, i, body, client="", key=None, gen=None, seq=None):
         """存平板发来的一页（PUT /api/page）。页面带版本号 rev 和最后写它的设备 by：
         平板发来的 rev 落后于文件、而文件又是别的设备写的，说明这一页在别处改过了——不覆盖，
         把这份另存到 data/conflicts/，抛 Conflict（平板据此载入新版本）。同一台设备连着存几次不算冲突。
@@ -2601,10 +2896,13 @@ class App:
         先按新旧页对照把键换成新版里的键（key_now），再照上面的规矩存：更新时这一页以前的笔迹已经挪到了新键上，平板这份是在它上面
         接着写的，就存到那里；别的设备在更新以后改过它，照旧算冲突另存。换不过来的（那一页在新版里没了……）一个字都不写，
         另存到 data/conflicts/，抛 PageGone。书换新版时跟着改了名的，存到改名以后的那本（current_nb）。
+        seq（2026-12-14 修存盘丢字）：这台平板的存盘序号，同一个页面里只增不减、同一份重试同一个号。比这台在这一页上见过的
+        小，就是先发出的旧份后到了：不写，返回里 stale 为 True、rev 为 None。不带的照旧。
         返回 {rev, at, deleted, key（实际存到的键）, gen（现在更新过几次；不是书是 None）}。"""
         page = json.loads(body)
         if not isinstance(page, dict) or not isinstance(page.get("strokes"), list):
             raise ValueError("页面数据格式不对")
+        merged = False
         with self.page_lock:
             at, deleted, gen_now = int(i), False, None
             if key:
@@ -2631,6 +2929,18 @@ class App:
                         raise PageGone(f"这一页已不存在，刚写的字已另存在电脑上：data/conflicts/{keep.name}")
             else:
                 f = self._page_file(nb, i)
+            if seq is not None and client:
+                # 同一台平板发来的、序号比已经见过的小：是先发出的旧份后到了（新的那份已经存过或已经另存），
+                # 一笔不写、不另存、不回 409（回 409 平板会把屏幕上的页换成电脑上的）。放在冲突判断前面。
+                # 相等的是同一份重试（回话丢了），照常存。只记在内存里：服务重启后记不住，没带序号的旧页面照旧（已知限制）
+                sk = (client, str(f))
+                if seq < self.save_seq.get(sk, -1):
+                    print(f"[存页] 同一台平板先发出的一份存盘后到了（序号 {seq}），比已经存过的旧，没有写")
+                    return {"stale": True, "rev": None, "at": None, "deleted": deleted, "key": key, "gen": gen_now}
+                self.save_seq[sk] = seq
+                self.save_seq.move_to_end(sk)
+                while len(self.save_seq) > self.OP_KEEP:
+                    self.save_seq.popitem(last=False)
             before = f.read_text("utf-8") if f.exists() else None
             try:
                 cur = json.loads(before) if before else {}
@@ -2643,10 +2953,28 @@ class App:
                     # 同一份内容又来了一次：上一次其实存上了，只是平板没等到回话（页面被切走、关掉了），重开后拿着留的那份来补存。
                     # 不算别的设备改过，也不用再写；版本号不动。
                     return {"rev": cur_rev, "at": None if deleted else at, "deleted": deleted, "key": key, "gen": gen_now, "unchanged": True}
-                keep = self._keep_aside(f, body)
+                # 两边各加了东西（2026-12-13 阶段 3）：别处只多了 AI 的蓝字（另一台落下的、看全文记下的去向），平板只多了新写的笔迹——
+                # 合在一起存，不另存。判不清的照旧另存（merge_offline）
+                both = merge_offline(cur, page)
+                if both is None:
+                    keep = self._keep_aside(f, body)
+                    where = self.page_label(nb, at) if at is not None else f"《{self.nb_title(nb)}》里删掉的一页"
+                    print(f"[冲突] {where} 在别的设备上改过了；这份另存为 {keep.name}")
+                    raise Conflict(f"这一页在别的设备上改过了。你这边没存上的改动另存在电脑上：data/conflicts/{keep.name}")
+                page, merged = both, True
                 where = self.page_label(nb, at) if at is not None else f"《{self.nb_title(nb)}》里删掉的一页"
-                print(f"[冲突] {where} 在别的设备上改过了；这份另存为 {keep.name}")
-                raise Conflict(f"这一页在别的设备上改过了。你这边没存上的改动另存在电脑上：data/conflicts/{keep.name}")
+                print(f"[冲突] {where} 两边各加了东西（这边新写的字、别处落下的蓝字），合在一起存了")
+            elif isinstance(base, int) and base < self.merged_at.get(str(f), -1) and cur_by == client:
+                # 这一页刚合并过，同一台又拿合并以前的版本号来存：是合并那次存盘发出后又写了字、在合并以前拼好的那份，后到了。
+                # 照「同一台连着存」覆盖，但先照 merge_offline 判一次，合进来的蓝字、读法（服务器那份多出来的）补回去——
+                # 那几条早已从待处理队列取走，平板这时关掉就再也没有了。判不清的照旧直接覆盖（原来的行为）。
+                # 只对最近合并过的页这样做（暂定）：同一台连着存时电脑上多出平板没有的 ai，只有合并这一个来路；
+                # 别的页上「同一台连着存」一字不改，免得它碰到以前没碰过的情形（比如同一台两份存盘到达的先后乱了）。
+                both = merge_offline(cur, page)
+                if both is not None and (both.get("ai") != page.get("ai") or both.get("reads") != page.get("reads")):
+                    page = both
+                    where = self.page_label(nb, at) if at is not None else f"《{self.nb_title(nb)}》里删掉的一页"
+                    print(f"[存页] {where} 刚合并过；合并以前拼的那份后到，合进来的蓝字补回去了")
             if isinstance(base, int) and base < cur_rev and cur_by == client:
                 # 同一台设备在建全文页前发出的存盘，可能比建页请求晚到。保留服务刚记下的去向。
                 links = {a["id"]: a["moved"] for a in cur.get("ai") or [] if is_badge(a) and a.get("id")
@@ -2690,6 +3018,12 @@ class App:
             if deleted:
                 print(f"[存页] 《{self.nb_title(nb)}》里删掉的一页（{key}）上又写了字：存进了那一页，还原后能看到")
             result = {"rev": page["rev"], "at": None if deleted else at, "deleted": deleted, "key": key, "gen": gen_now}
+            if merged:
+                result["merged"] = page  # 合好以后的整页：平板据此显示合起来的样子（api_put_page 带回去）
+                self.merged_at[str(f)] = page["rev"]
+                self.merged_at.move_to_end(str(f))
+                while len(self.merged_at) > self.OP_KEEP:
+                    self.merged_at.popitem(last=False)
         # 落盘后再从队列拿掉全文。先放开存页锁，和其他地方一样按文件锁、存页锁的顺序办。
         full_ids = {a.get("id") for a in page.get("ai") or [] if isinstance(a, dict) and a.get("full")}
         if full_ids:
@@ -2827,33 +3161,34 @@ class App:
             except Exception as e:  # noqa: BLE001
                 print(f"[纸] 补导《{it.get('title')}》没成功：{e}")
 
-    def page_label(self, nb, i, reader=None):
-        """「页面：」那句说的是哪一页。reader：收这条消息的对话；推送页不是它推的（推它的那个不在了、用户改发了），说成另一个对话推的。"""
+    def page_label(self, nb, i, reader=None, lang="zh"):
+        """「页面：」那句说的是哪一页。reader：收这条消息的对话；推送页不是它推的（推它的那个不在了、用户改发了），说成另一个对话推的。
+        lang：给 AI 的那几处传收消息的对话的语言（App.ai_lang）；同一句也发给平板（事件的 label、确认卡片上的 where），事件的 label 照旧中文，确认卡片的 where 按来取的平板的语言（confirm_public）。"""
         lay = self.layout_of(nb)
-        e, title = lay.entry(int(i)), self.nb_title(nb)
+        e, title = lay.entry(int(i)), ai_name(self.nb_title(nb), lang)
         if nb.startswith("book:"):
             if "pdf" in e:
-                orig = "" if e["pdf"] == i else f"，原文件第 {e['pdf'] + 1} 页"
-                hid = "，PPT 里的隐藏页" if e["pdf"] in set((self.doc_info(nb) or {}).get("hidden") or []) else ""
+                orig = "" if e["pdf"] == i else say("LABEL_ORIG", lang).format(n=e['pdf'] + 1)
+                hid = say("LABEL_HIDDEN", lang) if e["pdf"] in set((self.doc_info(nb) or {}).get("hidden") or []) else ""
                 z = (self.sources().get(nb[5:]) or {}).get("zotero")
                 cite = ""
                 if z:  # 从 Zotero 导入的：说明是哪篇文献，Claude 需要时可以按条目号去查
                     who = " · ".join(x for x in (z.get("creators"), z.get("year"), z.get("type")) if x)
-                    cite = f"；Zotero 文献：{who}《{z.get('title')}》，条目 {z.get('item')}"
-                return f"《{title}》第 {i + 1} 页（文档页{orig}{hid}{cite}，我在上面写写画画）"
+                    cite = say("LABEL_CITE", lang).format(who=who, title=z.get('title'), item=z.get('item'))
+                return say("LABEL_DOC", lang).format(title=title, no=i + 1, orig=orig, hid=hid, cite=cite)
             prev = next((x["pdf"] for x in reversed(lay.pages[:i]) if "pdf" in x), None)
-            where = f"插在原文件第 {prev + 1} 页后" if prev is not None else "插在最前面"
-            return f"《{title}》第 {i + 1} 页（{where}的空白纸）"
+            where = say("LABEL_AFTER", lang).format(n=prev + 1) if prev is not None else say("LABEL_FRONT", lang)
+            return say("LABEL_INSERTED", lang).format(title=title, no=i + 1, where=where)
         if self.kind_of(nb) == "board":
             if "board" in e:
                 p = self.board_index(nb)["pages"][e["board"]]
                 by = self._pusher(p)
                 if by and reader and by["sid"] != reader:
-                    who = f"另一个对话（「{by['label']}」文件夹里的）" if by.get("label") else "另一个对话"
-                    return f"{who}推送到平板的「{p['title']}」（我在上面写写画画）"
-                return f"你推送到平板的「{p['title']}」（我在上面写写画画）"
-            return f"「{title}」第 {i + 1} 页（插入的空白纸）"
-        return f"{title}第 {i + 1} 页（空白草稿纸）"
+                    who = say("LABEL_OTHER_IN", lang).format(label=by['label']) if by.get("label") else say("LABEL_OTHER", lang)
+                    return say("LABEL_PUSHED_BY", lang).format(who=who, title=p['title'])
+                return say("LABEL_PUSHED_YOU", lang).format(title=p['title'])
+            return say("LABEL_BOARD_BLANK", lang).format(title=title, no=i + 1)
+        return say("LABEL_BLANK", lang).format(title=title, no=i + 1)
 
     def page_role(self, nb, i, reader=None):
         """这一页是谁的内容（给 Claude 判断角色用）：blank 空白纸、zotero 文献、editable 能改的文档（带原文件）、
@@ -3241,7 +3576,11 @@ class App:
         self.mark_note_reds(page, meta.get("groups") or [])  # 红笔写在纸上的短批注上：书写过程里写明是哪条（2026-11-18）
         if mine and meta.get("include_process", True):
             found = {}
-            meta["relations"] = relations.describe(groups, mine, relations.blue_targets(page), found, printed=not self.blank_nb(nb))
+            # 位置说法按收这条消息的对话的语言拼（和 submission_message 同一个 lang）。存进 meta 的就是这种语言的：
+            # 改发给另一个对话（retarget_submission）时照存着的用，两个对话语言不同时这几句是原来那种语言（2026-12-14 F2，暂定）
+            rel_lang = self.ai_lang(me)
+            meta["relations"] = relations.describe(groups, mine, relations.blue_targets(page, rel_lang), found,
+                                                   printed=not self.blank_nb(nb), lang=rel_lang)
             if found.get("bare"):  # 这个对话以前见过的旧记号不再点进那一句（见 mark_bare）
                 seen, first_time = self.page_baselines(nb, reader or meta.get("target")).get(meta["page_key"], (0, True))
                 mark_bare(groups, found, None if first_time else seen)
@@ -3259,7 +3598,7 @@ class App:
                                       "book_text": book_text}
         text = self.submission_message(meta, d, me, book_text)
         if snapshot:  # 快照：卡片、小蓝点上还没交的红字图里看不到，也不附卡片的图——如实说一句（放在最后那句「写回用……」前面）
-            unsent = snapshot_unsent(*pages.unsent_on_page(page))
+            unsent = snapshot_unsent(*pages.unsent_on_page(page), lang=self.ai_lang(me))
             if unsent:
                 parts = text.split("\n\n")
                 text = "\n\n".join(parts[:-1] + [unsent] + parts[-1:])
@@ -3279,8 +3618,9 @@ class App:
         paths["strips"] = [str(d / f) for f in strips if f in label_strips.FILES and (d / f).is_file()]
         e = self.page_entry(nb, i) if nb.startswith("book:") else {}
         src = (str(self.book_path(nb[5:])), e["pdf"] + 1) if "pdf" in e else None
-        return prompt.build_message(meta, paths, self.page_label(nb, i, reader), book_text,
-                                    meta["id"], meta["snapshot"], src=src)
+        lang = self.ai_lang(reader)
+        return prompt.build_message(meta, paths, self.page_label(nb, i, reader, lang), book_text,
+                                    meta["id"], meta["snapshot"], src=src, lang=lang)
 
     def mark_submission_seen(self, meta, sid):
         groups = meta.get("groups") or []
@@ -3451,20 +3791,21 @@ class App:
             return "me", None
         return "other", a or {"sid": sid}
 
-    def who_name(self, a, me):
+    def who_name(self, a, me, lang="zh"):
         """消息里怎么称呼写了那几条的别的对话：「文件夹」的对话；和收消息的对话在同一个文件夹里时「「文件夹」的另一个对话」；
-        两边不是同一个 AI 时带上 AI 的名字（「「文件夹」的 Codex 对话」）。不知道文件夹（以前写的、那个对话现在不在了）写「别的对话」。"""
+        两边不是同一个 AI 时带上 AI 的名字（「「文件夹」的 Codex 对话」）。不知道文件夹（以前写的、那个对话现在不在了）写「别的对话」。
+        lang：收消息的对话 me 的语言。"""
         s = self.bridge.sessions.get(a.get("sid")) or {}
         mine = self.bridge.sessions.get(me) or {}
         label = a.get("label") or s.get("label") or ""
         label = "" if label == "对话" else label  # 插件没报文件夹时登记的占位名
         cwd = a.get("cwd") or s.get("cwd") or ""
         ai, my_ai = a.get("ai") or s.get("ai") or "", mine.get("ai") or "Claude"
-        tag = f" {ai} " if ai and ai != my_ai else ""
+        tag = say("WHO_TAG", lang).format(ai=ai) if ai and ai != my_ai else ""
         if not label:
-            return f"别的{tag}对话"
+            return say("WHO_NO_LABEL", lang).format(tag=tag)
         same = label == mine.get("label") and bool(cwd) and real_dir(cwd) == real_dir(mine.get("cwd") or "")
-        return f"「{label}」的{'另一个' if same else ''}{tag}对话"
+        return say("WHO_LABEL", lang).format(label=label, another=say("WHO_ANOTHER" if same else "WHO_THE", lang), tag=tag)
 
     def others_on(self, page, me, sid2g=None, listed=(), cache=None, shown=None):
         """这一页纸上看得见的蓝字里不是 me 这个对话写的（交给 me 的消息里说明用，prompt.others_line）。看得见：和发给 AI 的图里
@@ -3475,19 +3816,20 @@ class App:
         if not me:
             return None
         cache = {} if cache is None else cache
+        lang = self.ai_lang(me)
         listed, n, who, bare, nlisted = set(listed or ()), 0, {}, [], 0
         for it in (pages.ai_shown(page) if shown is None else shown):
             if it.get("type") == "proposal" or not pages.ai_box(it):
                 continue
-            parts = [(it, prompt.item_brief(it, sid2g))]
+            parts = [(it, prompt.item_brief(it, sid2g, lang=lang))]
             if pages.badge_at(it):
-                parts += [(m, f"圈号 {it.get('n')} 下面接着回的一段") for m in pages.more_of(it)]
+                parts += [(m, say("CARD_MORE", lang).format(n=it.get('n'))) for m in pages.more_of(it)]
             for x, brief in parts:
                 k, a = self.who_wrote(x, me, cache)
                 if k != "other":
                     continue
                 n += 1
-                w = self.who_name(a, me)
+                w = self.who_name(a, me, lang)
                 who[w] = who.get(w, 0) + 1
                 if it.get("id") in listed:
                     nlisted += 1
@@ -3554,7 +3896,7 @@ class App:
                 by.append({"other": other, "more": segs} if other or any(segs) else None)
             if any(by):
                 meta["prev_by"] = by
-            listed = {ids[k] for k in prompt.prev_shown(notes)}
+            listed = {ids[k] for k in prompt.prev_shown(notes, lang=self.ai_lang(me))}
         for v in meta.get("verdicts") or []:
             if not isinstance(v, dict):
                 continue
@@ -4017,6 +4359,11 @@ class App:
             hit = [n for n in items if n[key] == want]
             if hit:
                 return hit[0]["id"]
+        # 英文的 AI 照消息里的英文名写的自带本子（Scratchpad、Pushed · 文件夹名……，见 ai_name）：换回中文名再对一次（2026-12-13）
+        back = name_from_ai(want)
+        hit = [n for n in items if back and n["title"] == back]
+        if hit:
+            return hit[0]["id"]
         stem = Path(want).stem.lower()
         if claude:
             hit = [n for n in items if n.get("local") and stem and n["title"].lower() == stem]
@@ -4205,7 +4552,8 @@ class App:
                            "version": g["version"]} for g in groups if g["id"] in vis}
             # 只是划线、圈、箭头的组不用交读法（mark_like；2026-11-17 用户定：几页一起交时也免，和单页交一样）。
             found = {}
-            described = relations.describe(groups, vis, relations.blue_targets(page), found, printed=not blank)
+            described = relations.describe(groups, vis, relations.blue_targets(page, self.ai_lang(target)), found, printed=not blank,
+                                           lang=self.ai_lang(target))
             seen, first_time = baselines.get(key, (0, True))
             mark_bare(groups, found, None if first_time else seen)  # 按形状认出的长线、波浪线也免交读法（2026-11-29）
             bare = [g["id"] for g in groups if g["n"] > g["erased"] and (mark_like(g) or g.get("bare"))]
@@ -4236,7 +4584,7 @@ class App:
             for v in verdicts:
                 if who(next((a for a in page.get("ai") or [] if isinstance(a, dict) and a.get("id") == v["ref"]), None)):
                     v["other"] = True
-            info = {"no": i + 1, "image": str(img), "label": self.page_label(nb, i, target), "scale": scale, "h": h, "y0": y0,
+            info = {"no": i + 1, "image": str(img), "label": self.page_label(nb, i, target, self.ai_lang(target)), "scale": scale, "h": h, "y0": y0,
                     "groups": groups, "label_missing": missing, "now": pages.last_touch(page), "first": baselines.get(key, (0, True))[1],
                     "clip": clip if region else None, "base_h": base_h, "role": self.page_role(nb, i, target),
                     "verdicts": verdicts, "answers": answers, "sheets": [str(d / s["file"]) for s in sheets],
@@ -4278,15 +4626,16 @@ class App:
                     info["unplaced_other"] = unplaced_other[i]
             # 收成小蓝点的短批注：图里只有一个点，字写进消息；浮出来时上面写了还没交的红字的，后面写明图里看不到（SCAN_DOT_UNSENT）。
             # 用户点「AI」几页一起交时，平板已经先把这种小蓝点收成卡片了，不写。别的对话写的前面标〔不是你写的〕（2026-11-17）
-            dots = [(prompt.OTHERS_TAG if who(a) else "") + str(a["text"]).strip()
-                    + (SCAN_DOT_UNSENT if origin != "tablet" and pages.unsent_marks(a) else "") for a in pages.dot_items(page)]
+            dots = [(prompt.text("OTHERS_TAG", self.ai_lang(target)) if who(a) else "") + str(a["text"]).strip()
+                    + (say("SCAN_DOT_UNSENT", self.ai_lang(target)) if origin != "tablet" and pages.unsent_marks(a) else "")
+                    for a in pages.dot_items(page)]
             if dots:
                 info["dots"] = dots
             infos.append(info)
             stamps[key] = pages.last_touch(page)
             if origin == "tablet":  # 用户点「AI」几页一起交的：这一页交到了哪一笔为止（平板的 lastSent，见 mark_pages_sent）
                 lsent[i] = stamps[key]
-        title = self.nb_title(nb)
+        title = ai_name(self.nb_title(nb), self.ai_lang(target))  # 只进给 AI 的消息：自带的本子名给英文的 AI 说成英文
         owe_now = [r for no, e in entries.items() for r in self.owed_rows(
             next(p["verdicts"] for p in infos if p["no"] == int(no)), e["key"], int(no))]
         # 之前采纳了、还没回报的修改：用户点「AI」几页一起交时列出来（Claude 自己整本检测取来的不列）（B 组⑤）
@@ -4297,7 +4646,8 @@ class App:
             memory["corrections"] = self.corrections_for((g for _, _, groups in picked for g in groups), texts, nb=nb)
             memory["vocab"] = self.vocab_for(nb, target or "", "\n".join(texts))
         text = prompt.build_scan_message(title, infos, sub_id, origin=origin, only_new=only_new,
-                                         skipped_old=skipped_old, truncated=truncated, owed=owed, size=size, memory=memory)
+                                         skipped_old=skipped_old, truncated=truncated, owed=owed, size=size, memory=memory,
+                                         lang=self.ai_lang(target))
         meta = {"id": sub_id, "kind": "scan", "nb": nb, "target": target,
                 "created": datetime.now().isoformat(timespec="seconds"), "pages": entries, "sheets": all_sheets}
         if origin == "tablet" and size in ("brief", "clear", "full"):
@@ -4688,6 +5038,7 @@ class App:
             if c["answer"] is not None:
                 raise KeyError("这张卡片已经回答过或过期了")
             c["answer"], c["at"] = answer, time.time()
+            c["tabletLang"] = getattr(self._req, "tablet", None)  # 答它的那台平板的语言（只在内存里：答过的卡片不存进文件）
             late = c["late"]
         c["done"].set()
         b.emit("asked", id=cid)
@@ -4697,7 +5048,7 @@ class App:
                 sub, d = self.new_sub_dir()
             else:
                 d = self.data / "submissions" / sub
-            (d / "message.txt").write_text(prompt.build_ask_answer(c, answer, late=True), "utf-8")
+            (d / "message.txt").write_text(prompt.build_ask_answer(c, answer, late=True, lang=self.ai_lang(c["sid"])), "utf-8")
             b.enqueue(c["sid"], sub)
         cb = c.get("on_answer")
         if cb:
@@ -4841,7 +5192,7 @@ class App:
         self.withdraw_edit_cards(real)
         print(f"[改文件] {'覆盖' if mode == 'overwrite' else '另存'}：{real.name}" + (f" → {target.name}" if saved_as else ""))
         return {"done": True, "mode": mode, "target": str(target), "original": str(real), "book": title, "eid": e["eid"],
-                "text": prompt.edit_go(mode, str(real), str(target), title, local=local)}
+                "text": prompt.edit_go(mode, str(real), str(target), title, local=local, lang=self.ai_lang(sid))}
 
     def ask_edit(self, sid, path):
         """ink_edit 没带 mode：在平板顶上弹问话卡片「覆盖还是另存」（只能点选，不能手写）。返回 {ask: 卡片编号, name}；
@@ -4852,7 +5203,7 @@ class App:
             card = self.post_card(sid, question=f"改《{real.name}》：覆盖原文件，还是另存一份？", options=list(EDIT_CHOICES),
                                   write=False, origin="server", extra={"edit": {"path": str(real), "name": real.name}})
         if card is None:
-            return {"offline": True, "text": prompt.edit_offline(real.name)}
+            return {"offline": True, "text": prompt.edit_offline(real.name, lang=self.ai_lang(sid))}
         print(f"[改文件] 问覆盖还是另存：{real.name}")
         return {"ask": card["id"], "name": real.name}
 
@@ -4866,16 +5217,18 @@ class App:
         if c.get("edit_result"):
             return c["edit_result"]
         ans = self.wait_card(cid, wait, last=last)
+        lang = self.ai_lang(c.get("sid"), tablet=c.get("tabletLang"))
         if ans is None:
-            return {"pending": True, "tabletOnline": self.bridge.tablet_online(), "text": prompt.EDIT_PENDING}
+            return {"pending": True, "tabletOnline": self.bridge.tablet_online(), "text": prompt.text("EDIT_PENDING", lang)}
         if ans.get("withdrawn"):
-            return {"withdrawn": True, "text": prompt.EDIT_WITHDRAWN}
+            return {"withdrawn": True, "text": prompt.text("EDIT_WITHDRAWN", lang)}
         if ans.get("ignored"):  # 用户点了「忽略」：这次不改这个文件（不留底、不建新文件）
-            return {"ignored": True, "text": prompt.EDIT_IGNORED}
+            return {"ignored": True, "text": prompt.text("EDIT_IGNORED", lang)}
         with self.edit_lock:
             if c.get("edit_result"):
                 return c["edit_result"]
-            res = self.begin_edit(c["sid"], c["edit"]["path"], EDIT_CHOICES.get(ans.get("choice")))
+            with self.tablet_said(c.get("tabletLang")):  # 改文件那几句按答卡片的那台平板的语言（第 3 级）
+                res = self.begin_edit(c["sid"], c["edit"]["path"], EDIT_CHOICES.get(ans.get("choice")))
             res["chose"] = ans.get("choice")
             c["edit_result"] = res
         return res
@@ -4911,9 +5264,9 @@ class App:
                and not e.get("undone") and path_key(e.get("chain")) == want]
         return hit[-1]["eid"] if hit else None
 
-    def import_remind(self, nb, path):
+    def import_remind(self, nb, path, sid=None):
         """Claude 原地更新一本时：原文件自上次导入之后变了，备份里却没有那之后的记录（多半是没先调 ink_edit 就改了）→
-        返回提醒的一句话（不拦）；不是这种情况返回 None。"""
+        返回提醒的一句话（不拦）；不是这种情况返回 None。sid：调 ink_import 的对话（提醒按它的语言，见 ai_lang）。"""
         name = nb[5:] if str(nb).startswith("book:") else ""
         info = self.sources().get(name)
         if not info or path_key(info.get("src")) != path_key(path) or not self.source_changed(name):
@@ -4924,7 +5277,7 @@ class App:
                 return None
         except (KeepError, OSError):
             pass
-        return prompt.IMPORT_REMIND
+        return prompt.text("IMPORT_REMIND", self.ai_lang(sid))
 
     def edit_of_round(self, nb, sub_id):
         """这一轮（投递 sub_id 之后）对这本的原文件做的那一次修改：Claude 用 result 回报的几条记着它，撤回时好对上。没有返回 None。"""
@@ -5051,7 +5404,9 @@ class App:
         if not sid or sid not in {s["sid"] for s in self.bridge.alive()}:
             return None
         sub, d = self.new_sub_dir()
-        (d / "message.txt").write_text(prompt.build_undo_message(out), "utf-8")
+        lang = self.ai_lang(sid)
+        (d / "message.txt").write_text(prompt.build_undo_message(dict(out, warning=undo_warning(out.get("warning"), lang)), lang=lang),
+                                       "utf-8")
         self.bridge.enqueue(sid, sub)
         return sub
 
@@ -5396,6 +5751,26 @@ def file_sha(p):
     return h.hexdigest()
 
 
+def web_origin(url, name):
+    """设置里的地址（https://名字[:端口][/...]）变成浏览器发 Origin 时的写法：小写、没有路径、443 不写。
+    不是 https:// 的、写错的不认，打印一句（不打印值：那是用户的域名）。没写返回 None。"""
+    url = str(url or "").strip()
+    if not url:
+        return None
+    try:
+        u = urlparse(url)
+        port = u.port
+    except ValueError:
+        u, port = None, None
+    if not u or u.scheme.lower() != "https" or not u.hostname:
+        print(f"[HTTPS] config.json 的 {name} 要写成 https://名字 或 https://名字:端口，这一项这次不用")
+        return None
+    host = u.hostname.lower()
+    if ":" in host:  # IPv6
+        host = f"[{host}]"
+    return f"https://{host}" + (f":{port}" if port and port != 443 else "")
+
+
 def load_config(path):
     if not path.exists():
         return {}
@@ -5498,6 +5873,7 @@ PLACE_MAX = 20000  # place 像素框的每个数最大多大（给 AI 的图长�
 # 汉字、全角符号算 1 个字，英文字母、数字、半角符号和空格算半个（手写体里大约两个英文字母占一个汉字宽）。
 # 为什么是 60：规则和工具说明里说的是「约 40 字以内」，门槛放宽一半，略长一点的短批注照旧上纸、不被误收；
 # 短批注字号 21、最宽约 300（空白本子）到 336（书页右边那一栏），一行约 14–16 个汉字，60 字已经是四行左右，再长就挡纸面了
+# 给英文对话的工具说明和超限提示按字母说（字母数 = 字数 × 2）：约 80 个字母、超过 120 个字母收起（2026-12-14 F2，暂定）
 NOTE_MAX = 60
 
 
@@ -5605,43 +5981,43 @@ def note_len(text):
     return sum(1 if unicodedata.east_asian_width(c) in "WF" else 0.5 for c in str(text))
 
 
-def item_problem(obj):
-    """Claude 写回的一条批注 clean_item 不收时，为什么不收（给 Claude 看的一句话）。"""
+def item_problem(obj, lang="zh"):
+    """Claude 写回的一条批注 clean_item 不收时，为什么不收（给 Claude 看的一句话）。lang：写回的那个对话的语言（App.ai_lang）。"""
     if not isinstance(obj, dict):
-        return "不是一条批注（要写成 {type, …}）"
+        return say("PROBLEM_NOT_ITEM", lang)
     t = obj.get("type")
     if t not in ITEM_TYPES:
-        return f"type「{t}」不认识"
+        return say("PROBLEM_TYPE", lang).format(t=t)
     has_text = isinstance(obj.get("text"), str) and obj["text"].strip()
     if t in ("read", "note", "question", "write", "suggest", "insert", "number", "label", "node", "cross", "wavy", "strike") and not has_text:
-        return prompt.MISSING_TEXT.get(t, "缺 text")
+        return prompt.text("MISSING_TEXT", lang).get(t, say("PROBLEM_TEXT", lang))
     if t == "link":
-        return "缺 from 或 to（连线的两头）"
+        return say("PROBLEM_LINK", lang)
     if t == "group":
-        return "缺 anchors（归成一类的那几组）"
+        return say("PROBLEM_GROUP", lang)
     if t == "result":
-        return "缺 anchor（s 编号）或 ok（true / false）"
+        return say("PROBLEM_RESULT", lang)
     if t == "formula":
-        return "缺 tex（LaTeX）"
+        return say("PROBLEM_FORMULA", lang)
     if t == "sketch":
-        return "nodes（或旧写法的 shapes）里没有能画的"
+        return say("PROBLEM_SKETCH", lang)
     if t == "figure":
-        return "缺 path（图的文件路径）"
-    return "缺必填的内容"
+        return say("PROBLEM_FIGURE", lang)
+    return say("PROBLEM_OTHER", lang)
 
 
 def _anchor_of(it):
     return str(it.get("anchor") or "").strip().lower()
 
 
-def settle_items(raw):
+def settle_items(raw, lang="zh"):
     """Claude 一次写回的几条批注：逐条校验（clean_item），再按规则把关（2026-11-16 规则瘦身 B 组，原来只写在固定说明里）：
     ① note、question 写长了（超过 NOTE_MAX 字）：当长回答，收成圈号卡片（type 改成 write，anchor、box 不变；没有 q 就没有，不编）；
     ② write 的 anchor 写成 end：当成没指明答哪句（页面把圈号放在这一轮最后一句还没答的红笔问题旁）；
        另画 number 去配圈号：只处理认得准的——这一次里有长回答，而且每一条 number 都指着某条长回答的同一处（同一个 anchor、
        同一个 box，或写 end、什么都没指）；有一条 number 指着别处（像是给步骤排顺序），就都不动；
     ③ 不收的（cross、wavy、strike 没带理由等）：这一条退回，说明第几条、缺什么；同一次的别的照写。
-    返回（[(第几条, 批注)], [告诉 Claude 的话]）；第几条从 1 数，按 Claude 给的顺序。"""
+    返回（[(第几条, 批注)], [告诉 Claude 的话]）；第几条从 1 数，按 Claude 给的顺序。lang：写回的那个对话的语言（App.ai_lang）。"""
     kept, notes = [], []
     for k, obj in enumerate(raw if isinstance(raw, list) else [], 1):
         t = obj.get("type") if isinstance(obj, dict) else None
@@ -5650,20 +6026,24 @@ def settle_items(raw):
             if it:
                 if _anchor_of(it) == "end":  # 短批注没有「页末」：当成没指明，不再另报一句
                     del it["anchor"]
-                where = f" {it['anchor']} " if it.get("anchor") else " box 指的那块" if "box" in it else "这一轮最后一句还没答的红笔问题"
-                notes.append(prompt.REPLY_LONG_NOTE.format(k=k, type=t, n=round(note_len(obj["text"].strip())), max=NOTE_MAX, where=where))
+                where = (say("WHERE_ANCHOR", lang).format(a=it['anchor']) if it.get("anchor")
+                         else say("WHERE_BOX", lang) if "box" in it else say("WHERE_LAST", lang))
+                # 中文按「字」报；英文按字母报（拉丁字母算半个字，字母数 = 字数 × 2；工具说明里的「约 40 字」英文也写成约 80 个字母）
+                scale = 2 if lang == "en" else 1
+                notes.append(prompt.text("REPLY_LONG_NOTE", lang).format(k=k, type=t, n=round(note_len(obj["text"].strip()) * scale),
+                                                                          max=NOTE_MAX * scale, where=where))
                 kept.append((k, it))
                 continue
         it = clean_item(obj)
         if it is None:
-            notes.append(prompt.REPLY_REJECTED.format(k=k, type=f" {t} " if t in ITEM_TYPES else " ", why=item_problem(obj)))
+            notes.append(prompt.text("REPLY_REJECTED", lang).format(k=k, type=f" {t} " if t in ITEM_TYPES else " ", why=item_problem(obj, lang)))
             continue
         kept.append((k, it))
     writes = [it for _, it in kept if it["type"] == "write" and "card" not in it]
     for k, it in kept:
         if it in writes and _anchor_of(it) == "end":
             del it["anchor"]
-            notes.append(prompt.REPLY_END_ANCHOR.format(k=k))
+            notes.append(prompt.text("REPLY_END_ANCHOR", lang).format(k=k))
     if writes:
         spots = {("a", _anchor_of(w)) for w in writes if _anchor_of(w)} | {("b", tuple(w["box"])) for w in writes if "box" in w}
         nums = [(k, it) for k, it in kept if it["type"] == "number"]
@@ -5676,7 +6056,7 @@ def settle_items(raw):
         if nums and all(at_write(it) for _, it in nums):
             for k, it in nums:
                 kept.remove((k, it))
-                notes.append(prompt.REPLY_NUMBER_DROPPED.format(k=k))
+                notes.append(prompt.text("REPLY_NUMBER_DROPPED", lang).format(k=k))
     return kept, notes
 
 
@@ -5881,10 +6261,70 @@ def static_etag(f):
     return f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
 
 
+# 离线副本（「出门也能用」开着时平板登记的 Service Worker，2026-12-13 第四步第一批阶段 2a）：脚本的底子是 static/sw.js，
+# 服务从根上（/sw.js，作用域 /）给出，里面填上版本号和要缓存的文件清单。版本号由 static/ 下所有文件的内容算出：
+# 哪个文件一变，/sw.js 的字节就变，浏览器据此装上新的一版、删掉旧的缓存。文件的改动时间和大小都没变时不重读（SHELL_MEMO）
+SHELL_SRC = "sw.js"
+SHELL_MEMO = {"sig": None, "version": "", "files": []}
+SHELL_LOCK = threading.Lock()
+
+
+def shell_files():
+    """离线副本要缓存的文件：static/ 下的每个文件（sw.js 自己除外），按 /static/ 下的地址；再加页面本身 /。"""
+    out = []
+    for f in sorted(STATIC.rglob("*")):
+        rel = f.relative_to(STATIC).as_posix()
+        if f.is_file() and static_rel_ok(rel):
+            out.append((rel, f))
+    return out
+
+
+def shell_version():
+    """(版本号, 要缓存的地址清单)。版本号是 static/ 下所有文件（连 sw.js 自己）的路径和内容的 sha256 取前 16 位。"""
+    files = shell_files()
+    sig = tuple((rel, static_etag(f)) for rel, f in files)
+    with SHELL_LOCK:
+        if SHELL_MEMO["sig"] != sig:
+            h = hashlib.sha256()
+            for rel, f in files:
+                h.update(rel.encode("utf-8") + b"\0" + f.read_bytes() + b"\0")
+            SHELL_MEMO.update(sig=sig, version=h.hexdigest()[:16],
+                              files=["/"] + [f"/static/{rel}" for rel, _ in files if rel != SHELL_SRC])
+        return SHELL_MEMO["version"], list(SHELL_MEMO["files"])
+
+
+def shell_script():
+    """/sw.js 的内容：static/sw.js 里的两个占位换成版本号和清单。"""
+    version, files = shell_version()
+    src = (STATIC / SHELL_SRC).read_text("utf-8")
+    return (src.replace("'__INK_SHELL_VERSION__'", json.dumps(version))
+               .replace("'__INK_SHELL_FILES__'", json.dumps(files))).encode("utf-8")
+
+
 def etag_matches(header, etag):
     """If-None-Match 里有没有这个记号（按弱比较：不管 W/ 前缀）。"""
     want = etag.strip().removeprefix("W/")
     return any(part.strip().removeprefix("W/") in (want, "*") for part in (header or "").split(","))
+
+
+# 转发程序（反向代理、隧道、CDN）加的请求头：带着它们的请求是别人经转发程序送进来的，来访地址才显得是 127.0.0.1。
+# 2026-12-13 第四步第一批阶段 1 起，带任何一个都不当本机（见 Handler.is_local）。列的是 RFC 7239、nginx 和 Caddy、Traefik、
+# Envoy 等常见配法、Cloudflare、Fastly、Akamai、IIS ARR、tailscale serve 会加的；前缀那几类整类都算（暂定）。
+PROXY_HEADERS = frozenset(h.lower() for h in (
+    "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Server", "X-Forwarded-Port",
+    "X-Forwarded-Scheme", "X-Forwarded-Ssl", "X-Forwarded-Prefix", "X-Original-Forwarded-For", "X-Real-IP", "Via",
+    "X-Client-IP", "True-Client-IP", "CF-Connecting-IP", "CF-Ray", "CF-Visitor", "CDN-Loop", "Fastly-Client-IP",
+    "X-Cluster-Client-IP", "X-Envoy-External-Address", "X-Original-Host", "X-Original-URL", "X-ARR-ClientIP",
+    "Tailscale-User-Login", "Tailscale-User-Name", "Tailscale-User-Profile-Pic", "Tailscale-Headers-Info",
+    "Tailscale-App-Capabilities", "Tailscale-Funnel-Request"))
+PROXY_PREFIXES = ("x-forwarded-", "tailscale-", "cf-")
+# 跨源（「出门也能用」开着时，平板页面从页面地址或出门地址来）：只这些路径回跨源的头；/qr、/bridge/ 永远不回
+CORS_ALLOW_HEADERS = "X-Device, X-Access, X-Client, X-Lang, Content-Type"  # app.js 的 api() 发的自定义头（2026-12-13 核过；X-Lang 12-14 加）
+CORS_EXPOSE_HEADERS = "X-Page-Key, X-Page-Gen, ETag, Content-Disposition"  # app.js 读 X-Page-Key、X-Page-Gen；后两个给离线副本、存 PDF
+
+
+def cors_path(path):
+    return path in ("/", "/index.html") or path.startswith(("/static/", "/api/"))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -5908,9 +6348,64 @@ class Handler(BaseHTTPRequestHandler):
     def do_PUT(self):
         self.route("PUT")
 
+    def do_OPTIONS(self):
+        """跨源的预检：只在「出门也能用」开着时、只对 /api/ 下的路径、只对页面地址和出门地址这两个来源放行。
+        没开时和以前一样回 501（以前没有这个方法，BaseHTTPRequestHandler 就是这样回的）。"""
+        allowed = self.app.away_origins() if self.app else ()
+        if not allowed:
+            self.send_error(501, "Unsupported method (%r)" % self.command)
+            return
+        self._body_read = False
+        origin = (self.headers.get("Origin") or "").strip().lower()
+        if not (urlparse(self.path).path.startswith("/api/") and origin in allowed):
+            try:
+                return self.send_json({"error": "不认这个来源"}, 403)
+            except ClientGone:
+                return
+        self._drain()
+        try:
+            self.send_response(204)
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT")
+            self.send_header("Access-Control-Allow-Headers", CORS_ALLOW_HEADERS)
+            self.send_header("Access-Control-Max-Age", "600")
+            self.send_header("Content-Length", "0")
+            self.end_headers()  # 来源、Vary 在 end_headers 里加
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
+
+    def end_headers(self):
+        self._cors_headers()
+        super().end_headers()
+
+    def _cors_headers(self):
+        """「出门也能用」开着时，平板页面、静态文件、/api/ 的每句回话（包括 304、401、409、410 这些）都带 Vary: Origin，
+        来源正好是页面地址或出门地址时再带 Access-Control-Allow-Origin。别的来源不带；不用 cookie，不回 Allow-Credentials。"""
+        allowed = self.app.away_origins() if self.app else ()
+        path = getattr(self, "path", None)
+        if not allowed or not path or not cors_path(urlparse(path).path):
+            return
+        self.send_header("Vary", "Origin")
+        headers = getattr(self, "headers", None)
+        origin = ((headers.get("Origin") if headers else None) or "").strip().lower()
+        if origin in allowed:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Access-Control-Expose-Headers", CORS_EXPOSE_HEADERS)
+
     @property
     def is_local(self):
-        return self.client_address[0] in ("127.0.0.1", "::1")
+        """是不是从这台电脑上直接来的。只看来访地址不够：别人在电脑上套了转发程序（nginx、Caddy、tailscale serve、
+        隧道……）时，外面来的请求经它转一手，来访地址就成了 127.0.0.1；nginx 缺省还把 Host 改写成本机名，same_site() 也挡不住，
+        二维码页（带访问码）和 /bridge/ 就漏出去了。转发程序一般会加上 PROXY_HEADERS 里的头，带着任何一个都不当本机
+        （2026-12-13 第四步第一批阶段 1）。走 WSL 令牌那条路的 /bridge/ 照旧由令牌管。
+        另一道：请求行是 HTTP/1.0（或更老）的也不当本机。挡的是 nginx 缺省配法：proxy_http_version 缺省 1.0、不加 X-Forwarded-For、
+        Host 改写成 $proxy_host（本机名）。我们自己的客户端（插件、mcp_server.py、launch.py、浏览器）都发 HTTP/1.1（2026-12-13 核过）。
+        还是挡不住的：配成 HTTP/1.1 又什么头都不加的转发程序——手册里写明别套转发程序。"""
+        if self.client_address[0] not in ("127.0.0.1", "::1"):
+            return False
+        if getattr(self, "request_version", "HTTP/1.1") in ("HTTP/1.0", "HTTP/0.9"):
+            return False
+        headers = getattr(self, "headers", None)  # 请求头还没读进来（比如测试里直接造的 Handler）时只看地址
+        return not any(k.lower() in PROXY_HEADERS or k.lower().startswith(PROXY_PREFIXES) for k in (headers or {}).keys())
 
     def same_site(self):
         """本机管理接口（/bridge/、/qr）只认直接发来的请求：Host 必须是本机地址（挡 DNS 重绑定）；
@@ -5926,23 +6421,27 @@ class Handler(BaseHTTPRequestHandler):
 
     def route(self, method):
         self._body_read = False  # 这一次请求的请求体读了没有（一条连接上可以接着来好几次请求）
+        self._json = None  # 这一次请求读出的请求体（read_json）：一条连接上的下一次请求不能用上一次的
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         path = u.path
+        err = lambda e: self.ai_error(e, path, q)  # noqa: E731  回给 AI 的报错按那个对话的语言
         try:
             if method == "GET" and path in ("/", "/index.html"):
                 return self.static("index.html")
             if method == "GET" and path.startswith("/static/"):
                 return self.static(path[len("/static/"):])
+            if method == "GET" and path == "/sw.js":
+                return self.shell_worker()
             if (path == "/qr" or path.startswith("/bridge/")) and self.is_local and not self.same_site():
-                return self.send_json({"error": "只能从这台电脑上的草稿纸页面或插件访问"}, 403)
+                return self.send_json({"error": err("只能从这台电脑上的草稿纸页面或插件访问")}, 403)
             if method == "GET" and path == "/qr":
                 return self.qr_page()
             if method == "GET" and path == "/favicon.ico":
                 return self.send_bytes(b"", "image/x-icon", 204)
             if path.startswith("/bridge/"):
                 if not self.is_local and not self.app.allows_wsl(self.client_address[0], self.headers.get("X-Bridge-Token", "")):
-                    return self.send_json({"error": "只能从本机访问"}, 403)
+                    return self.send_json({"error": err("只能从本机访问")}, 403)
                 fn = BRIDGE.get((method, path))
                 if fn:
                     return fn(self, q)
@@ -5955,28 +6454,31 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "访问码不对"}, 401)
                 fn = API.get((method, path))
                 if fn:
-                    return fn(self, q)
+                    # X-Lang：这台平板选的语言（app.js 的 api() 每次都带，2026-12-14）。这次请求里拼给 AI 的话（交页、重写、卡片的回答、
+                    # 撤回……）第 3 级按它，几台平板时不看哪台最后来等事件（App.tablet_said）
+                    with self.app.tablet_said(self.headers.get("X-Lang", "")):
+                        return fn(self, q)
             self.send_json({"error": "not found"}, 404)
         except ClientGone:
             pass
         except KeyError as e:
-            self.send_json({"error": str(e).strip("'\"")}, 404)
+            self.send_json({"error": err(str(e).strip("'\""))}, 404)
         except Conflict as e:
-            self.send_json({"error": str(e), "conflict": True}, 409)
+            self.send_json({"error": err(str(e)), "conflict": True}, 409)
         except PageGone as e:
-            self.send_json({"error": str(e), "pageGone": True}, 410)
+            self.send_json({"error": err(str(e)), "pageGone": True}, 410)
         except OnceGone as e:
-            self.send_json({"error": str(e), "onceGone": True}, 410)
+            self.send_json({"error": err(str(e)), "onceGone": True}, 410)
         except TargetGone as e:
-            self.send_json({"error": str(e), "gone": e.label}, 410)
+            self.send_json({"error": err(str(e)), "gone": e.label}, 410)
         except TargetUnset as e:
-            self.send_json({"error": str(e), "pick": True}, 410)
+            self.send_json({"error": err(str(e)), "pick": True}, 410)
         except ValueError as e:
-            self.send_json({"error": str(e)}, 400)
+            self.send_json({"error": err(str(e))}, 400)
         except Exception as e:  # noqa: BLE001 - 本地服务：打印出来，返回 500
             traceback.print_exc()
             try:
-                self.send_json({"error": f"服务器出错：{e}"}, 500)
+                self.send_json({"error": err(f"服务器出错：{e}")}, 500)
             except (ClientGone, OSError):
                 pass
 
@@ -6054,7 +6556,31 @@ class Handler(BaseHTTPRequestHandler):
 
     def read_json(self, limit=1024 * 1024):
         body = self.read_body(limit)
-        return json.loads(body) if body else {}
+        req = json.loads(body) if body else {}
+        self._json = req  # 这次请求的请求体：/bridge/* 出错时据此认是哪个对话，报错按它的语言（Handler.ai_error）
+        return req
+
+    def bridge_lang(self, q):
+        """这次 /bridge/* 请求是给哪个对话的、那个对话的语言：请求体或地址里的 sid；等卡片回答的几个接口只带卡片编号，
+        按卡片记着的对话。都没有按 App.ai_lang(None)（config、平板）。"""
+        req = getattr(self, "_json", None)
+        req = req if isinstance(req, dict) else {}
+        sid = req.get("sid") or q.get("sid")
+        if not sid and req.get("id"):
+            b, cid = self.app.bridge, str(req.get("id"))
+            c = b.confirms.get(cid) or b.asks.get(cid) or {}
+            sid = c.get("sid")
+        return self.app.ai_lang(str(sid) if sid else None)
+
+    def ai_error(self, msg, path, q):
+        """回给 AI 的报错（/bridge/* 里接 AI 的那些接口）按那个对话的语言换（bridge_error）；平板的 /api/*、本机管理页用的
+        /bridge/ 接口（BRIDGE_HUMAN）照旧中文。查语言出了错也照中文。"""
+        if not path.startswith("/bridge/") or path in BRIDGE_HUMAN:
+            return msg
+        try:
+            return bridge_error(msg, self.bridge_lang(q))
+        except Exception:  # noqa: BLE001 - 换不成就照原话
+            return msg
 
     def static(self, rel):
         if not static_rel_ok(rel):
@@ -6081,6 +6607,13 @@ class Handler(BaseHTTPRequestHandler):
             data, headers["Content-Encoding"] = kept[1], "gzip"
         self.send_bytes(data, ctype, 200, headers)
 
+    def shell_worker(self):
+        """离线副本的脚本（/sw.js）。只在「出门也能用」开着时给；没开时 404，哪个地址都登记不上（平板那边也不去登记）。
+        每次都来问（no-cache），不按 ETag 回 304：浏览器查新版时本来就绕过它自己的缓存，脚本又小。"""
+        if not self.app.away_origins():
+            return self.send_json({"error": "not found"}, 404)
+        self.send_bytes(shell_script(), CONTENT_TYPES[".js"], 200, {"Cache-Control": "no-cache"})
+
     def qr_page(self):
         if not self.is_local:
             return self.send_json({"error": "只能在电脑本机打开"}, 403)
@@ -6094,25 +6627,39 @@ class Handler(BaseHTTPRequestHandler):
         if stable:
             blocks.append(f'<div class="b"><div class="q">{qr_svg(stable)}</div><p><b>固定地址：换了网络、IP 变了也能用</b><br>'
                           f'<code>{stable}</code><br><span style="color:#777">有的网络屏蔽这种地址，打不开就用左边的</span></p></div>')
-        names = "、".join(s["label"] for s in app.bridge.alive()) or "（还没有。在 Claude Code 里装好 inkpad 插件后，打开的对话会出现在这里）"
+        names = "、".join(s["label"] for s in app.bridge.alive()) or "（还没有。在 AI 对话里装好草稿纸插件或接上 MCP 后，打开的对话会出现在这里）"
+        # 「出门也能用」开着时（2026-12-13 第四步第一批阶段 1，说法暂定）：最上面是页面地址的二维码，局域网的几块留在下面；
+        # 「要连同一个 Wi-Fi」挪到局域网那几块的说明里；多一个「让平板清掉离线副本」的钮。没开时这一页和以前一字不差。
+        away = app.away_info()
+        if away:
+            page = f"{away['page']}/?k={app.code}"
+            lead = f"<p>已连上的对话：{escape_html(names)}</p>"
+            top = (f'<div class="b"><div class="q">{qr_svg(page)}</div><p><b>固定地址（HTTPS）：在家和出门都用这个</b><br>'
+                   f'<code>{escape_html(page)}</code></p></div>\n'
+                   '<p style="color:#555">局域网地址（HTTP，平板和这台电脑要连同一个 Wi-Fi）：换用上面的地址后就不需要了</p>\n')
+            reset = (" <button onclick=\"act('/bridge/offline-reset','清掉平板上离线存的页？平板下次连上电脑时会清掉，"
+                     "再从电脑上重新下载；还没存上的字不受影响。')\">清掉平板上离线存的页</button>")
+        else:
+            lead = f"<p>平板和这台电脑要连同一个 Wi-Fi。已连上的对话：{escape_html(names)}</p>"
+            top = reset = ""
         html = f"""<!doctype html><meta charset="utf-8"><title>ThinkPaper 连接平板</title>
 <style>body{{font:16px/1.5 "Microsoft YaHei",sans-serif;margin:32px;color:#222;background:#faf8f3}}
 .b{{display:inline-block;margin:0 32px 24px 0;vertical-align:top}}.q svg{{width:260px;height:260px;background:#fff}}
 h2,h3{{font-size:16px;font-weight:600}}code{{font-size:16px;user-select:all}}</style>
 <h2>用平板扫码打开草稿纸</h2>
-<p>平板和这台电脑要连同一个 Wi-Fi。已连上的对话：{escape_html(names)}</p>
-{''.join(blocks) or '<p>没找到局域网地址，检查电脑是否连着 Wi-Fi。</p>'}
+{lead}
+{top}{''.join(blocks) or '<p>没找到局域网地址，检查电脑是否连着 Wi-Fi。</p>'}
 <p style="color:#777">扫了打不开时：确认 Windows 防火墙已允许（见 inkthink\\README.md 的「出了问题」一节）；有些公共/校园 Wi-Fi 禁止设备互访，可改用电脑开的移动热点。</p>
 <h3>设备与安全</h3>
 <p style="color:#555">每台扫码设备都会获得独立授权。断开某台设备时会同时更换访问码；其他已连设备不受影响，新设备需重新扫码。</p>
 <div id="devs">加载中…</div>
 <p><button onclick="act('/bridge/code/rotate','换了访问码之后，新设备要扫新的二维码。确定换？')">更换访问码</button>
- <button onclick="act('/bridge/stop','停止草稿纸服务？平板会连不上，插件也不会自动重新启动；要再用就在对话里输入 /ink。')">停止服务</button></p>
+ <button onclick="act('/bridge/stop','停止草稿纸服务？平板会连不上，插件也不会自动重新启动；要再用就在对话里输入 /ink。')">停止服务</button>{reset}</p>
 <script>
 async function act(path, ask, body) {{
   if (!confirm(ask)) return;
   const r = await fetch(path, {{method: 'POST', headers: {{'Content-Type': 'application/json'}}, body: JSON.stringify(body || {{}})}});
-  if (path === '/bridge/stop') {{ document.body.innerHTML = '<h2>服务已停止</h2><p>要再用，在 Claude Code 对话里输入 /ink。</p>'; return; }}
+  if (path === '/bridge/stop') {{ document.body.innerHTML = '<h2>服务已停止</h2><p>要再用，在 AI 对话里输入 /ink。</p>'; return; }}
   if (!r.ok) {{ alert((await r.json()).error || '无法完成操作'); return; }}
   location.reload();
 }}
@@ -6148,8 +6695,106 @@ def content_of(page):
     return {k: v for k, v in page.items() if k not in ("rev", "by")}
 
 
+# 两边各加了东西时合在一起（2026-12-13 第四步第一批阶段 3，判法暂定）：页级字段里这几样是落下蓝字时会跟着变的，
+# 服务器那份比平板的「多」时照服务器的（mg：第一条批注让出了批注栏；h：批注撑长了纸；lastSent：交到了哪一刻，取晚的）
+_MERGE_TAKE_SERVER = ("mg", "h", "lastSent")
+# answer_full（另一台点了「看全文」）只改原页上那条回答的这两样：多了 moved（全文挪去了哪），去掉 spread
+_MOVED_ONLY = ("moved", "spread")
+
+
+def _same_answer(a, b):
+    """两台各落下的同一条回答（id 不同）：除了 id、落下的时刻 t 以外都一样（类型、字、位置、指着哪几笔……）。"""
+    strip = lambda x: {k: v for k, v in x.items() if k not in ("id", "t")}  # noqa: E731
+    return isinstance(a, dict) and isinstance(b, dict) and strip(a) == strip(b)
+
+
+def merge_offline(cur, page):
+    """服务器那份（cur，别处改过）和平板拿旧版本号补存的这份（page）能不能合在一起存：能的话返回合好的整页，判不清返回 None。
+    能合的只有一种：服务器只多了 AI 的东西（另一台落下的蓝字、读法，看全文记下的去向），平板只多了用户新写的笔迹。
+      - 两边都有的笔迹（按 id）逐条一样；服务器没有平板没有的笔迹（反过来分不清是那边删了还是这边加了）；
+      - 两边都有的 ai 条目（按 id）逐条一样，或只差 answer_full 记下的 moved（服务器有、平板没有）；平板没有服务器没有的 ai；
+        服务器多出的 ai 在平板那份里没有同一条回答的别的副本（_same_answer）；
+      - 读法：平板那份的每一条服务器那份里都有、一模一样，服务器可以多（另一台落下回答时带来的读法）；
+      - 页级字段（strokes、ai、reads、rev、by 以外的所有键，包括以后加的）一样；只有 _MERGE_TAKE_SERVER 那几样可以不一样，
+        mg 只许服务器开、平板没开，h、lastSent 取大的。
+    已知、带队定了留着（2026-12-13）：断网期间另一台撤销、打叉删掉的笔，平板那份里还有，看起来和平板新写的一样（没有底子分不清
+    是那边删了还是这边加了），会被合回来。宁可多留字，用户再擦一次就行；照旧另存的话平板这边新写的字要去 data/conflicts 里找。
+    合法：以服务器那份为底，笔迹换成平板这份（服务器的笔迹都在里面、内容一样，平板的先后照旧：新写的插在它在平板上的位置），
+    ai、读法用服务器的。不改存盘格式：合出来的还是这几个键。"""
+    if not isinstance(cur, dict) or not cur or not isinstance(page, dict):
+        return None
+    c_strokes, p_strokes = cur.get("strokes"), page.get("strokes")
+    c_ai, p_ai = cur.get("ai") or [], page.get("ai") or []
+    c_reads, p_reads = cur.get("reads") or [], page.get("reads") or []
+    if not all(isinstance(x, list) for x in (c_strokes, p_strokes, c_ai, p_ai, c_reads, p_reads)):
+        return None
+    if not all(isinstance(s, dict) and s.get("id") for s in c_strokes + p_strokes + c_ai + p_ai):
+        return None
+    # 笔迹：服务器的每一笔平板都有、一模一样，先后一样；平板多出来的是新写的
+    p_by_id = {s["id"]: s for s in p_strokes}
+    if len(p_by_id) != len(p_strokes) or len({s["id"] for s in c_strokes}) != len(c_strokes):
+        return None
+    if any(p_by_id.get(s["id"]) != s for s in c_strokes):
+        return None
+    c_ids = {s["id"] for s in c_strokes}
+    if [s["id"] for s in p_strokes if s["id"] in c_ids] != [s["id"] for s in c_strokes]:
+        return None
+    # ai：平板的每一条服务器都有；一样，或服务器那条只多了 moved（看全文）
+    c_by_id = {a["id"]: a for a in c_ai}
+    if len(c_by_id) != len(c_ai) or len({a["id"] for a in p_ai}) != len(p_ai):
+        return None
+    for a in p_ai:
+        b = c_by_id.get(a["id"])
+        if b is None:
+            return None
+        if b != a:
+            rest = lambda x: {k: v for k, v in x.items() if k not in _MOVED_ONLY}  # noqa: E731
+            if a.get("moved") or not isinstance(b.get("moved"), dict) or rest(a) != rest(b):
+                return None
+    p_ids = {a["id"] for a in p_ai}
+    if [a["id"] for a in c_ai if a["id"] in p_ids] != [a["id"] for a in p_ai]:
+        return None
+    for b in c_ai:
+        if b["id"] not in p_ids and any(_same_answer(a, b) for a in p_ai):
+            return None
+    # 读法：平板的是服务器的一部分（按先后）。put_page 本来就会把服务器上答过的卡片补回平板这份（apply_card_reviews），补过以后再比一次
+    def within(reads):
+        it = iter(c_reads)
+        return all(any(r == x for x in it) for r in reads)
+    if not within(p_reads):
+        cards = [r for r in c_reads if isinstance(r, dict) and r.get("cardId") and (r.get("fix") or {}).get("id") == r["cardId"]]
+        trial = {"reads": copy.deepcopy(p_reads)}
+        if not cards:
+            return None
+        paragraphs.apply_card_reviews(trial, cards)
+        if not within(trial["reads"]):
+            return None
+    # 页级字段
+    skip = ("strokes", "ai", "reads", "rev", "by")
+    merged = dict(cur)
+    for k in (set(cur) | set(page)) - set(skip):
+        cv, pv = cur.get(k), page.get(k)
+        if cv == pv:
+            continue
+        if k not in _MERGE_TAKE_SERVER:
+            return None
+        if k == "mg" and cv is True and not pv:
+            continue
+        if k in ("h", "lastSent") and all(v is None or (isinstance(v, (int, float)) and not isinstance(v, bool)) for v in (cv, pv)):
+            merged[k] = max(v for v in (cv, pv) if v is not None)
+            continue
+        return None
+    merged["strokes"] = p_strokes
+    return merged
+
+
 def api_config(h, q):
-    h.send_json({"pdf": fitz is not None, "dataId": h.app.data_id})
+    out = {"pdf": fitz is not None, "dataId": h.app.data_id}
+    away = h.app.away_info()
+    if away:  # 「出门也能用」开着才带（2026-12-13）：没有这个键，平板就不登记离线副本
+        out["away"] = away
+        out["shell"] = shell_version()[0]  # 离线副本现在的版本号（阶段 2a）：这一版在平板上起不来过的，平板不再登记
+    h.send_json(out)
 
 
 def api_pair(h, q):
@@ -6179,7 +6824,13 @@ def bridge_stop(h, q):
     (h.app.data / "stopped.flag").write_text(datetime.now().isoformat(timespec="seconds"), "utf-8")
     h.send_json({"ok": True})
     print("[停止] 用户停止了服务", flush=True)
-    threading.Thread(target=h.server.shutdown, daemon=True).start()
+    for srv in {h.server, *h.app.servers}:  # 开了 HTTPS 时两个端口一起停，不管是从哪个端口点的
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+
+
+def bridge_offline_reset(h, q):
+    """二维码页上「让平板清掉离线副本」：数加一，平板下次连上读 /api/config 时看到数变了就清（平板那一半是阶段 2）。"""
+    h.send_json({"ok": True, "reset": h.app.bump_offline_reset()})
 
 
 def api_notebooks(h, q):
@@ -6237,11 +6888,20 @@ def api_put_page(h, q):
     那一页已经删掉了时 deleted 为 true（字存进了删掉的那一页）。文档页再带 gen：书在平板取那一页之后更新过，按新旧页对照换键再存，
     回话里 key 是实际存到的键、gen 是现在更新过几次。不带 key 的旧页面照旧按页码存，回话照旧。"""
     key = q.get("key") or None
+    seq = q.get("seq")
+    if seq not in (None, "") and not str(seq).isdigit():
+        raise ValueError("存盘序号不对，请刷新重试")
     res = h.app.put_page(q.get("nb", "scratch"), int(q.get("i", 0)), h.read_body(limit=40 * 1024 * 1024),
-                         client=h.headers.get("X-Client", "")[:40], key=key, gen=_gen_arg(q) if key else None)
+                         client=h.headers.get("X-Client", "")[:40], key=key, gen=_gen_arg(q) if key else None,
+                         seq=int(seq) if seq not in (None, "") else None)
+    if res.get("stale"):
+        return h.send_json({"ok": True, "stale": True})  # 同一台先发出的旧份后到了，没有写（见 put_page）；不给版本号，平板不回写
     out = {"ok": True, "rev": res["rev"]}
     if res.get("unchanged"):
         out["unchanged"] = True  # 电脑上已经是这一份了，没有再写（见 put_page）
+    if res.get("merged"):
+        out["merged"] = True  # 两边各加了东西、合在一起存了（2026-12-13 阶段 3）：page 是合好以后的整页
+        out["page"] = res["merged"]
     if key:
         out["at"] = res["at"]
         out["key"] = res["key"]
@@ -6304,8 +6964,32 @@ def api_page_insert(h, q):
     app = h.app
     req = h.read_json()
     nb = str(req.get("nb") or "scratch")
-    i = app.insert_page(nb, int(req.get("after", -1)), req.get("orient"), str(req.get("afterKey") or "") or None)
-    h.send_json({"page": i, "notebook": app.notebook_info(nb)})
+    op = _op_arg(req)
+
+    def do():
+        i = app.insert_page(nb, int(req.get("after", -1)), req.get("orient"), str(req.get("afterKey") or "") or None)
+        return {"key": app.layout_of(nb).pages[i]["key"]} if op else {"i": i}
+
+    res = app.replay_op(op, do)
+    if not op:
+        h.send_json({"page": res["i"], "notebook": app.notebook_info(nb)})
+        return
+    # 带 op（平板离线时插的页，连上后重放）：按新页的键现找它现在是第几页，本子的样子也是现在的（重放第二次时页序可能已经变了）
+    info = app.notebook_info(nb)
+    at = next((k for k, p in enumerate(info["pageInfo"]) if p["key"] == res["key"]), None)
+    if at is None:
+        raise KeyError("那一页已经不在了")
+    h.send_json({"page": at, "key": res["key"], "notebook": info})
+
+
+def _op_arg(req):
+    """请求里的操作编号 op（平板离线时排下的插页、建本子，阶段 2b）：平板生成的随机串，最长 64 个字符；没带是空串。"""
+    op = req.get("op")
+    if op is None or op == "":
+        return ""
+    if not isinstance(op, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", op):
+        raise ValueError("操作编号不对")
+    return op
 
 
 def api_page_delete(h, q):
@@ -6381,17 +7065,24 @@ def api_notebook_new(h, q):
     app = h.app
     req = h.read_json()
     fid = str(req.get("folder") or "")
-    nb = app.new_pad(req.get("title"), str(req.get("paper") or "portrait"))
-    put = None
+    op = _op_arg(req)
+
+    def do():
+        nb = app.new_pad(req.get("title"), str(req.get("paper") or "portrait"))
+        put = None
+        if fid:
+            try:
+                put = app.change_folders(lambda items: folders.move(items, nb, fid))
+            except (KeyError, ValueError) as e:
+                print(f"[新本子] 没放进文件夹：{str(e).strip(chr(39))}")
+        print(f"[新本子] {app.nb_title(nb)}" + (f"（在「{put['name']}」里）" if put else "") + ("（平板离线时建的）" if op else ""))
+        return {"nb": nb, "folder": put["id"] if put else ""}
+
+    # 带 op（平板离线时建的本子，连上后重放）：同一个编号只建一本，再来回的是那一本现在的样子
+    res = app.replay_op(op, do)
+    info = app.notebook_info(res["nb"])
     if fid:
-        try:
-            put = app.change_folders(lambda items: folders.move(items, nb, fid))
-        except (KeyError, ValueError) as e:
-            print(f"[新本子] 没放进文件夹：{str(e).strip(chr(39))}")
-    print(f"[新本子] {app.nb_title(nb)}" + (f"（在「{put['name']}」里）" if put else ""))
-    info = app.notebook_info(nb)
-    if fid:
-        info = dict(info, folder=put["id"] if put else "")
+        info = dict(info, folder=res["folder"])
     h.send_json(info)
 
 
@@ -6483,6 +7174,9 @@ def api_send(h, q):
 def api_events(h, q):
     since = int(q.get("since") or 0)
     wait = min(25.0, float(q.get("wait") or 20))
+    # lang：平板上选的界面语言，每次等事件都带着（2026-12-13）：记在内存里，App.ai_lang 的第 3 级；认不出的不理、不清掉记着的
+    if q.get("lang") in AI_LANGS:
+        h.app.bridge.tablet_lang = q["lang"]
     events, seq = h.app.bridge.wait_events(since, wait)
     h.send_json({"events": events, "seq": seq})
 
@@ -6577,8 +7271,9 @@ def api_redo(h, q):
     target = s["sid"]
     sub_id, d = app.new_sub_dir()
     k, who = app.who_wrote(a, target, {})
-    r = {"n": a.get("n"), "want": want, "q": a.get("q"), "text": a.get("text"), "label": app.page_label(nb, i, target),
-         "tiers": pages.answer_tiers(a)[1], "more": pages.card_replies(a), "by": app.who_name(who, target) if k == "other" else ""}
+    lang = app.ai_lang(target)  # 这条消息交给 target：页的说法、别的对话的称呼按它的语言
+    r = {"n": a.get("n"), "want": want, "q": a.get("q"), "text": a.get("text"), "label": app.page_label(nb, i, target, lang),
+         "tiers": pages.answer_tiers(a)[1], "more": pages.card_replies(a), "by": app.who_name(who, target, lang) if k == "other" else ""}
     meta = {"id": sub_id, "kind": "redo", "nb": nb, "page": i, "page_key": key, "target": target,
             "created": datetime.now().isoformat(timespec="seconds"), "groups": [], "crop": {"x0": 0, "y0": 0, "scale": 1}, "sel": None,
             "redo": {"id": a.get("id"), "n": a.get("n"), "want": want}}
@@ -6590,7 +7285,7 @@ def api_redo(h, q):
             meta["redo"][field] = req[field]
     meta["redo"].setdefault("startRev", a.get("tierRev", 0))
     (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), "utf-8")
-    (d / "message.txt").write_text(prompt.build_redo_message(r, sub_id), "utf-8")
+    (d / "message.txt").write_text(prompt.build_redo_message(r, sub_id, lang=lang), "utf-8")
     b.enqueue(target, sub_id)
     app.progress(sub_id, "sent", target)
     source = "短批注" if note else f"圈号 {a.get('n')}"
@@ -6598,9 +7293,24 @@ def api_redo(h, q):
     h.send_json({"id": sub_id, "target": target, "label": s["label"]})
 
 
-def confirm_public(c, app=None):
+def confirm_for_ai(app, c, lang="zh"):
+    """拼给 AI 的确认回答（prompt.build_confirm_answer）用的那张卡片：中文时就是 c 本身；英文时「哪一页」按英文现拼（问过之后挪了页的
+    按页的键现找），AI 没写问题时的默认问话（CONFIRM_ASK）换成英文。卡片本身不动（存着、平板照旧显示中文）。"""
+    if lang != "en":
+        return c
+    try:
+        now = app.index_of_key(c["nb"], c["key"]) if c.get("key") else None
+        where = app.page_label(c["nb"], c["page"] if now is None else now, lang=lang)
+    except Exception:  # noqa: BLE001 - 本子没了、改了名：照问的时候的
+        where = c["where"]
+    qs = [dict(qq, question=say("CONFIRM_ASK", lang)) if qq.get("question") == CONFIRM_ASK else qq for qq in c["questions"]]
+    return dict(c, where=where, questions=qs)
+
+
+def confirm_public(c, app=None, lang="zh"):
     """t：问的时刻（平板把确认卡片和问话卡片按先后排成一队）；每处的截图只说有没有（iw、ih 是它的像素大小，平板先留好位置）。
-    给了 app：问过之后插了页、删了页、挪了页，页号和「哪一页」那句按那一页的键现找（找不到就照问的时候的）。"""
+    给了 app：问过之后插了页、删了页、挪了页，页号和「哪一页」那句按那一页的键现找（找不到就照问的时候的）。
+    lang：来取的那台平板选的语言；英文的「哪一页」那句按英文现拼（平板不翻译它，2026-12-14 审查 G），中文照旧。"""
     page, where = c["page"], c["where"]
     if app is not None and c.get("key"):
         try:
@@ -6608,6 +7318,11 @@ def confirm_public(c, app=None):
             if now is not None and now != page:
                 page, where = now, app.page_label(c["nb"], now)
         except Exception:  # noqa: BLE001 - 本子没了、改了名：照问的时候的
+            pass
+    if app is not None and lang == "en":
+        try:
+            where = app.page_label(c["nb"], page, lang=lang)
+        except Exception:  # noqa: BLE001 - 本子没了、改了名：照上面的
             pass
     return {"id": c["id"], "label": c["label"], "nb": c["nb"], "page": page, "where": where, "t": c.get("t", 0),
             "questions": [{k: v for k, v in qq.items() if k not in ("img", "version")} | {"img": bool(qq.get("img"))}
@@ -6652,7 +7367,8 @@ def api_ask_answer(h, q):
 
 def api_confirms(h, q):
     b = h.app.bridge
-    h.send_json([confirm_public(c, h.app) for c in b.confirms.values() if c["answers"] is None])
+    lang = h.app.request_tablet_lang()
+    h.send_json([confirm_public(c, h.app, lang) for c in b.confirms.values() if c["answers"] is None])
 
 
 def api_confirm_img(h, q):
@@ -6717,6 +7433,7 @@ def answer_confirm(app, cid, raw, quiet=False):
             app.add_pending(c["nb"], c["key"], dict(req=c.get("submission") or cid, t=at, items=items, gx=gx,
                 groups={qq["anchor"]: qq["bbox"] for qq in c["questions"] if qq.get("anchor") in gx}))
         c["answers"] = answers
+        c["tabletLang"] = getattr(app._req, "tablet", None)  # 答它的那台平板的语言（还在等的工具拿到回答时按它拼；和 answers 一起记，没答完的卡片不带它存进文件）
     c["done"].set()
     if items:
         b.emit("ai", nb=c["nb"], page=c["page"], key=c["key"], shown=False, what="readConfirmed",
@@ -6725,7 +7442,8 @@ def answer_confirm(app, cid, raw, quiet=False):
     b.persist()
     if c["late"] and not quiet:  # Claude 那边已经不等了：作为一条新消息送进对话
         sub_id, d = app.new_sub_dir()
-        text = prompt.build_confirm_answer(c, answers, late=True)
+        lang = app.ai_lang(c["sid"])
+        text = prompt.build_confirm_answer(confirm_for_ai(app, c, lang), answers, late=True, lang=lang)
         (d / "message.txt").write_text(text, "utf-8")
         meta = {"id": sub_id, "target": c["sid"], "nb": c["nb"], "page": c["page"], "page_key": c.get("key"), "groups": c["groups"],
                 "crop": {"x0": 0, "y0": 0, "scale": 1}, "sel": None}
@@ -6971,9 +7689,13 @@ def bridge_hello(h, q):
     if not sid:
         raise ValueError("缺少 sid")
     hint = " ".join(str(req.get("hint") or "").split())
+    # lang：这个对话明说要 AI 读哪种语言（可选，只认 zh/en；没给沿用上次的）。固定规则的语言第一次登记时钉住（见 Bridge.hello）
     app.bridge.hello(sid, str(req.get("label") or ""), str(req.get("cwd") or ""),
                      started=req.get("started"), hint=hint, ink=req.get("ink") is True,
-                     ai=" ".join(str(req.get("ai") or "").split()))
+                     ai=" ".join(str(req.get("ai") or "").split()),
+                     lang=req.get("lang") if req.get("lang") in AI_LANGS else None, default_lang=app.lang_source(None),
+                     # rulesLang：插件、桥手里已经钉住的规则语言（服务重启后照它钉回去，见 Bridge.hello）
+                     rules_lang=req.get("rulesLang") if req.get("rulesLang") in AI_LANGS else None)
     h.send_json(bridge_status_of(app, sid))
 
 
@@ -7002,12 +7724,19 @@ def bridge_status_of(app, sid):
     except (KeyError, ValueError, OSError):
         pass
     return {
-        "url": url, "qr": qr_svg(url), "code": app.code, "known": sid in b.sessions, "stableUrl": app.stable_url(),
+        "url": url, "qr": qr_svg(url), "code": app.code, "known": sid in b.sessions,
+        # 出门也能用开着时 url 已是页面地址，插件、面板里「固定地址（IP 变了也能用）」那行的 http://电脑名.local 不再给（会和它混）
+        "stableUrl": None if app.away_origins() else app.stable_url(),
         "tabletOnline": b.tablet_online(), "isTarget": target == sid and not local, "targetLocal": local, "targetUnset": unset,
-        "targetLabel": labels.get(target, ""), "targetNb": title, "sessions": len(labels),
+        # targetNb 进 AI 的回话（/ink、ink_connect 那句）：自带的本子名按这个对话的语言说
+        "targetLabel": labels.get(target, ""), "targetNb": ai_name(title, app.ai_lang(sid)), "sessions": len(labels),
         "submissionsDir": str((app.data / "submissions").resolve()),
         "skipDirs": [str(app.data.resolve()), str(app.books.resolve())],  # 找新文件时跳过草稿纸自己的数据
-        "protocol": prompt.protocol(),  # 插件放进系统提示的固定说明
+        # 插件放进系统提示的固定说明：按这个对话钉住的语言（rulesLang），平板换语言不跟着变；aiLang 是此刻发给它的话用的语言
+        "protocol": prompt.protocol(lang=app.rules_lang(sid)),
+        "aiLang": app.ai_lang(sid), "rulesLang": app.rules_lang(sid),
+        # rulesPinned：rulesLang 是钉住了的（不是还没钉、先给的中文）。插件、桥只在它为真时记下、下次 hello 带回来（2026-12-14）
+        "rulesPinned": (b.sessions.get(sid) or {}).get("rulesLang") in AI_LANGS,
     }
 
 
@@ -7039,6 +7768,14 @@ def bridge_poll(h, q):
         reply["submission"] = {"id": sub, "text": text}
         if multi:
             reply["sid"] = sid
+        else:
+            # 这个对话此刻的语言（2026-12-14）：Codex 每次取到页时记下，平板后来换了语言也跟上（以前只在登记时记一次）。
+            # 只在给了页时带（空的报到回话照旧是 {}）；一次问几个对话的（Antigravity 的桥）不带：桥按页开头的标记认语言
+            reply["aiLang"] = h.app.ai_lang(sid)
+    elif not multi and not unknown and q.get("aiLang") == "1":
+        # 没有页、报到时说了要（带 aiLang=1，Codex 的 mcp_server 这样带）：也带上此刻的语言。平板换了语言、还没交新的一页时，
+        # Codex 自己生成的话（ink_wait 等不到时那句、本地的工具回话）也跟上（2026-12-14，外部审查第 8 条）。不带参数的照旧回 {}
+        reply["aiLang"] = h.app.ai_lang(sid)
     if multi:
         reply["withdrawn"] = h.app.bridge.recent_withdrawn(sids)
     h.send_json(reply)
@@ -7101,7 +7838,8 @@ def bridge_reply(h, q):
     app.ensure_writable(meta["nb"], "这一页所在的那本", "往上写批注", "写")
     # 逐条校验、按规则把关（短批注写长了收成圈号、write 的 anchor 写 end、另画 number 配圈号、缺理由的批改符号退回）：
     # 查出来的话接在工具结果后面告诉 Claude（notes）
-    kept, notes = settle_items(req.get("items") or [])
+    lang = app.ai_lang(str(req.get("sid") or ""))  # 工具结果后面接的话按写回的这个对话的语言
+    kept, notes = settle_items(req.get("items") or [], lang)
     if not kept:
         raise ValueError("items 里没有能写的批注" + ("：" + "".join(notes) if notes else "（items 是空的）"))
     for k, it in [x for x in kept if x[1]["type"] == "result"]:  # 回报：s 编号换成建议的 id；对不上的不要
@@ -7110,7 +7848,7 @@ def bridge_reply(h, q):
             it["ref"] = ref
         else:
             kept.remove((k, it))
-            notes.append(prompt.REPLY_BAD_RESULT.format(k=k, s=it["anchor"]))
+            notes.append(prompt.text("REPLY_BAD_RESULT", lang).format(k=k, s=it["anchor"]))
     items = [it for _, it in kept]
     if not items:
         raise ValueError("result 的 anchor 要填消息里「修改建议的决定」列出的 s 编号")
@@ -7169,13 +7907,15 @@ def bridge_reply(h, q):
         app.settle_owed([it["ref"] for it in results])
     missing = app.reads_owed(meta, items, lines_by_group)  # 红笔那几组、回应到的那几组还缺读法的：点名，不拦（B 组④）
     if missing:
-        notes.append(prompt.REPLY_MISSING_READS.format(ids="、".join(missing)))
+        notes.append(prompt.text("REPLY_MISSING_READS", lang).format(ids=say("LIST_SEP", lang).join(missing)))
     label = app.page_label(meta["nb"], meta["page"])
     # key：那一页的键（页号会因插页、删页、换页序变）；shown：有没有纸上看得见的（只有读法的不在平板上出「别的页有新回答」的记号）
     app.bridge.emit("ai", nb=meta["nb"], page=meta["page"], key=meta["key"], shown=shown_items(items), req=meta["id"], label=label)
     app.progress(meta["id"], "replied", req.get("sid", ""))
     print(f"[回写] {len(items)} 条 → {label}")
-    h.send_json({"ok": True, "count": len(items), "page": label, "tabletOnline": app.bridge.tablet_online(), "notes": notes})
+    # page 回给写回的那个 AI：按它的语言（label 照旧中文，平板的事件、日志用）
+    page_for_ai = label if lang != "en" else app.page_label(meta["nb"], meta["page"], lang=lang)
+    h.send_json({"ok": True, "count": len(items), "page": page_for_ai, "tabletOnline": app.bridge.tablet_online(), "notes": notes})
 
 
 def bridge_show(h, q):
@@ -7207,7 +7947,9 @@ def bridge_show(h, q):
     # folder：推的对话在哪个文件夹（平板上方的提示说明是哪个文件夹的对话推的；没有文件夹是空的）
     app.bridge.emit("show", nb=nb, page=shown, title=title, folder=folder)
     print(f"[推送] {title} → {name}")
-    h.send_json({"ok": True, "nb": nb, "nbTitle": name, "page": shown, "title": title, "tabletOnline": app.bridge.tablet_online()})
+    # nbTitle 回给推页的 AI：自带的本子名（「推送 · 文件夹名」）按它的语言说
+    h.send_json({"ok": True, "nb": nb, "nbTitle": ai_name(name, app.ai_lang(sid)), "page": shown, "title": title,
+                 "tabletOnline": app.bridge.tablet_online()})
 
 
 def bridge_import(h, q):
@@ -7230,13 +7972,16 @@ def bridge_import(h, q):
     if target:  # 同一个文件的新版本，或指定替换某本，或另存出来的那份：原地更新，笔迹保留
         app.ensure_writable(target, which, "往里导入、不换掉它，这次什么都没导入", "导入", "不要另建一本绕过去。")
         flush_tablet(app)
-        remind = app.import_remind(target, path)
+        remind = app.import_remind(target, path, str(req.get("sid") or ""))
         eid = app.pending_edit(path)  # 改完导入：记下是哪一次修改，平板上的提示条据此出「撤回这次修改」
         summary = app.update_document(target, path, edit=eid)
         app.bridge.emit("updated", nb=summary["id"], old=target, text=summary["text"], title=summary["title"], prev=summary["prev"])
         print(f"[更新] {summary['title']}：{summary['headline']}")
         info = app.notebook_info(summary["id"])
-        return h.send_json({"ok": True, "id": summary["id"], "title": info["title"], "pages": info["pages"], "updated": summary["headline"],
+        # updated 回给导入的 AI：英文的另按这次的改动拼一句（App.change_headline）；平板的事件、日志照旧中文
+        lang = app.ai_lang(str(req.get("sid") or ""))
+        updated = summary["headline"] if lang != "en" else app.change_headline(summary["id"], "en")
+        return h.send_json({"ok": True, "id": summary["id"], "title": info["title"], "pages": info["pages"], "updated": updated,
                             "tabletOnline": app.bridge.tablet_online(), "remind": remind})
     nb = app.import_document(path, req.get("title"), as_new=bool(req.get("as_new")))
     app.bind_target(nb, str(req.get("sid") or ""), only_new=True)  # 新导入的本子发给导入它的对话
@@ -7378,7 +8123,7 @@ def bridge_confirm(h, q):
         guess = str(x.get("guess") or "").strip()[:80]
         reading = loc["recognition"].get(ref) if ref in loc["groups"] else None
         opts = confirm_options(guess, x.get("options"), dict(reading, bbox=bbox) if reading else None)
-        qq = {"question": str(x.get("question") or "").strip()[:200] or "这里写的是？", "guess": guess,
+        qq = {"question": str(x.get("question") or "").strip()[:200] or CONFIRM_ASK, "guess": guess,
               "options": opts, "anchor": ref if ref in loc["groups"] else None, "bbox": bbox, "img": None}
         qq["recognition"] = recognition_values(reading or {})
         source = loc["gx"].get(ref) or {}
@@ -7401,7 +8146,8 @@ def bridge_confirm(h, q):
     b.emit("confirm", id=cid)
     b.persist()
     print(f"[确认] {len(questions)} 处 → {c['where']}")
-    h.send_json({"id": cid, "tabletOnline": b.tablet_online(), "where": c["where"]})
+    # where 回给问的那个 AI：按它的语言（卡片上的 where 照旧中文，平板显示）
+    h.send_json({"id": cid, "tabletOnline": b.tablet_online(), "where": confirm_for_ai(app, c, app.ai_lang(sid))["where"]})
 
 
 def bridge_confirm_wait(h, q):
@@ -7419,7 +8165,8 @@ def bridge_confirm_wait(h, q):
             c["late"] = True
             b.persist()
         return h.send_json({"pending": True, "tabletOnline": b.tablet_online()})
-    h.send_json({"answers": c["answers"], "text": prompt.build_confirm_answer(c, c["answers"])})
+    lang = h.app.ai_lang(c.get("sid"), tablet=c.get("tabletLang"))
+    h.send_json({"answers": c["answers"], "text": prompt.build_confirm_answer(confirm_for_ai(h.app, c, lang), c["answers"], lang=lang)})
 
 
 def bridge_ask(h, q):
@@ -7452,7 +8199,8 @@ def bridge_ask_wait(h, q):
     ans = app.wait_card(cid, min(ASK_WAIT_S, wait), last=bool(req.get("last")))
     if ans is None:
         return h.send_json({"pending": True, "tabletOnline": app.bridge.tablet_online()})
-    h.send_json({"answer": ans, "text": prompt.build_ask_answer(app.bridge.asks[cid], ans)})
+    c = app.bridge.asks[cid]
+    h.send_json({"answer": ans, "text": prompt.build_ask_answer(c, ans, lang=app.ai_lang(c.get("sid"), tablet=c.get("tabletLang")))})
 
 
 def bridge_edit(h, q):
@@ -7499,7 +8247,8 @@ def bridge_offer(h, q):
 
 
 def bridge_ping(h, q):
-    h.send_json({"ok": True, "app": "inkthink", "version": 2})
+    # aiLang：不带对话时 AI 读的话用的语言（App.ai_lang(None)）：还没登记就要定语言的地方用（Codex、桥回 tools/list 时，插件注册工具时）
+    h.send_json({"ok": True, "app": "inkthink", "version": 2, "aiLang": h.app.ai_lang(None)})
 
 
 API = {
@@ -7566,8 +8315,12 @@ API = {
     ("POST", "/api/offer-dismiss"): api_offer_dismiss,
 }
 
+# 本机管理页（/qr）用的几个 /bridge/ 接口：给人看的，报错不按 AI 的语言换（Handler.ai_error）
+BRIDGE_HUMAN = {"/bridge/devices", "/bridge/devices/revoke", "/bridge/code/rotate", "/bridge/stop", "/bridge/offline-reset"}
+
 BRIDGE = {
     ("GET", "/bridge/ping"): bridge_ping,
+    ("POST", "/bridge/offline-reset"): bridge_offline_reset,
     ("POST", "/bridge/hello"): bridge_hello,
     ("GET", "/bridge/status"): bridge_status,
     ("GET", "/bridge/poll"): bridge_poll,
@@ -7600,6 +8353,114 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"  # Windows 上允许复用会让两个实例抢同一个端口
 
 
+HANDSHAKE_TIMEOUT = 15  # 秒：HTTPS 连上以后这么久还没握完手就关掉这条连接（手机网络慢，给宽一点；暂定）
+
+
+class TlsFiles:
+    """config.json 里的证书和私钥（2026-12-13 第四步第一批阶段 1）。每接一条新连接前看一眼两个文件的修改时间和大小，
+    变了就重新加载：续期换了证书不用重启。新的加载不了就接着用原来的，同一对文件只说一次。"""
+
+    def __init__(self, cert, key):
+        self.cert, self.key = Path(cert), Path(key)
+        self.lock = threading.Lock()
+        self.ctx = None
+        self.sig = None   # 现在用着的那一对文件的（修改时间、大小）
+        self.bad = None   # 加载不了的那一对：没再变就不重试、不再打印
+
+    def _sig(self):
+        try:
+            a, b = self.cert.stat(), self.key.stat()
+        except OSError:
+            return "missing"
+        return (a.st_mtime_ns, a.st_size, b.st_mtime_ns, b.st_size)
+
+    def _build(self):
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.set_alpn_protocols(["http/1.1"])
+        # 私钥带口令时不让 OpenSSL 在控制台上问（会卡住启动）：给空口令，解不开就当加载不了
+        ctx.load_cert_chain(str(self.cert), str(self.key), password=lambda: b"")
+        return ctx
+
+    def context(self):
+        """现在该用的 SSLContext；一次也没加载成功过时是 None。"""
+        sig = self._sig()
+        with self.lock:
+            if sig != self.sig and sig != self.bad:
+                try:
+                    if sig == "missing":
+                        raise FileNotFoundError("证书或私钥文件不在了")
+                    ctx = self._build()
+                except (OSError, ValueError) as e:  # ssl.SSLError 也是 OSError；不打印文件内容，只说原因
+                    self.bad = sig
+                    if self.ctx is None:
+                        print(f"[HTTPS] 证书或私钥加载不了（{type(e).__name__}：{e}），这次不开 HTTPS，只开 http", flush=True)
+                    else:
+                        print(f"[HTTPS] 证书或私钥改了，但新的加载不了（{type(e).__name__}：{e}），接着用原来的证书", flush=True)
+                else:
+                    if self.ctx is not None:
+                        print("[HTTPS] 证书换了，新连接已用上新的", flush=True)
+                    self.ctx, self.sig, self.bad = ctx, sig, None
+            return self.ctx
+
+
+class TlsServer(Server):
+    """HTTPS 那个端口。监听的 socket 不包成 TLS：accept() 只拿原始连接，握手放到每条连接自己的线程里做、带超时，
+    一个连上不说话的客户端只占它自己那个线程，不挡别人（整个包起来的话握手在 accept() 里，会挡住所有人）。"""
+
+    def __init__(self, address, handler, tls):
+        self.tls = tls
+        super().__init__(address, handler)
+
+    def process_request_thread(self, request, client_address):
+        conn = self._handshake(request)
+        if conn is None:
+            self.shutdown_request(request)
+            return
+        super().process_request_thread(conn, client_address)
+
+    def _handshake(self, raw):
+        ctx = self.tls.context()
+        if ctx is None:
+            return None
+        try:
+            raw.settimeout(HANDSHAKE_TIMEOUT)
+            conn = ctx.wrap_socket(raw, server_side=True, do_handshake_on_connect=False)
+        except OSError:
+            return None
+        try:
+            conn.do_handshake()
+        except OSError:  # 超时、对方不是 HTTPS、证书不认……关掉这条连接，不打印
+            conn.close()
+            return None
+        return conn  # 之后的超时由 Handler.timeout 管（setup 里设）
+
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], (ssl.SSLError, ConnectionError, TimeoutError)):
+            return  # 对方半路断开之类：常见，不打印长栈
+        super().handle_error(request, client_address)
+
+
+def start_https(app):
+    """config.json 里配了证书和私钥、加载成功、端口占得上，才在 app.host 上另开 HTTPS（https_port）；
+    返回开起来的服务（已在后台线程里跑），没开返回 None。http 那个端口不管这里开没开都照旧。"""
+    if not app.tls_paths:
+        return None
+    tls = TlsFiles(*app.tls_paths)
+    if tls.context() is None:
+        return None
+    try:
+        httpd = TlsServer((app.host, app.https_port), Handler, tls)
+    except OSError as e:
+        print(f"[HTTPS] 端口 {app.https_port} 用不了（{e}），这次不开 HTTPS，只开 http", flush=True)
+        return None
+    app.https = tls
+    app.https_port = httpd.server_address[1]
+    app.servers.append(httpd)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd
+
+
 def no_power_throttling():
     """Windows 11 会给没有窗口的后台进程开「节能降速」（EcoQoS）：本机 PP-OCR 一次发送从 0.4 秒拖到 4 秒，
     PDF 渲染也跟着慢（2026-11-02 实测）。服务启动时关闭降速，PDF 渲染、Windows 识别也受益。别的系统、老 Windows 上什么也不做。"""
@@ -7619,6 +8480,19 @@ def no_power_throttling():
         return bool(k32.SetProcessInformation(k32.GetCurrentProcess(), 4, ctypes.byref(s), ctypes.sizeof(s)))  # 4 = ProcessPowerThrottling
     except (OSError, AttributeError):
         return False
+
+
+def print_tablet_urls(app):
+    """启动时打印平板打开的地址。出门也能用开着时先打印页面地址（2026-12-13），局域网的照旧在后面。"""
+    if app.away_origins():
+        print("平板浏览器打开（固定地址，在家、出门都用这一个）：")
+        print(f"  {app.tablet_url()}")
+    if app.host in ("0.0.0.0", ""):
+        print("平板浏览器打开（和电脑连同一个 Wi-Fi）：")
+        for n, ip in enumerate(lan_ips()):
+            print(f"  http://{ip}:{app.port}/?k={app.code}" + ("" if n == 0 else "   ← 上面那个打不开再试"))
+        if app.stable_url():
+            print(f"  {app.stable_url()}   ← 固定地址，IP 变了也能用（有的网络不支持）")
 
 
 def main():
@@ -7648,18 +8522,18 @@ def main():
         httpd = Server((app.host, app.port), Handler)
     except OSError as e:
         sys.exit(f"端口 {app.port} 用不了（{e}）。是不是已经开着一个了？")
+    app.servers.append(httpd)
+    https = start_https(app)
 
     print(f"InkThink 中转服务已启动 {datetime.now().isoformat(timespec='seconds')} pid={os.getpid()}"
           "（不调用模型 API；由 Claude Code 里的 inkpad 插件接入对话）")
     atexit.register(lambda: print(f"服务退出 {datetime.now().isoformat(timespec='seconds')}", flush=True))
     if fitz is None:
         print("  （没装 PyMuPDF，只能用草稿本，不能打开 PDF）")
-    if app.host in ("0.0.0.0", ""):
-        print("平板浏览器打开（和电脑连同一个 Wi-Fi）：")
-        for n, ip in enumerate(lan_ips()):
-            print(f"  http://{ip}:{app.port}/?k={app.code}" + ("" if n == 0 else "   ← 上面那个打不开再试"))
-        if app.stable_url():
-            print(f"  {app.stable_url()}   ← 固定地址，IP 变了也能用（有的网络不支持）")
+    print_tablet_urls(app)
+    if https:
+        print(f"HTTPS 也开着：端口 {app.https_port}" + ("（出门也能用开着，页面地址在上面）"
+                                                   if app.away_origins() else "（config.json 里没有 https:// 的 page_url，出门也能用没开）"))
     print(f"电脑上看二维码：http://127.0.0.1:{app.port}/qr")
     print(f"数据：{app.data}    PDF 书：{app.books}")
     def watch_queues():

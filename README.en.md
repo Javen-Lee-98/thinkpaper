@@ -76,7 +76,7 @@ A ThinkPaper setup has three parts: the device you write on, the computer that r
 | A desktop browser with a mouse | Works, and is fine for a first look. The automated tests also run in Edge or Chrome on a computer, but they simulate an iPad in portrait with a pen, not a mouse. |
 | iPhone, Android tablets, other browsers | Not tried. The page has no layout for a phone-sized screen. |
 
-On an iPad, a resting palm does not draw, and two-finger zoom and one-finger panning are handled by the page instead of triggering Safari's own page zoom. You can also add the page to the Home Screen and open it full screen like an app (see [Pair the tablet](#pair-the-tablet)). If the pen reports pressure, pressure sets the stroke width; the author's pen does not, so this has only run in the automated tests. Two things are still missing. One is the Apple Pencil extras: double-tap to switch tools, hover preview and tilt. The other is opening the page offline: the page is served from your computer, so it only opens while the computer is reachable (if the network drops while a page is open, new strokes stay on the tablet and are saved once it reconnects at the same address).
+On an iPad, a resting palm does not draw, and two-finger zoom and one-finger panning are handled by the page instead of triggering Safari's own page zoom. You can also add the page to the Home Screen and open it full screen like an app (see [Pair the tablet](#pair-the-tablet)). If the pen reports pressure, pressure sets the stroke width; the author's pen does not, so this has only run in the automated tests. Still missing are the Apple Pencil extras: double-tap to switch tools, hover preview and tilt. Opening the page offline has a first, optional version. By default the page is served from your computer, so it only opens while the computer is reachable (if the network drops while a page is open, new strokes stay on the tablet and are saved once it reconnects at the same address). Once you set up an HTTPS address, the tablet keeps the five most recently opened notebooks, plus any you mark "Keep offline", so it can open them, write and add pages without a network; tapping AI queues the page, and it is sent once the tablet reconnects to the computer. This has only been tested automatically in Chromium on a computer, not yet in Safari on an iPad. Setup is in the 出门也能用（可选） ("away access, optional") section of the [manual](inkthink/README.md#出门也能用可选), which is in Chinese.
 
 ### The computer that runs the server
 
@@ -108,7 +108,7 @@ Have these ready:
 
 - A computer with Python 3.10 or later. The author uses Windows 11; for other systems see [What it runs on](#what-it-runs-on).
 - One of the assistants in the table above, signed in and working.
-- A tablet with a pen and a browser, on the same Wi-Fi network as the computer.
+- A tablet with a pen and a browser, on the same Wi-Fi network as the computer. To use it away from home as well, see the 出门也能用（可选） ("away access, optional") section of the [manual](inkthink/README.md#出门也能用可选).
 
 Optional:
 
@@ -152,26 +152,25 @@ Claude Code under WSL can be connected as well; see 在 WSL 里用 ("using it un
 
 ### Other assistants: start the server first
 
-Clone this repository and double-click `inkthink\start.bat`. On its first run it creates a virtual environment and installs the dependencies; then it runs the server in a window and opens the pairing QR page in your computer's browser. Closing that window stops the server. On a Mac or on Linux, start the server with the manual lines in "macOS and Linux" below. The `install.bat` and `install.sh` in the root folder are made for Claude Code; do not use them if you do not have Claude Code.
+Clone this repository and double-click `inkthink\start.bat`. On its first run it creates a virtual environment and installs the dependencies; then it runs the server in a window and opens the pairing QR page in your computer's browser. Closing that window stops the server. On a Mac or on Linux, start the server with the manual lines in "macOS and Linux" below. Run without options, the `install.bat` and `install.sh` in the root folder are made for Claude Code; do not run them that way if you do not have Claude Code. If you only use the Antigravity desktop app, use the one-step install in the next section.
 
 Once the server is running, go to the section for your assistant: the Antigravity desktop app gets a plugin, while Codex, Gemini CLI and `agy` connect through the MCP server, `inkthink\mcp_server.py`. In their settings, replace `<path-to-this-repo>` with the full path of the repository folder. If you already use the Claude Code plugin, do not add this MCP server to Claude Code as well, or the two sets of tool names will clash.
 
 ### Antigravity desktop app
 
-In the repository's `inkthink` folder, run:
+On Windows, run `install.bat --agy` in the repository's root folder (on a Mac, `sh install.sh --agy`). It creates the environment, installs the dependencies, installs and enables the plugin and its background process, then starts the server and opens the pairing QR page. If you use both Claude Code and Antigravity, use `--client all` to set up both. If the environment already exists and you only want to install or update the plugin, run this in the repository's `inkthink` folder:
 
 ```
-python tools\agy_plugin.py install
-agy plugin enable inkpad
+.venv\Scripts\python.exe tools\agy_plugin.py install
 ```
 
-Then restart Antigravity and type `/ink` in a session in your project; that session is now connected, and if the server is not running, `/ink` starts it (provided `start.bat` above has been run once, so the environment exists). From then on, tapping **AI** on the tablet starts a new turn in the session on its own, and the answer is written back onto the page. `/ink here` switches the notebook open on the tablet to the current session, `/ink status` shows the current status, `/ink off` removes this session from the tablet's list, and `/ink stop` stops the server.
+Then restart Antigravity and type `/ink` in a session in your project; that session is now connected, and if the server is not running, `/ink` starts it. From then on, tapping **AI** on the tablet starts a new turn in the session on its own, and the answer is written back onto the page. `/ink here` switches the notebook open on the tablet to the current session, `/ink status` shows the current status, `/ink off` removes this session from the tablet's list, and `/ink stop` stops the server. The ThinkPaper panel in Antigravity's right sidebar shows the same status and has the same buttons and the pairing QR code.
 
-The installer changes global settings under `.gemini/config/` in your home folder and puts the plugin there; existing settings are backed up first. The plugin points back to this repository, so do not move the repository afterwards. On Windows it needs `python` (3.10 or later) on your PATH; for a Mac or Linux, see "macOS and Linux" below. To uninstall, run `python tools\agy_plugin.py uninstall` and restart Antigravity.
+The installer changes global settings under `.gemini/config/` in your home folder and puts the plugin there; the previous plugin and settings are first backed up to ThinkPaper's own state folder (`%LOCALAPPDATA%\inkpad-agy` on Windows). The plugin uses the files in this repository and the Python in its environment, so do not move the repository afterwards. On the tablet the session is labelled after the model Antigravity is using at the time (Gemini, Claude and so on), or Gemini if it cannot tell; to always show one name, install with the `agy_plugin.py install` line above and add `--ai <name>`. To uninstall, run `.venv\Scripts\python.exe tools\agy_plugin.py uninstall` and restart Antigravity: the plugin folder is deleted and no ThinkPaper plugin files or registrations are left under `.gemini`; add `--purge` to delete the state folder too. While Antigravity is running, the plugin folder cannot be deleted, so the uninstaller only removes the registration; quit Antigravity and run it again to finish. On a Mac or Linux, replace `.venv\Scripts\python.exe` with `.venv/bin/python`, and see "macOS and Linux" below.
 
 ### Codex
 
-For English, ask Codex **“Connect to ThinkPaper in English.”** For Chinese, say **“用中文连接草稿纸”**. Codex can set `language` to `en` or `zh` on `ink_connect`. This selects connection messages and automatic notifications for this session. English mode also asks Codex to reply in English. Omit the option to keep the current choice (initially Chinese). After restarting the MCP process, choose again. The tablet has its own language switch. Some internal instructions and errors remain in Chinese.
+For English, ask Codex **“Connect to ThinkPaper in English.”** For Chinese, say **“用中文连接草稿纸”**. Codex can set `language` to `en` or `zh` on `ink_connect`. From then on, the pages, tool results and automatic reminders this session receives are in that language. English mode also asks Codex to reply in English. Omit the option to keep this connection's last choice; if it has never been chosen, the language follows `ai_language` in `config.json`, then the language chosen on the tablet, then Chinese (see "Language" below). After restarting the MCP process, choose again. Codex loads the tool descriptions before `ink_connect` is called, so for them only `ai_language`, the tablet's language and the Chinese default apply. The tablet has its own language switch.
 
 Add this to `%USERPROFILE%\.codex\config.toml`:
 
@@ -182,9 +181,11 @@ args = ['<path-to-this-repo>\inkthink\mcp_server.py', '--ai', 'Codex']
 tool_timeout_sec = 300
 ```
 
-Reopen Codex, start a session in your project folder, and type `ink` first; you need to do this each time you open or reopen a session. A session labelled `Codex` appears in the tablet's list. Select it, write, and tap **AI**.
+On Windows you can instead run `.venv\Scripts\python.exe tools\codex_setup.py install` in the repository's `inkthink` folder. It adds this block in one go (with the auto-approve line described below) and installs an `$ink` skill, so a Codex session in any project folder can send `$ink` to connect; to undo both, run the same line with `remove` instead of `install`. Details are in the Codex 快速装卸 ("Codex quick install") part of the [manual](inkthink/README.md), which is in Chinese.
 
-- When the session is idle, Codex is meant to receive a short reminder that starts with 【草稿纸】 and fetch the page on its own. This requires Codex 0.149.0 or later, and in the Codex desktop app it requires a session opened in local mode; a session in "ChatGPT Work" mode cannot be nudged. The nudge has only been tried once, in the desktop app's local mode, so when the tablet says the assistant has not picked up the page yet, type `ink` in the session. (The tablet's hint suggests saying "check the scratchpad"; typing `ink` is the documented way.)
+Reopen Codex, start a session in your project folder, and type `ink` first (or send `$ink` if you installed the skill); you need to do this each time you open or reopen a session. A session labelled `Codex` appears in the tablet's list. Select it, write, and tap **AI**.
+
+- When the session is idle, Codex is meant to receive a short reminder that starts with `[ThinkPaper]` (【草稿纸】 in Chinese) and fetch the page on its own. This requires Codex 0.149.0 or later, and in the Codex desktop app it requires a session opened in local mode; a session in "ChatGPT Work" mode cannot be nudged. The nudge has only been tried once, in the desktop app's local mode, so when the tablet says the assistant has not picked up the page yet, type `ink` in the session. (The tablet's hint suggests saying "check ThinkPaper"; typing `ink` also works.)
 - By default Codex asks for approval every time it calls one of these tools. To skip those prompts, add the line `default_tools_approval_mode = "approve"` to the block above. That approves the whole set, including importing documents and the step before a file is changed, so think it over before you turn it on.
 
 ### Gemini CLI and the Antigravity CLI
@@ -214,8 +215,8 @@ Neither of these is nudged automatically. Type `ink` after opening a session; af
 
 ### Pair the tablet
 
-1. Put the tablet and the computer on the same Wi-Fi network.
-2. Find the pairing QR code: open `http://127.0.0.1:8765/qr` in a browser on the computer (it only opens on that computer). With Claude Code in VS Code, the panel that `/ink` opens shows it directly.
+1. Put the tablet and the computer on the same Wi-Fi network (to use it away from home, see the 出门也能用（可选） section of the [manual](inkthink/README.md#出门也能用可选)).
+2. Find the pairing QR code: open `http://127.0.0.1:8765/qr` in a browser on the computer (it only opens on that computer). With Claude Code in VS Code, the panel that `/ink` opens shows it directly; so does the ThinkPaper panel in Antigravity's right sidebar.
 3. Scan the code with the tablet's camera and open the page in the browser. A full screen of white paper with **Scratchpad** at the top left means you are connected.
    - If Windows asks about the firewall, allow access. If the tablet cannot connect, run `powershell -ExecutionPolicy Bypass -File "<path-to-this-repo>\inkthink\open-firewall.ps1"` in an administrator PowerShell. This opens port 8765 to your local subnet only.
    - On an iPad, use Share → Add to Home Screen in Safari. Opening the page from the home-screen icon makes it full screen, with no address bar.
@@ -273,11 +274,13 @@ Each notebook remembers which session it is sent to. To use ThinkPaper on a proj
 
 The tablet page and the pairing page follow the browser's language: Chinese if the browser is set to Chinese, and English otherwise. To switch languages, tap **中文 / English** at the bottom of the sidebar, or add `?lang=en` or `?lang=zh` to the URL. That device will remember your choice. The AI writes on the page in whichever language you use.
 
+What the AI reads (the rules, tool descriptions, the pages you send and tool results) also comes in English and Chinese. The first of these that is set decides: what the session itself asked for (`/ink en` or `/ink zh` in Claude Code; for Codex, see above); `"ai_language": "en"` or `"zh"` in `inkthink/config.json`; the language chosen on the tablet; otherwise Chinese. Each page is sent in the language in effect at that moment. The rules are fixed when a session first connects, and the tool descriptions when the AI starts, so they do not follow later changes on the tablet; a new session picks them up. English messages start with `[ThinkPaper]`. A short note in English can be about 80 characters; past 120 characters it is folded into a numbered card. The manual's "设置和语言" ("Settings and language") section has the details, in Chinese.
+
 ## Security
 
 Read this before turning the server on.
 
-- The server listens on your local network over plain HTTP. Anyone on the same Wi-Fi network who can capture traffic can see your handwriting.
+- By default the server listens on your local network over plain HTTP. Anyone on the same Wi-Fi network who can capture traffic can see your handwriting. Optionally, once you add a certificate, it opens a separate HTTPS port and works away from home too; see the 出门也能用（可选） section of the [manual](inkthink/README.md#出门也能用可选). Do not expose the server directly to the internet, and do not put a forwarding program such as nginx in front of it.
 - Access is gated by an access code in the pairing link. The tablet exchanges this code for a device token on first use.
 - **Treat the access code like a password, and keep it out of screenshots and screen recordings.** Anyone with the code can read your notebooks, browse the folders of connected sessions, and send messages to the AI session you connected, and that session can edit files and run commands.
 - Use this only on networks you trust, and stop the server when you are done: use the stop button on the QR page, or run `/ink stop` in a Claude Code or Antigravity session. To restrict access to the host computer only, set `"host": "127.0.0.1"` in `inkthink/config.json` (copy from `config.example.json`).
@@ -301,7 +304,7 @@ ThinkPaper has no analytics or telemetry. The page loads nothing from the intern
 - Folding the three connectors into one, keeping a single description of the tools given to the AI, and making the assistants other than Claude Code reliable.
 - Changing what is sent to the AI along with a page, following a controlled experiment on real pages (first run in December 2026): only what the evidence shows to be useless is dropped.
 - Shortening the wait between tapping **AI** and the first blue stroke. An initial measurement puts most of the delay in the model reading the images and thinking, not in transport.
-- Adding HTTPS on the local network and opening the page offline, with the tablet and the computer sharing one set of code for handling the page.
+- Using it with only the tablet, away from home: a first version of optional HTTPS and offline opening is done (see the 出门也能用（可选） section of the [manual](inkthink/README.md#出门也能用可选)). Still to do: one set of code for handling the page, shared by the tablet and the computer; showing on the tablet which step is stuck when something goes wrong on the computer at home; and the part that needs a change to the storage format.
 
 ## Tests
 

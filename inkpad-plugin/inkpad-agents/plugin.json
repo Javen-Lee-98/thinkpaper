@@ -3,11 +3,18 @@
   "name": "inkpad",
   "displayName": "草稿纸 ThinkPaper",
   "version": "0.2.0",
-  "description": "在 Antigravity 桌面程序里打 /ink 接上草稿纸，平板交页后自动送进这个对话。",
+  "description": "Connect an Antigravity conversation to ThinkPaper handwriting tablet via /ink; submitted pages are delivered automatically. 在 Antigravity 桌面程序里打 /ink 接上草稿纸，平板交页后自动送进这个对话。",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "/ink",
+    "/ink here",
+    "/ink status"
+  ],
   "license": "MIT",
   "keywords": [
     "handwriting",
     "tablet",
-    "scratchpad"
+    "scratchpad",
+    "thinkpaper"
   ]
 }

@@ -23,7 +23,8 @@ const enterCode = async (text) => {
   await T.tap('#codeOk', 300);
 };
 const diskStrokes = () => { const p = T.pageFile('scratch', 0); return p ? p.strokes.filter((s) => !s.erasedAt).length : 0; };
-const waitDisk = async (n, ms = 8000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (diskStrokes() === n) return true; await T.sleep(250); } return false; };
+// 上限 30 秒：机器忙时存盘要好几秒（只是最多等多久，等的条件不变）
+const waitDisk = async (n, ms = 30000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (diskStrokes() === n) return true; await T.sleep(250); } return false; };
 
 // 1. 地址里带访问码打开：自动配对，平板上只留设备令牌，不留访问码
 const code0 = codeNow();
@@ -64,6 +65,16 @@ T.ok('平板下一次请求回到「需要访问码」', await T.waitFor(`!docum
 k = await kept(code1);
 T.ok('平板上的令牌作废后清掉了，新访问码它也不知道', !k.token && !k.codeAnywhere, k);
 T.ok('断开后那一笔没存到电脑上', diskStrokes() === 1, diskStrokes());
+// 「需要访问码」可能是别的请求（取事件等）先碰上的，这时那一笔还在等存（写完 1.2 秒才存）；它去存、被拒、留到平板上（IndexedDB）
+// 之后才重新打开，第 5 步查的「打开时补存上去」才有东西可补。机器忙时这要好几秒（2026-12-14 查的：CPU 放慢 6 倍时，
+// 出「需要访问码」那一下平板上还没留，过一秒留上了）。等到平板上留着这一页（两笔：断开前那一笔和断开后这一笔）
+// （库还没有时不去开：开一个没有的库会建出一个空库，页面之后就建不了它要的表）
+await T.waitFor(`indexedDB.databases().then((dbs) => dbs.some((d) => d.name === 'inkthink-unsaved') && new Promise((res) => { const r = indexedDB.open('inkthink-unsaved');
+  r.onerror = () => res(false);
+  r.onsuccess = () => { const db = r.result; let tx; try { tx = db.transaction('pages', 'readonly'); } catch (e) { db.close(); res(false); return; }
+    const q = tx.objectStore('pages').getAll();
+    q.onsuccess = () => { db.close(); res(q.result.some((row) => JSON.parse(row.body).strokes.filter((s) => !s.erasedAt).length === 2)); };
+    q.onerror = () => { db.close(); res(false); }; }; }))`, 30000);
 
 // 4. 记着旧地址（带旧访问码）重新打开：进不来
 await T.go('', { wait: false }); // 测试工具记着的还是旧访问码
@@ -82,6 +93,8 @@ devs = await devices();
 T.ok('输入新访问码：进到纸了', (await entered()) && !(await lockedShown()));
 T.ok('重新配对了：电脑上又列着这一台，平板上只留令牌', devs.length === 2 && devs[devs.length - 1].id !== mine && k.token && !k.codeKept && !k.codeAnywhere, [devs.length, k]);
 T.ok('地址里的旧访问码换成了新的（刷新不会又被拦）', (await T.evalJS(`new URLSearchParams(location.search).get('k') === ${JSON.stringify(code1)}`)) === true);
+// 补存的那一笔先到纸上（打开时补存，机器忙时补存回来得晚），再写第三笔
+await T.waitFor(`window.__ink.S.page && window.__ink.S.page.strokes.filter((s) => !s.erasedAt).length === 2`, 30000);
 await T.pen(T.line(120, 400, 300));
 T.ok('照常能写、能存；断开后写的那一笔也补存上了', (await T.strokes()) === 3 && (await waitDisk(3)), [await T.strokes(), diskStrokes()]);
 await T.reload();

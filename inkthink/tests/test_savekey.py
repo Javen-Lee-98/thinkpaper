@@ -124,8 +124,12 @@ class SaveByKeyTest(unittest.TestCase):
         rev = json.loads(app.load_page("scratch", 1))["rev"]
         app.move_page("scratch", 1, 0)
         app.put_page("scratch", 0, body("B", rev=rev, n=2), client="mac", key=self.K[1])  # 另一台拿着最新版本改了
+        # 这台手里是旧版本，在 B 上接着写了两笔（I1、I2，没有另一台写的 B1）：电脑上多了这台没有的笔迹，分不清，照旧另存
+        # （2026-12-13 阶段 3 起，电脑上只多了 AI 的蓝字、这台只多了新写的笔迹时合在一起存，见 test_offline_merge）
+        mine = json.loads(body("B", rev=rev))
+        mine["strokes"] += [stroke(f"I{k}", 1 + k, 100, 100 + 20 * k) for k in (1, 2)]
         with self.assertRaises(server.Conflict):
-            app.put_page("scratch", 1, body("B", rev=rev, n=3), client="ipad", key=self.K[1])  # 这台手里是旧版本
+            app.put_page("scratch", 1, json.dumps(mine), client="ipad", key=self.K[1])
         self.assertEqual(ids(app, "scratch", 0), ["B", "B1"])
         kept = list((app.data / "conflicts").iterdir())
         self.assertEqual([len(json.loads(k.read_text("utf-8"))["strokes"]) for k in kept], [3])

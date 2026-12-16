@@ -300,7 +300,8 @@ class Installer:
         self.venv_shown = self.where("inkthink", ".venv")
         self.venv_py_shown = self.where("inkthink", ".venv", *py_parts)
         base_script = "install.bat" if self.windows else "sh install.sh"  # 不写 ./install.sh：公开副本里它没有可执行位
-        self.script = f"{base_script} --agy" if target == "agy" else base_script
+        suffix = {"agy": " --agy", "codex": " --client codex", "all": " --client all"}.get(target, "")
+        self.script = base_script + suffix
         self.editor = ("记事本", "Notepad") if self.windows else ("文本编辑器", "a text editor")
         self.req = self.root / "requirements.txt"
         self.launch = self.root / "launch.py"
@@ -963,6 +964,28 @@ class Installer:
             "Installed and enabled the Antigravity plugin and background bridge (inkpad/bridge).",
         )
 
+    def step_codex_plugin(self):
+        script = self.root / "tools" / "codex_setup.py"
+        home = Path(self.env.get("CODEX_HOME") or self.home / ".codex").expanduser().resolve()
+        env = dict(self.env, CODEX_HOME=str(home), PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+        argv = [self.venv_py, script, "install", "--ask", "--port", str(self.port)]
+        if self.dry:
+            self.show_cmd(argv)
+            return Outcome(PLAN, f"会把草稿纸 MCP 和 $ink 技能装到 {home}，不自动批准工具。",
+                           f"Would install the ThinkPaper MCP entry and $ink skill in {home}; "
+                           "tool approvals are not bypassed.")
+        self.show_cmd(argv)
+        r = self._run(argv, changes=True, cwd=str(self.root), timeout=60, env=env)
+        if r.code:
+            fix = self.cmdline(argv)
+            return Outcome(FAIL, f"Codex 接入安装失败：\n{tail(r.text, 4)}",
+                           f"Codex setup failed:\n{tail(r.text, 4)}",
+                           f"核对 Codex 用户配置后重新运行 {self.script}，或手动运行：\n  {fix}",
+                           f"Check your Codex configuration and rerun {self.script}, or run:\n  {fix}")
+        return Outcome(DONE, "已写入 ThinkPaper MCP 登记并安装 $ink 技能，保留 Codex 的工具确认。",
+                       "Registered the ThinkPaper MCP server and installed the $ink skill; "
+                       "Codex tool approvals are unchanged.")
+
     # ---------- 整个流程
 
     STEPS = (
@@ -986,7 +1009,15 @@ class Installer:
         ("start", "启动服务、打开配对二维码页", "Start the service and open the QR page", ("deps",)),
     )
 
+    CODEX_STEPS = (*AGY_STEPS[:3],
+                   ("codex_plugin", "安装 Codex 草稿纸接入", "Set up ThinkPaper for Codex", ("deps",)),
+                   AGY_STEPS[-2],
+                   ("start", "启动服务、打开配对二维码页", "Start the service and open the QR page",
+                    ("deps", "codex_plugin")))
+
     def _active_steps(self):
+        if self.target == "codex":
+            return self.CODEX_STEPS
         if self.target == "agy":
             return self.AGY_STEPS
         if self.target == "all":
@@ -1045,7 +1076,13 @@ class Installer:
                      "Installed, but see the items marked NOTE above.", indent=0)
         else:
             self.say("装好了。", "All set.", indent=0)
-        if self.target == "agy":
+        if self.target == "codex":
+            self.say("下一步：重开已登录的 Codex，在项目会话里发 $ink，按提示批准，再用平板扫二维码配对。"
+                     "未自动取页时，发「看草稿纸」。",
+                     "Next: reopen your signed-in Codex, send $ink in a project session and review tool approvals, "
+                     "then pair using the QR code. If it does not fetch the page automatically, ask it to check ThinkPaper.",
+                     indent=0)
+        elif self.target == "agy":
             self.say("下一步：重启 Antigravity 桌面程序，用平板扫二维码配对，然后在对话里输入 /ink。",
                      "Next: restart the Antigravity desktop app, scan the QR code with the tablet, "
                      "then type /ink in the conversation.", indent=0)
@@ -1074,8 +1111,8 @@ def main(argv=None):
                     help="只列出会做什么，什么都不改 / only list what would be done; change nothing")
     ap.add_argument("--agy", action="store_true",
                     help="安装 Antigravity 桌面程序插件（等价于 --client agy） / install for Antigravity desktop")
-    ap.add_argument("--client", choices=("claude", "agy", "all"), default="claude",
-                    help="要装哪一家的插件（默认 claude） / which client plugin to install (default: claude)")
+    ap.add_argument("--client", choices=("claude", "agy", "codex", "all"), default="claude",
+                    help="选择客户端（默认 claude；all 保持原义：claude + agy） / select a client (default: claude; all = claude + agy)")
     ap.add_argument("--home", type=Path, help="用户主目录（仅供测试或自定义目录） / override user home directory")
     args = ap.parse_args(argv)
     target = "agy" if args.agy and args.client == "claude" else args.client

@@ -96,7 +96,11 @@ def registration(name, port, approve):
 
 
 def change(path, block, install):
-    import tomllib  # Python 3.11+。只检查语法和重复声明，不查询或输出其他设置。
+    # Python 3.10 obtains tomli from the same venv as the installer.
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        import tomli as tomllib
 
     suffix = block.encode("utf-8")
     with path.open("r+b") as f:
@@ -156,12 +160,24 @@ def setup(home, name, block, install):
         except (OSError, ValueError) as exc:
             foreign = str(exc)
     # 兼容旧版仅登记 MCP 的安装。精确匹配已有登记才复用，否则由 change 检查重复。
-    registered = config.read_bytes().endswith(block.encode())
+    try:
+        registered = config.read_bytes().endswith(block.encode())
+    except FileNotFoundError:
+        if not install:
+            raise
+        registered = False
     if install:
         if foreign:
             raise ValueError(f"{folder} 里已有一个技能 ink，没有动它：{foreign}登记也没有装。"
                              "是以前用别的 --name 装的，先用当时的参数卸掉；别的情况请核对后自己挪开它，再装。")
         files = skill_files(name)
+        home.mkdir(parents=True, exist_ok=True)
+        # Create an empty file only when missing; never truncate another client's settings.
+        try:
+            with config.open("xb"):
+                pass
+        except FileExistsError:
+            pass
         if owned == files:
             if not registered:
                 change(config, block, True)

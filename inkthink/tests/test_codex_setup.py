@@ -12,6 +12,26 @@ import codex_setup as setup
 
 
 class CodexSetupTest(unittest.TestCase):
+    def test_empty_install_reinstall_and_remove(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "empty home" / ".codex"
+            config = home / "config.toml"
+            block = setup.registration("thinkpaper", 18765, False)
+            try:
+                import tomllib
+            except ModuleNotFoundError:
+                import tomli as tomllib
+            for _ in range(2):
+                setup.setup(home, "thinkpaper", block, True)
+                self.assertEqual(config.read_bytes(), block.encode())
+                entry = tomllib.loads(config.read_text("utf-8"))["mcp_servers"]["thinkpaper"]
+                self.assertNotIn("default_tools_approval_mode", entry)
+                self.assertIn("http://127.0.0.1:18765", entry["args"])
+                self.assertTrue((home / "skills" / "ink" / "SKILL.md").is_file())
+            setup.setup(home, "thinkpaper", block, False)
+            self.assertEqual(config.read_bytes(), b"")
+            self.assertFalse((home / "skills" / "ink").exists())
+
     @unittest.skipIf(sys.version_info < (3, 11), "自动装卸需要 tomllib")
     def test_upgrade_and_preserve_modified_files(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -553,17 +553,21 @@ MCP 服务器启动时先用一个临时编号登记。等 AI 第一次调工具
 
 登记的写法（Claude Code 照旧用插件，不要再把这个 MCP 服务器登记进 Claude Code：工具名会和插件的重了）。下面的 `<草稿纸所在的文件夹>` 换成你电脑上仓库文件夹的完整路径。用的是草稿纸自己的 Python 环境；它只用 Python 自带的库，换成电脑上别的 Python 3.10 或更新的版本也行。`--ai` 写明是哪家；不写的话它按客户端报的名字猜。
 
-**Codex 快速装卸（Windows）**
+**Codex 一步安装（推荐）**
 
-在 `inkthink` 文件夹里打开 PowerShell。第一行只显示要加的登记和技能装到哪里，什么都不改；第二行把登记加到 Codex 配置文件的末尾，同时装好用户一级的 `$ink` 技能，之后任何项目文件夹里的 Codex 对话都能发 `$ink`；第三行把这两样一起撤掉。以前用这个脚本只登记过、没装技能的，用当时的参数再装一次就补上（那一段登记要还在配置文件的末尾）。手动登记过的，先对照预览，别让同一个服务登记两次。
+在仓库根目录运行 `.\install.bat --client codex`（Windows PowerShell）或 `sh install.sh --client codex`（macOS / Linux）。这会建立 ThinkPaper 的 Python 环境、登记 MCP 并安装用户级 `$ink` 技能，**保留 Codex 的工具审批**。它不会安装或登录 Codex CLI；这两步按 [Codex CLI 官方说明](https://developers.openai.com/codex/cli) 单独完成。装好后重开 Codex，发送 `$ink` 或「接上草稿纸」，然后在平板选这个会话。不会自动取页时，在原会话说「看草稿纸」。安装登记包含仓库绝对路径，不要在装好后直接移动仓库。
+
+**Codex 高级装卸**
+
+以下命令在 `inkthink` 文件夹里运行。在 macOS / Linux，把 `.venv\Scripts\python.exe tools\codex_setup.py` 换成 `.venv/bin/python tools/codex_setup.py`。第一行只显示要加的登记和技能装到哪里，什么都不改；第二行把登记加到 Codex 配置文件的末尾，同时装好用户一级的 `$ink` 技能，之后任何项目文件夹里的 Codex 对话都能发 `$ink`；第三行把这两样一起撤掉。以前用这个脚本只登记过、没装技能的，用当时的参数再装一次就补上（那一段登记要还在配置文件的末尾）。手动登记过的，先对照预览，别让同一个服务登记两次。
 
 ```powershell
-.venv\Scripts\python.exe tools\codex_setup.py preview
-.venv\Scripts\python.exe tools\codex_setup.py install
-.venv\Scripts\python.exe tools\codex_setup.py remove
+.venv\Scripts\python.exe tools\codex_setup.py preview --ask
+.venv\Scripts\python.exe tools\codex_setup.py install --ask
+.venv\Scripts\python.exe tools\codex_setup.py remove --ask
 ```
 
-默认连本机 8765，并给这一组工具写上免确认（`default_tools_approval_mode = "approve"`）：平板交来一页、叫醒对话的那一轮，不会停在 Codex 的确认上。免确认也包括导入文档和改文件前的那一步；想每次都自己点批准，装的时候加 `--ask`，卸的时候也加。技能装在同一个文件夹下的 `skills/ink/`，说明末尾写着装的时候用的登记名；卸载时一起撤下。那里已经有一个同名技能、又不是这个脚本用同一个登记名装的（或者装好以后改过）时，装的时候什么都不改、报出来；卸的时候只撤登记，那个技能留着。以前用别的 `--name` 装过的，先用当时的参数卸掉再装。另起服务时可加 `--port 端口号 --name 登记名`，卸载时保持参数、目录和 Python 一致。脚本用 `CODEX_HOME`（默认 `~/.codex`）下的 `config.toml`。自动装卸需要 Python 3.11 以上（含 3.11），操作时请勿同时编辑设置。文件末尾变了就拒绝自动删除，请对照预览手动移除这一组登记，保留后来加的设置。Python 3.10 或还没有配置文件时，可将预览内容手动放入配置文件，这时技能只在这个仓库里有。
+默认连本机 8765。上面带 `--ask` 的命令保留工具审批，与一步安装一致。为兼容旧安装，直接运行旧脚本而省略 `--ask` 仍会登记整组免确认（包括导入文档和改文件工具）；按当时安装时的参数卸载。技能装在同一个文件夹下的 `skills/ink/`，说明末尾写着装的时候用的登记名；卸载时一起撤下。那里已经有一个同名技能、又不是这个脚本用同一个登记名装的（或者装好以后改过）时，装的时候什么都不改、报出来；卸的时候只撤登记，那个技能留着。以前用别的 `--name` 装过的，先用当时的参数卸掉再装。另起服务时可加 `--port 端口号 --name 登记名`，卸载时保持参数、目录和 Python 一致。脚本用 `CODEX_HOME`（默认 `~/.codex`）下的 `config.toml`。Python 3.10 环境需要安装依赖中的 `tomli`；操作时请勿同时编辑设置。文件末尾变了就拒绝自动删除，请对照预览手动移除这一组登记，保留后来加的设置。不想使用安装脚本，也可以手动登记 MCP；不另装用户级技能时，仓库自带技能只在这个项目目录生效。
 
 装卸后让 Codex 重新加载 MCP，必要时重开应用。装好后在任一项目的「本机 Codex」对话发送 `$ink`，核对文件夹和这本发往。已排进 Codex 的提醒会保持「排队中」，直到原对话取页。若一直排着，可以在原对话发 `$ink` 手动取页，无需重交。若提示连接属于另一对话，请重开当前对话的 MCP 连接。卸载后核对工具列表里该登记已消失。
 
@@ -580,7 +584,7 @@ tool_timeout_sec = 300
 
 单引号括起来的路径里反斜杠照写。`tool_timeout_sec` 是 Codex 给每次工具调用的时限：`ink_ask`、`ink_edit` 等你在平板上回答要等约一分半，老版本 Codex 默认只有 60 秒，所以写上 300。要一次等久一点，在 `args` 里再加 `'--wait', '240'`。
 
-手动登记时，Codex 默认每调一个草稿纸的工具都要你批准（上面的 `codex_setup.py` 默认已经写了下面这一行）。不想每次都点、或者要用 `codex exec` 这种不停下来问的方式跑，在上面那一段里再加一行 `default_tools_approval_mode = "approve"`（这一组工具都不再问，包括改文件前的 `ink_edit`、导入文档的 `ink_import`）。不加的话，每来一页，它调工具都要你在 Codex 窗口里点批准。`codex exec` 会直接拒绝调用，说「工具要审批，而现在不许审批」。
+手动登记时，Codex 默认每调一个草稿纸的工具都要你批准（一步安装也保留审批）。不想每次都点、或者要用 `codex exec` 这种不停下来问的方式跑，在上面那一段里再加一行 `default_tools_approval_mode = "approve"`（这一组工具都不再问，包括改文件前的 `ink_edit`、导入文档的 `ink_import`）。不加的话，每来一页，它调工具都要你在 Codex 窗口里点批准。`codex exec` 会直接拒绝调用，说「工具要审批，而现在不许审批」。
 
 Gemini CLI：在 `settings.json`（用户级的在 `~\.gemini\settings.json`，只给一个项目用的在那个项目的 `.gemini\settings.json`）里加上：
 

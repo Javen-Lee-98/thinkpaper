@@ -4,6 +4,7 @@ pymupdf>=1.24.3,<2
 qrcode>=7.4
 numpy>=1.26
 Pillow>=10
+tomli>=2,<3; python_version < "3.11"
 # 本机手写识别（Windows Ink），只在 Windows 上装；没有也能用，只是不附「电脑识别」
 winrt-runtime>=3.2; sys_platform == "win32"
 winrt-Windows.Foundation>=3.2; sys_platform == "win32"

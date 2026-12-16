@@ -3,7 +3,7 @@
 - /sw.js 只在「出门也能用」开着时给（http、https 两个端口都一样）；没开时 404，哪个地址都登记不上。
 - 脚本里填好了版本号和要缓存的地址：页面 /，static/ 下的文件（sw.js 自己除外）；占位都换掉了。
 - 版本号由 static/ 下文件的内容算出：内容变了跟着变；只是改动时间变了、内容一样，版本号不变。
-- sw.js 过 static_rel_ok，会导出到公开副本；manifest 的 start_url、scope 是 /。
+- sw.js 过 static_rel_ok；公开副本要有这个文件。维护者侧另外核对导出规则。manifest 的 start_url、scope 是 /。
 
 平板那一半（登记、离线打开、换版、退路、换地址）在浏览器测试 tests/browser/offline_*.mjs。
 
@@ -28,7 +28,6 @@ sys.path.insert(0, str(HERE.parent / "tools"))
 from test_https import ALT, PAGE, Servers, app_with, write_cert, x509  # noqa: E402
 from test_server import make_app  # noqa: E402
 
-import make_release  # noqa: E402
 import server  # noqa: E402
 
 
@@ -137,9 +136,15 @@ class VersionTest(unittest.TestCase):
 
 
 class FilesTest(unittest.TestCase):
-    def test_static_rel_ok_and_exported(self):
+    def test_static_rel_ok_and_present(self):
         self.assertTrue(server.static_rel_ok("sw.js"))
         self.assertTrue((server.ROOT / "static" / "sw.js").is_file())
+
+    @unittest.skipUnless((HERE.parent / "tools" / "make_release.py").is_file(),
+                         "维护者导出工具不随公开副本分发")
+    def test_release_export_policy(self):
+        # 公开检出仍跑离线功能测试；只在有导出工具的工作区验证它的规则。
+        import make_release
         self.assertTrue(make_release.is_public("inkthink/static/sw.js"))
 
     def test_manifest_start_and_scope(self):

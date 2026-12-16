@@ -4844,21 +4844,24 @@ class SubmissionIdTest(unittest.TestCase):
             self.assertEqual(d, self.app.data / "submissions" / sub_id)
 
     def test_saved_page_takes_another_tail_when_the_first_is_taken(self):
-        start = server.datetime.now()
-        for k in (0, 1):  # 这一秒和下一秒的 aaaa 都先占上：跑到这里跨了一秒也照样撞
-            stamp = server.datetime.fromtimestamp(int(start.timestamp()) + k).strftime("%Y%m%d-%H%M%S-")
-            (self.app.data / "submissions" / (stamp + "aaaa")).mkdir(parents=True)
-        with mock.patch.object(server.uuid, "uuid4", side_effect=self.tails("aaaa", "bbbb")):
-            sub_id, _ = self.app.save_submission(send_payload())
+        now = server.datetime(2026, 12, 8, 21, 5, 31)
+        stamp = now.strftime("%Y%m%d-%H%M%S-")
+        (self.app.data / "submissions" / (stamp + "aaaa")).mkdir(parents=True)
+        with mock.patch.object(server, "datetime", wraps=server.datetime) as clock:
+            clock.now.return_value = now
+            with mock.patch.object(server.uuid, "uuid4", side_effect=self.tails("aaaa", "bbbb")):
+                sub_id, _ = self.app.save_submission(send_payload())
+        self.assertEqual(sub_id, stamp + "bbbb")
         self.assertTrue(server.SUB_ID_RE.fullmatch(sub_id), sub_id)
-        self.assertTrue(sub_id.endswith("-bbbb"), sub_id)
         self.assertTrue((self.app.data / "submissions" / sub_id / "crop.jpg").is_file())
 
     def test_gives_up_only_after_many_tries(self):
-        with mock.patch.object(server.uuid, "uuid4", side_effect=self.tails("aaaa")):
-            self.app.new_sub_dir()
+        now = server.datetime(2026, 12, 8, 21, 5, 31)
+        with mock.patch.object(server.uuid, "uuid4", side_effect=self.tails("aaaa")) as draw:
+            self.app.new_sub_dir(now)
             with self.assertRaises(FileExistsError):
-                self.app.new_sub_dir()
+                self.app.new_sub_dir(now)
+        self.assertEqual(draw.call_count, 101)  # 首次创建 + 100 次碰撞
 
 
 if __name__ == "__main__":

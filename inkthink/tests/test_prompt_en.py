@@ -337,7 +337,7 @@ class Draw:
             paths["zooms"] = ["E:\\d\\zoom-1.png"]
             meta["zooms"] = [{"file": "zoom-1.png", "label_missing": self.ids(groups)}]
         if self.coin(.3):
-            paths["strips"] = ["E:\\d\\strip-1.png", "E:\\d\\strip-2.png"]
+            paths["strips"] = [str(Path("scratch") / name) for name in ("strip-1.png", "strip-2.png")]
             meta["label_strips"] = [{"file": "strip-1.png", "groups": self.ids(groups)}, {"file": "gone.png", "groups": ["g1"]}, "bad"]
             meta["label_aside"] = self.ids(groups)
             meta["label_strip_overflow"] = self.ids(groups)
@@ -455,6 +455,17 @@ def call(mod, name, args, kw, **extra):
     return getattr(mod, name)(*deepcopy(args), **deepcopy(kw), **extra)
 
 
+def label_strip_call():
+    """两张对号条里有一张实际提供：贴印刷字、溢出和失效文件分别处理。"""
+    meta = pr.meta(
+        label_strips=[{"file": "strip.png", "groups": ["g1"]},
+                      {"file": "stale.png", "groups": ["g2"]}],
+        label_aside=["g1"], label_strip_overflow=["g2"], label_missing=["g1", "g2"],
+    )
+    paths = {**pr.PATHS, "strips": [str(Path("scratch") / "strip.png")]}
+    return "build_message", (meta, paths, "Page 1", "", "S1"), {}
+
+
 def seeds(start):
     replay = os.environ.get("INK_PROP_SEED")
     if replay is not None:
@@ -556,12 +567,30 @@ class ChineseUnchanged(unittest.TestCase):
                     self.assertEqual(call(prompt, name, args, kw, lang="zh"), old, f"seed={seed} {name} lang=zh")
                     self.assertEqual(call(prompt, name, args, kw, lang="fr"), old, f"seed={seed} {name} lang=fr")
 
+    def test_label_strip_uses_only_present_files(self):
+        name, args, kw = label_strip_call()
+        old = call(legacy, name, args, kw)
+        self.assertEqual(call(prompt, name, args, kw), old)
+        self.assertEqual(call(prompt, name, args, kw, lang="zh"), old)
+        self.assertEqual(call(prompt, name, args, kw, lang="fr"), old)
+        for lang in ("zh", "en"):
+            with self.subTest(lang=lang):
+                msg = call(prompt, name, args, kw, lang=lang)
+                line, = [line for line in msg.splitlines() if args[1]["strips"][0] in line]
+                self.assertIn("g1", line)
+                self.assertNotIn("g2", line)
+                self.assertIn(prompt.text("STRIPS_ASIDE", lang), line)
+                self.assertIn(prompt.text("STRIPS_OVERFLOW", lang), line)
+
     def test_every_line_was_reached(self):
         """上面那些输入（中文、英文各一遍）走到了 prompt.py 每个函数的每一行：没走到的那几支就没比过。"""
         if "INK_PROP_SEED" in os.environ or int(os.environ.get("INK_PROP_CASES", "200")) < 200:
             self.skipTest("随机输入太少，不量覆盖")
         with Tracer(prompt.__file__) as t:
             pr.prompt_texts()
+            name, args, kw = label_strip_call()
+            for lang in ("zh", "en"):
+                call(prompt, name, args, kw, lang=lang)
             for seed in seeds(610000):
                 for name, args, kw in Draw(seed).calls():
                     call(prompt, name, args, kw)

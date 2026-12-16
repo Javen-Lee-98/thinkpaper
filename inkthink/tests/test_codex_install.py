@@ -59,7 +59,8 @@ class CodexInstallTest(unittest.TestCase):
                 self.assertEqual(call["argv"][0], str(world.venv_py))
                 self.assertEqual(call["argv"][2:], ["install", "--ask", "--port", "18765"])
                 self.assertIn("$ink", output)
-                self.assertEqual(call["env"]["CODEX_HOME"], str(home))
+                # Compare directories, not aliases from the platform's temp path.
+                self.assertEqual(Path(call["env"]["CODEX_HOME"]).resolve(), home.resolve())
 
     def test_dry_run_has_no_writes(self):
         code, st, world, output, _ = self.run_codex("win32", dry=True)

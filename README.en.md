@@ -4,11 +4,13 @@
 
 **Write on your iPad. Your AI reads the page from your computer and answers on the same sheet.**
 
+**Latest demo: Codex (25 seconds)**
+
+<p align="center"><a href="assets/thinkpaper-codex.mp4"><img src="assets/thinkpaper-codex.gif" width="620" alt="Codex marks a missing minus sign in blue on the original handwritten iPad page."></a></p>
+
+[Play Codex demo](assets/thinkpaper-codex.mp4) · [Antigravity demo (1 minute)](assets/demo.mp4) · [Claude Code sample page](assets/demo.png)
+
 [Quick start](#quick-start) · [Connecting your client](#connecting-your-client) · [Compatibility](#compatibility) · [Detailed manual (Chinese)](inkthink/README.md)
-
-<p align="center"><a href="assets/demo.png"><img src="assets/demo.png" width="620" alt="A real ThinkPaper page with black handwritten notes, red questions, and blue replies on the same sheet."></a></p>
-
-[Claude Code sample page](assets/demo.png) · [Antigravity demo (1 minute)](assets/demo.mp4) · [Codex demo (25 seconds)](assets/thinkpaper-codex.mp4)
 
 Write your own work in **black**, mark questions in **red**, and tap **AI**. The AI session you already use reads the page with its project context and writes back in **blue**. It can mark a step, typeset a formula, or sketch a small diagram. Longer replies open from a numbered badge. Use a blank notebook for derivations and sketches, or write directly on an imported PDF, Word document, or PowerPoint deck.
 

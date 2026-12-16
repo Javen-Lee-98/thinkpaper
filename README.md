@@ -4,11 +4,13 @@
 
 **在 iPad 上手写，电脑上的 AI 读这一页，把回答写回同一张纸。**
 
+**最新演示：Codex（25 秒）**
+
+<p align="center"><a href="assets/thinkpaper-codex.mp4"><img src="assets/thinkpaper-codex.gif" width="620" alt="Codex 在 iPad 手写原页上用蓝字标出公式中的漏写负号。"></a></p>
+
+[播放 Codex 演示](assets/thinkpaper-codex.mp4) · [Antigravity 演示（1 分钟）](assets/demo.mp4) · [Claude Code 实际使用截图](assets/demo.png)
+
 [快速开始](#快速开始) · [接入说明](#接入说明) · [支持范围](#支持范围) · [详细手册](inkthink/README.md)
-
-<p align="center"><a href="assets/demo.png"><img src="assets/demo.png" width="620" alt="ThinkPaper 实际使用截图：黑色手写笔记、红色问题和同页蓝色批注。"></a></p>
-
-[Claude Code 实际使用截图](assets/demo.png) · [Antigravity 演示（1 分钟）](assets/demo.mp4) · [Codex 演示（25 秒）](assets/thinkpaper-codex.mp4)
 
 用**黑笔**写自己的推导，用**红笔**圈出问题，点 **AI**。原来的 AI 会话带着项目上下文读这页，再用**蓝字**在原位置批注、排公式或画小图。长回复可以点编号展开，不用挤满纸面。适合公式推导、画草图，也可以导入 PDF、Word 或 PowerPoint 后直接在文档上写。
 

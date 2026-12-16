@@ -1,6 +1,6 @@
 # ThinkPaper 草稿纸
 
-**中文** | [English](README.en.md) | [iPad 与 Codex 双屏演示（英文，25 秒）](assets/thinkpaper-codex.mp4)
+**中文** | [English](README.en.md)
 
 平板上的手写草稿纸，接在你电脑上正在进行的 AI 编程对话里：在纸上写，在纸上问，回答也写回这张纸。
 

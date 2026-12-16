@@ -4,11 +4,11 @@
 
 **在 iPad 上手写，电脑上的 AI 读这一页，把回答写回同一张纸。**
 
-[快速开始](#快速开始) · [支持范围](#支持范围) · [详细手册](inkthink/README.md)
+[快速开始](#快速开始) · [接入说明](#接入说明) · [支持范围](#支持范围) · [详细手册](inkthink/README.md)
 
-<p align="center"><a href="assets/thinkpaper-codex.mp4"><img src="assets/thinkpaper-codex.gif" width="620" alt="iPad 上手写弹簧方程；电脑上的 Codex 找到漏写的负号，用蓝字写回原页。"></a></p>
+<p align="center"><a href="assets/demo.png"><img src="assets/demo.png" width="620" alt="ThinkPaper 实际使用截图：黑色手写笔记、红色问题和同页蓝色批注。"></a></p>
 
-[看 Codex 演示（25 秒）](assets/thinkpaper-codex.mp4) · [看 Antigravity 演示（1 分钟）](assets/demo.mp4) · [看真实使用截图](assets/demo.png)
+[Claude Code 实际使用截图](assets/demo.png) · [Antigravity 演示（1 分钟）](assets/demo.mp4) · [Codex 演示（25 秒）](assets/thinkpaper-codex.mp4)
 
 用**黑笔**写自己的推导，用**红笔**圈出问题，点 **AI**。原来的 AI 会话带着项目上下文读这页，再用**蓝字**在原位置批注、排公式或画小图。长回复可以点编号展开，不用挤满纸面。适合公式推导、画草图，也可以导入 PDF、Word 或 PowerPoint 后直接在文档上写。
 
@@ -31,15 +31,15 @@ cd thinkpaper
 
 1. **配对。** 用平板扫服务页上的配对二维码。没自动打开时，按安装输出启动服务或打开配对页。
 2. **选会话。** 安装后重开客户端，在项目里开一个会话，输入上表的命令。在平板上选中该会话。
-3. **试一页。** 用红笔写个问题，点 **AI**。如果 Codex 没有自动取页，在 Codex 里说「看草稿纸」。看到蓝字回到原页，就跑通了。
+3. **试一页。** 用红笔写个问题，点 **AI**。还在排队时，按下方各客户端的说明检查。看到蓝字回到原页，就跑通了。
 
-## Codex
+## 接入说明
 
-先按 [Codex CLI 官方说明](https://developers.openai.com/codex/cli) 安装和登录，再运行上面的 ThinkPaper 安装命令。安装会为 Codex 登记 ThinkPaper 的 MCP 工具；**不会替你登录，也不会关闭工具审批**。打开或重开对话后先接入一次。若 Codex 询问是否允许调用工具，查看请求后决定。
+- **Claude Code**：安装器登记并配置 ThinkPaper 插件。在项目会话里运行 `/ink`；平板点 **AI** 后，页面会自动送进这个会话。如果找不到 `/ink`，先重开 Claude Code；在 VS Code 中可运行「Developer: Reload Window」。
+- **Antigravity 桌面版**：安装器启用插件和后台桥。重开应用，运行 `/ink` 接入；点 **AI** 后会自动开始一轮。右侧 **ThinkPaper** 面板可以查状态和显示配对码。这套流程不适用于 `agy` 命令行。
+- **Codex CLI**：安装器登记 ThinkPaper 的 MCP 工具和 `$ink` 技能，保留工具审批。重开会话后先发 `$ink`；平板点 **AI** 后若未自动取页，在原会话说「看草稿纸」。云端 ChatGPT Work 不支持这里的本机自动唤醒。
 
-日常使用先以**手动取页**为准：平板点 **AI** → 在同一 Codex 会话说「看草稿纸」→ 看回答写回原页。自动唤醒取决于客户端和会话模式；不要把本机演示当作云端 ChatGPT Work 会话也能自动唤醒的保证。
-
-安装登记引用当前仓库的绝对路径。要移动仓库，请先按[手册](inkthink/README.md)撤下旧登记，再从新路径安装。
+**换安装目录前**，先按[详细手册](inkthink/README.md)撤下旧接入，再从新位置安装。
 
 ## 支持范围
 

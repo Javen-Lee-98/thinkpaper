@@ -4,11 +4,11 @@
 
 **Write on your iPad. Your AI reads the page from your computer and answers on the same sheet.**
 
-[Quick start](#quick-start) · [Compatibility](#compatibility) · [Detailed manual (Chinese)](inkthink/README.md)
+[Quick start](#quick-start) · [Connecting your client](#connecting-your-client) · [Compatibility](#compatibility) · [Detailed manual (Chinese)](inkthink/README.md)
 
-<p align="center"><a href="assets/thinkpaper-codex.mp4"><img src="assets/thinkpaper-codex.gif" width="620" alt="Codex spots a missing minus sign in an equation handwritten on an iPad and writes the correction in blue on the same page."></a></p>
+<p align="center"><a href="assets/demo.png"><img src="assets/demo.png" width="620" alt="A real ThinkPaper page with black handwritten notes, red questions, and blue replies on the same sheet."></a></p>
 
-[Codex demo (25 seconds)](assets/thinkpaper-codex.mp4) · [Antigravity demo (1 minute)](assets/demo.mp4) · [Sample notebook page](assets/demo.png)
+[Claude Code sample page](assets/demo.png) · [Antigravity demo (1 minute)](assets/demo.mp4) · [Codex demo (25 seconds)](assets/thinkpaper-codex.mp4)
 
 Write your own work in **black**, mark questions in **red**, and tap **AI**. The AI session you already use reads the page with its project context and writes back in **blue**. It can mark a step, typeset a formula, or sketch a small diagram. Longer replies open from a numbered badge. Use a blank notebook for derivations and sketches, or write directly on an imported PDF, Word document, or PowerPoint deck.
 
@@ -31,15 +31,15 @@ From the repository root, run the command for your client in PowerShell on Windo
 
 1. **Pair.** On your tablet, scan the pairing QR code shown by the service. If the pairing page does not open, follow the installer output to start the service or open the page.
 2. **Connect.** Reopen your AI client after installation, open a session in your project, and enter the command from the table. Select that session on the tablet.
-3. **Try one page.** Write a question in red and tap **AI**. If Codex doesn't fetch the page on its own, say “Read my ThinkPaper page” in the Codex session. Look for a blue reply on the original page.
+3. **Try one page.** Write a question in red and tap **AI**. If the page stays queued, check the instructions for your client below. Look for a blue reply on the original page.
 
-## Codex
+## Connecting your client
 
-Install and sign in to the [Codex CLI](https://developers.openai.com/codex/cli) first, then run the ThinkPaper installer above. It registers the ThinkPaper MCP tools; **it does not sign you in or disable tool approvals**. Connect once each time you open or reopen a session. If Codex asks to run a tool, review the request before approving it.
+- **Claude Code:** The installer registers and configures the ThinkPaper plugin. Run `/ink` in your project session; tapping **AI** on the tablet sends the page to that session. If `/ink` is missing, reopen Claude Code or run “Developer: Reload Window” in VS Code.
+- **Antigravity desktop:** The installer enables the plugin and its background bridge. Reopen the app and run `/ink`; tapping **AI** starts a new turn. The **ThinkPaper** sidebar shows status and the pairing code. This workflow is not for the `agy` CLI.
+- **Codex CLI:** The installer registers the ThinkPaper MCP tools and the `$ink` skill without bypassing tool approvals. Send `$ink` when you open or reopen a session. If tapping **AI** doesn't fetch the page, say “Read my ThinkPaper page” in that same session. The local auto-wake workflow does not apply to cloud-hosted ChatGPT Work sessions.
 
-Start with **manual retrieval**: tap **AI** on the tablet, ask Codex to read the pending ThinkPaper page, and look for the reply on that page. Automatic wake depends on the client and session mode. The local demonstration isn't a guarantee that a cloud-hosted ChatGPT Work session can be woken automatically.
-
-The MCP entry points to this checkout. Before moving it, remove the old entry as described in the [manual](inkthink/README.md), then install from its new location.
+**Before moving the checkout**, remove the old integration as described in the [manual](inkthink/README.md), then install from the new location.
 
 ## Compatibility
 

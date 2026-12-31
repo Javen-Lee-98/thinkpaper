@@ -1,11 +1,13 @@
 // 接别的 AI 的第一步（2026-11-17，《产品定义》第 2 节「本子、对话、AI 的关系」最后一条）：经 inkthink\mcp_server.py 接进来的对话。查：
 // 1. 把 mcp_server.py 起成子进程（--url 指向测试服务、--ai Codex，文件夹 paper），按 MCP 协议握手；另有一个普通的 Claude 对话（idea）；
 // 2. 草稿本没选过对话、连着两个：写一笔点「AI」弹出选对话的单子——Codex 那一行小字最前面标着「Codex」、上面那行写「看不到在那里打的话」；
-//    Claude 那一行和以前一样（没有标记，小字里没有 Claude，上面那行「还没打过字」）；
+//    Claude 那一行小字最前面也标着「Claude」（2026-12-15 起，用户把别的项目的页误交给了这里的开发对话后要的），上面那行照旧「还没发过消息」；
 // 3. 选 Codex：这一页经 MCP 的 ink_wait 交到了它手里（文字、这一页的图，第一次带固定规则），Claude 对话没收到；抽屉里那一行写「这本发往：Codex paper」；
 // 4. 经 MCP 的 ink_reply 写回：蓝字落到纸上，作者的 AI 是 Codex；存回电脑的页面文件里也是；
-// 5. 把这本改发给 Claude 对话再交：消息里说这几条不是它写的，是「paper」的 Codex 对话写的；
-// 6. 英文界面：单子里那一行的标记是原名 Codex、后面那几段照旧是英文，上面那行是英文；选了以后抽屉那一行是 Send to: Codex paper；
+// 5. 把这本改发给 Claude 对话再交（页面上那个对话的 ai 先置空：没报 ai 的也标 Claude）：单子里那一行标着 Claude，抽屉那一行写「这本发往：Claude idea」，
+//    屏幕上方写「已发给「Claude idea」」；消息里说这几条不是它写的，是「paper」的 Codex 对话写的；
+// 6. 英文界面：抽屉那一行是 Send to: Claude idea；单子里那一行的标记是原名 Codex、后面那几段照旧是英文，上面那行是英文，Claude 那一行标着 Claude；
+//    选了以后抽屉那一行是 Send to: Codex paper；
 // 7. 关掉小程序（stdin 关上）：它从单子里消失。
 // 只在无头 Edge 里、用这里写的 MCP 客户端试过，没有用真的 Codex、Gemini 试过。
 // 跑法：node tests/run_browser.mjs <临时目录> --only other_ai；有一项不对退出码 1。
@@ -87,7 +89,7 @@ T.ok('（前提）点「AI」先弹出选对话的单子', await T.waitFor(`!doc
 const rx = await rowOf(MX), rc = await rowOf('C1');
 T.ok('Codex 那一行：小字最前面标着「Codex」，后面照旧是什么时候开的、多久前活跃', Boolean(rx) && rx.tag === 'Codex' && /^Codex 今天 \d\d:\d\d 开的 (刚刚|\d+ 分钟前)活跃$/.test(rx.l2), rx);
 T.ok('Codex 那一行上面那行：无法预览对话内容（不说「还没发过消息」）', Boolean(rx) && rx.l1 === '无法预览对话内容', rx);
-T.ok('Claude 那一行和以前一样：没有标记，小字里没有 Claude，上面那行「还没发过消息」', Boolean(rc) && rc.tag === null && rc.kids === 1 && !rc.l2.includes('Claude') && /^(刚刚|\d+ 分钟前)活跃$/.test(rc.l2) && rc.l1 === '还没发过消息', rc);
+T.ok('Claude 那一行：小字最前面也标着「Claude」，后面是多久前活跃；上面那行照旧「还没发过消息」', Boolean(rc) && rc.tag === 'Claude' && rc.kids === 2 && /^Claude (刚刚|\d+ 分钟前)活跃$/.test(rc.l2) && rc.l1 === '还没发过消息', rc);
 await T.shot('2-pick.png');
 
 // ================= 3. 选 Codex：经 MCP 的 ink_wait 收到这一页
@@ -122,10 +124,19 @@ await T.shot('4-reply.png');
 
 // ================= 5. 改发给 Claude 对话再交：消息里说这几条不是它写的、是 Codex 写的
 await drawer(true);
-await T.tap('#actTarget');
+// 页面上那个 Claude 对话的 ai 置空（插件不报 ai，服务发给平板前补成 Claude；这里看服务没补上时页面自己也标 Claude）：
+// 置空、打开单子、读那一行放在同一次里，免得中途对话列表一刷新又补回来
+const r5 = await js(`(() => { const s = window.__ink.S.sessions.find((x) => x.sid === 'C1'); if (!s) return null; s.ai = '';
+  document.querySelector('#actTarget').click();
+  const b = document.querySelector('#targetPickList button[data-sid="C1"]'), tag = b && b.querySelector('.tp-l2 .tp-ai');
+  return { ai: s.ai, tag: tag ? tag.textContent : null, l1: b ? b.querySelector('.tp-l1').textContent : null }; })()`);
+T.ok('没报 ai 的 Claude 对话（页面上 ai 是空的）：单子里那一行也标着「Claude」', Boolean(r5) && r5.ai === '' && r5.tag === 'Claude' && r5.l1 === '还没发过消息', r5);
 await T.tap('#targetPickList button[data-sid="C1"]', 800);
+const row5 = await T.text('#actTarget');
+T.ok('抽屉里那一行：这本发往：Claude idea', row5 === '这本发往：Claude idea ▾', row5);
 await drawer(false);
 await T.tap('#check');
+T.ok('屏幕上方写「已发给「Claude idea」」', await T.waitFor(`!document.querySelector('#toast').hidden && document.querySelector('#toast').textContent.startsWith('已发给「Claude idea」')`, 8000), await T.text('#toast'));
 const s5 = await T.waitSub('C1', 60);
 const t5 = s5 ? s5.text : '';
 T.ok('交给了 Claude 对话：消息里说有 1 条蓝字是「paper」的 Codex 对话写的', t5.includes('这一页上有 1 条蓝色批注不是这个对话写的（是「paper」的 Codex 对话写的）'), t5.slice(-700));
@@ -136,12 +147,13 @@ T.ok('这次 Codex 那边没收到（ink_wait 等了 2 秒回「还没有新的�
 // ================= 6. 英文界面
 await T.go('&lang=en');
 await drawer(true);
+T.ok('英文界面：这本发往 Claude 对话时，抽屉那一行写 Send to: Claude idea（名字不翻译）', await T.waitFor(`document.querySelector('#actTarget').textContent === 'Send to: Claude idea ▾'`, 5000), await T.text('#actTarget'));
 await T.tap('#actTarget');
 T.ok('（前提）英文界面：单子出来了', await T.waitFor(`!document.querySelector('#targetPick').hidden`, 5000));
 const ex = await rowOf(MX), ec = await rowOf('C1');
 T.ok('英文界面：Codex 那一行标着原名 Codex，后面那几段是英文', Boolean(ex) && ex.tag === 'Codex' && /^Codex Opened today at \d\d:\d\d Active (just now|\d+min ago)$/.test(ex.l2), ex);
 T.ok('英文界面：Codex 那一行上面那行是英文', Boolean(ex) && ex.l1 === 'Message preview unavailable', ex);
-T.ok('英文界面：Claude 那一行没有标记', Boolean(ec) && ec.tag === null && /^Active (just now|\d+min ago)$/.test(ec.l2) && ec.l1 === 'No messages yet', ec);
+T.ok('英文界面：Claude 那一行标着原名 Claude，后面那段是英文', Boolean(ec) && ec.tag === 'Claude' && /^Claude Active (just now|\d+min ago)$/.test(ec.l2) && ec.l1 === 'No messages yet', ec);
 await T.shot('6-pick-en.png');
 await T.tap(`#targetPickList button[data-sid="${MX}"]`, 800);
 const row6 = await T.text('#actTarget');

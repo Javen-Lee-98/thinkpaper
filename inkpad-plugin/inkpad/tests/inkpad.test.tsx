@@ -12,6 +12,7 @@ import WSL_PROTOCOL from './protocol_wsl'
 type Call = { path: string; body?: Record<string, unknown> }
 type Entry = { name: string; kind: 'file' | 'dir'; mtimeMs: number }
 type World = {
+  holdPrompt?: Promise<void> // 对话正忙：交进去的话排着，这个了结了才算进去
   calls: Call[]
   queue: { id: string; text: string }[]
   prompts: string[]
@@ -48,6 +49,8 @@ type World = {
   freshImport?: boolean // /bridge/import 回的是新导入（没有 updated）
   importPages?: number // /bridge/import 回的页数，默认 2
   waitFail?: string // 各种 *-wait 出错时的话；空的不出错
+  // 按路径换掉这一条怎么回（2026-12-15「工具回话说清楚」）：返回 http.fetch 的回答，或抛错（宿主连不上、超时那样）；可以先 await clock.sleep
+  plan?: Record<string, (body: Record<string, unknown> | undefined) => unknown>
 }
 
 const HELLO = {
@@ -77,6 +80,12 @@ function world(on: On, inspect?: (url: URL, headers: Record<string, string>) => 
   on('http.fetch', (_, e) => {
     if (!w.up) throw new Error('connection refused')
     const url = new URL(e.url)
+    const planned = w.plan?.[url.pathname]
+    if (planned) {
+      const body = e.init?.body ? (JSON.parse(String(e.init.body)) as Record<string, unknown>) : undefined
+      w.calls.push({ path: url.pathname, body })
+      return planned(body) as any
+    }
     const refused = inspect?.(url, e.init?.headers ?? {})
     if (refused) return { value: { status: refused, ok: false, headers: {}, text: '{}' } }
     const body = e.init?.body ? (JSON.parse(String(e.init.body)) as Record<string, unknown>) : undefined
@@ -153,7 +162,8 @@ function world(on: On, inspect?: (url: URL, headers: Record<string, string>) => 
   on('session.cwd', () => ({ value: w.cwd }))
   on('ui.toast', () => ({ value: undefined }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
-  on('prompt.submit', (_, e) => {
+  on('prompt.submit', async (_, e) => {
+    if (w.holdPrompt) await w.holdPrompt
     w.prompts.push(e.text)
     return { text: e.text }
   })
@@ -506,7 +516,55 @@ test('投递交进对话后才确认收到；服务再给一次同一条时不�
   await clock.advance(6000)
   await clock.settle()
   expect(w.prompts.filter(p => p.startsWith('【草稿纸】'))).toEqual(['【草稿纸】一', '【草稿纸】二'])
-  expect(w.calls.filter(c => c.path === '/bridge/ack').map(c => c.body)).toEqual([{ sid: 'sess-1', id: 's1' }, { sid: 'sess-1', id: 's2' }])
+  expect(w.calls.filter(c => c.path === '/bridge/ack').map(c => c.body)).toEqual([{ sid: 'sess-1', id: 's1' },
+    { sid: 'sess-1', id: 's1' }, // 服务再给一次＝上一句「收到」没到：补一次（2026-12-30；以前不补，平板上一直写着「已发送」）
+    { sid: 'sess-1', id: 's2' }])
+})
+
+test('对话正忙、还没真的进去的投递：服务再给一次时不说「收到」', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on)
+  let enter = () => {}
+  w.holdPrompt = new Promise<void>(r => { enter = r })
+  await $.session.start({ cwd: 'E:\\proj\\idea', surface: 'vscode', isInteractive: false })
+  await clock.settle()
+  const acks = () => w.calls.filter(c => c.path === '/bridge/ack').length
+  w.queue.push({ id: 's1', text: '【草稿纸】一' }, { id: 's1', text: '【草稿纸】一' })
+  await clock.advance(4000)
+  expect(acks()).toBe(0)
+  enter()
+  await clock.settle()
+  expect(acks()).toBe(1)
+})
+
+test('等卡片回答的请求断了一次：补问一次、记下不等了；断的那阵用户答了就当场交给 Claude', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on)
+  await $.session.start({ cwd: 'E:\\proj\\idea', surface: 'vscode', isInteractive: false })
+  await clock.settle()
+  const json = (obj: unknown) => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify(obj) } })
+  const waits = (path: string) => w.calls.filter(c => c.path === path).map(c => c.body)
+  for (const failAt of [1, 2]) {
+    let n = 0
+    w.calls = []
+    w.plan = { '/bridge/confirm-wait': (body: any) => {
+      if (++n === failAt) throw new Error('connection reset')
+      return json(body?.recover ? { answers: [{ text: 'ρ' }], text: '是「ρ」。' } : { pending: true })
+    } }
+    const got = await denied($, 'mcp__inkpad__ink_confirm', FAIL_TOOLS[5]![1])
+    expect(got).toBe('是「ρ」。')
+    expect(waits('/bridge/confirm-wait').at(-1)).toEqual({ id: 'c1', wait: 0, last: true, recover: true })
+  }
+  let n = 0
+  w.plan = { '/bridge/ask-wait': (body: any) => {
+    if (++n === 4) throw new Error('connection reset')
+    return json(body?.recover ? { answer: { choice: '甲' }, text: '用户选了：甲' } : { pending: true })
+  } }
+  expect(await denied($, 'mcp__inkpad__ink_ask', { question: '哪一个？' })).toBe('用户选了：甲')
+  // 平板看着不在线、只来记一下「不等了」：用户恰好这时答了，用他的回答
+  w.tabletUp = false
+  w.plan = { '/bridge/confirm-wait': () => json({ answers: [{ text: 'ρ' }], text: '是「ρ」。' }) }
+  expect(await denied($, 'mcp__inkpad__ink_confirm', FAIL_TOOLS[5]![1])).toBe('是「ρ」。')
 })
 
 test('/ink stop 停止服务；之后发现服务不在也不自动重启', async ($, on) => {
@@ -621,7 +679,7 @@ test('改文件（ink_edit）约一分半没选：停手等着；平板不在线
   // 覆盖前留底没做成：deny，Claude 不动文件
   w.editFail = '覆盖前无法备份原文件（磁盘满了）：原文件不要动，先告诉用户。'
   const bad = await $.tool.call({ tool: 'mcp__inkpad__ink_edit', path: '清单.md', mode: 'overwrite' })
-  expect(bad.deny).toBe('没办成：覆盖前无法备份原文件（磁盘满了）：原文件不要动，先告诉用户。')
+  expect(bad.deny).toBe('没办成，原文件没动：覆盖前无法备份原文件（磁盘满了）：原文件不要动，先告诉用户。先别改这个文件；能改正的改了再调一次 ink_edit，不然告诉用户没办成。')
 })
 
 test('问话卡片的说明：用户可能点「忽略」，忽略了的不要再问；服务说忽略了就原样交给 Claude', async ($, on) => {
@@ -1227,9 +1285,10 @@ test('中文：插件说给 AI 的话逐字节照旧', async ($, on) => {
   const w = world(on)
   await $.session.start({ cwd: 'E:\\proj\\idea', surface: 'vscode', isInteractive: false })
   await clock.settle()
-  // 宿主报的连接错误（「连不上草稿纸服务（…）：」后面那段）随宿主版本变，换成 <err> 再比
-  const norm = (s: string) => s.replace(/(连不上草稿纸服务（http:\/\/127\.0\.0\.1:8765）：)[\s\S]*$/, '$1<err>')
-  expect((await allSayings($, w)).map(norm)).toEqual(SAYINGS_ZH)
+  // 2026-12-15 起连不上时不再带宿主报的原文（以前换成 <err> 再比）：整句逐字比
+  const got = await allSayings($, w)
+  expect(got).toEqual(SAYINGS_ZH)
+  expect(got.some(s => s.includes('connection refused'))).toBe(false)
 })
 
 test('英文（服务回 aiLang en）：插件说给 AI 的话都是英文，没有汉字和全角标点', async ($, on) => {
@@ -1249,7 +1308,9 @@ test('英文（服务回 aiLang en）：插件说给 AI 的话都是英文，没
   expect(got.some(s => s.startsWith('The user has not answered yet') && s.includes('[ThinkPaper: answer]'))).toBe(true)
   expect(got).toContain('ThinkPaper: open http://192.0.2.5:8765/?k=abc in the tablet browser (on the same Wi-Fi as the computer). Pages sent from the tablet go to this session.')
   expect(got).toContain('ThinkPaper: open http://192.0.2.5:8765/?k=abc in the tablet browser (on the same Wi-Fi as the computer; the IP address changes when you switch networks, so you can also use the fixed address http://pad.local:8765/?k=abc (some networks do not support it)). On the tablet, notebook "Notes" sends to "paper". Use /ink here to send it to this session instead (each notebook remembers its own session).')
-  expect(got.some(s => s.startsWith('Not pushed: Cannot connect to the ThinkPaper server (http://127.0.0.1:8765): '))).toBe(true)
+  // 连不上：八件工具都是同一句（不带宿主报的原文，2026-12-15）
+  expect(got.filter(s => s === PLUGIN_TEXT.en.callFail).length).toBe(8)
+  expect(got.some(s => s.includes('connection refused'))).toBe(false)
 })
 
 // 英文里 1 页写「1 page」（2026-12-14，审查 E）；中文不分
@@ -1383,15 +1444,250 @@ const SAYINGS_ZH: string[] = [
   "草稿纸：平板浏览器打开 http://192.0.2.5:8765/?k=abc（和电脑连同一个 Wi-Fi）。平板上《论文稿》还没选发往哪个对话：第一次点「AI」时在平板上选，或用 /ink here 定到这个对话。",
   "草稿纸：平板浏览器打开 http://192.0.2.5:8765/?k=abc（和电脑连同一个 Wi-Fi；换了网络 IP 会变，也可以用固定地址 http://pad.local:8765/?k=abc（有的网络不支持））。平板上《Notes》发往「paper」，用 /ink here 改到这个对话（每本记住自己的对话）。",
   "草稿纸：平板浏览器打开 https://pad.example.com:8766/?k=abc（在家和出门都用这个地址）。平板上发送的内容会进入这个对话。",
-  "没写成：连不上草稿纸服务（http://127.0.0.1:8765）：<err>",
-  "没推送成：连不上草稿纸服务（http://127.0.0.1:8765）：<err>",
-  "没导入成：连不上草稿纸服务（http://127.0.0.1:8765）：<err>",
-  "没取到：连不上草稿纸服务（http://127.0.0.1:8765）：<err>",
-  "没取到：连不上草稿纸服务（http://127.0.0.1:8765）：<err>",
-  "没问成：连不上草稿纸服务（http://127.0.0.1:8765）：<err>",
-  "没发成：连不上草稿纸服务（http://127.0.0.1:8765）：<err>",
-  "没办成：连不上草稿纸服务（http://127.0.0.1:8765）：<err>",
+  "连不上草稿纸服务，它可能没有在运行：这次什么都没办成。请用户在这个对话里输入 /ink 启动它，启动以后再调一次。",
+  "连不上草稿纸服务，它可能没有在运行：这次什么都没办成。请用户在这个对话里输入 /ink 启动它，启动以后再调一次。",
+  "连不上草稿纸服务，它可能没有在运行：这次什么都没办成。请用户在这个对话里输入 /ink 启动它，启动以后再调一次。",
+  "连不上草稿纸服务，它可能没有在运行：这次什么都没办成。请用户在这个对话里输入 /ink 启动它，启动以后再调一次。",
+  "连不上草稿纸服务，它可能没有在运行：这次什么都没办成。请用户在这个对话里输入 /ink 启动它，启动以后再调一次。",
+  "连不上草稿纸服务，它可能没有在运行：这次什么都没办成。请用户在这个对话里输入 /ink 启动它，启动以后再调一次。",
+  "连不上草稿纸服务，它可能没有在运行：这次什么都没办成。请用户在这个对话里输入 /ink 启动它，启动以后再调一次。",
+  "连不上草稿纸服务，它可能没有在运行：这次什么都没办成。请用户在这个对话里输入 /ink 启动它，启动以后再调一次。",
   "草稿纸服务没有运行，也没能自动启动。检查 inkpad 插件的 server_command 设置，或手动运行 inkthink 文件夹里的 start.bat（Mac、Linux 上在 inkthink 文件夹里运行 .venv/bin/python launch.py）。",
   "草稿纸服务本来就没在运行。",
   "草稿纸服务已停止。要再用，输入 /ink。",
 ]
+
+// ---------------------------------------------------------------- 工具回话说清楚（2026-12-15）
+// 没办成时 AI 收到的那句：服务的整句没带 unsure → 这次什么没发生 + 下一步；带 unsure、回话不对 → 说不准 + 先查；
+// 连不上、超时、回话不对三种话不一样（超时按插件自己量的时长认，不看宿主报错的字）；宿主报错的原文只进调试日志。
+// 句子本身和 mcp_server.py、agybridge 的一字不差，由 inkthink/tests/test_tool_feedback_clients.py 守着
+const FAIL_TOOLS: [string, Record<string, unknown>, string, string][] = [
+  ['mcp__inkpad__ink_reply', { submission: 's1', items: [{ type: 'note', anchor: 'g1', text: 'x' }] }, '/bridge/reply', 'reply'],
+  ['mcp__inkpad__ink_show', { path: 'a.png' }, '/bridge/show', 'show'],
+  ['mcp__inkpad__ink_import', { path: 'a.pdf' }, '/bridge/import', 'import'],
+  ['mcp__inkpad__ink_snapshot', {}, '/bridge/snapshot', 'fetch'],
+  ['mcp__inkpad__ink_scan', { nb: 'scratch' }, '/bridge/scan', 'fetch'],
+  ['mcp__inkpad__ink_confirm', { submission: 's1', questions: [{ anchor: 'g1', guess: 'p' }] }, '/bridge/confirm', 'confirm'],
+  ['mcp__inkpad__ink_ask', { question: '哪一个？' }, '/bridge/ask', 'ask'],
+  ['mcp__inkpad__ink_edit', { path: 'a.md', mode: 'saveas' }, '/bridge/edit', 'edit'],
+]
+const MARK = 'MARK-RAW-123'
+const ZH = PLUGIN_TEXT.zh as Record<string, string>
+const EN = PLUGIN_TEXT.en as Record<string, string>
+const fill = (tpl: string, vars: Record<string, string | number>) => tpl.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m))
+const served = (error: string, unsure = false, status = 400) => () =>
+  ({ value: { status, ok: false, headers: {}, text: JSON.stringify({ error, ...(unsure ? { unsure: true } : {}) }) } })
+const answer = (status: number, text: string) => () => ({ value: { status, ok: status < 400, headers: {}, text } })
+const refused = () => {
+  throw new Error(`${MARK} [WinError 10061] connection refused`)
+}
+async function denied($: any, tool: string, args: Record<string, unknown>): Promise<string> {
+  const r = (await $.tool.call({ tool, ...args })) as { deny?: unknown; result?: unknown }
+  return String(r.deny ?? r.result)
+}
+
+test('工具没办成：服务的整句没带 unsure 说这次什么没发生和下一步；带 unsure 说不准、先查，不说没发生', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on)
+  await $.session.start({ cwd: 'E:\\proj\\idea', surface: 'vscode', isInteractive: false })
+  await clock.settle()
+  for (const [tool, args, path, key] of FAIL_TOOLS) {
+    w.plan = { [path]: served('框整个在纸外，这张图是 800×600 像素。') }
+    expect(await denied($, tool, args)).toBe(fill(ZH[`${key}Deny`]!, { error: '框整个在纸外，这张图是 800×600 像素。' }))
+    w.plan = { [path]: served('存到一半出了错', true, 500) } // 句末没有标点：补一个句号再接下一步
+    const unsure = await denied($, tool, args)
+    expect(unsure).toBe(fill(ZH[`${key}Unsure`]!, { error: '存到一半出了错。' }) + ZH[`${key}Check`])
+    expect(unsure.includes(ZH[`${key}Deny`]!.split('{error}')[0]!)).toBe(false)
+    expect(unsure.includes('说不准')).toBe(true)
+  }
+  w.plan = { '/bridge/confirm': served('没有这一页') }
+  expect(await denied($, 'mcp__inkpad__ink_confirm', FAIL_TOOLS[5]![1])).toBe(
+    '没问成，确认卡片没有发出去：没有这一页。可以改用笔迹编号 anchor 再问，或者直接在对话里问用户。')
+})
+
+// 写回时服务退回了几条（2026-12-16 send-c）：组号不存在的、没指明答哪道红笔问题的那几条不写。插件照服务给的转话：部分退回时 notes
+// 一句一行接在工具结果后面，全部退回时服务报错的整句照给。下面几句和服务说的逐字一样：服务真这样说由
+// inkthink/tests/test_reply_answers.py 的 ClientWordsTest 守着，这里抄得一样由 test_tool_feedback_clients.py 的 SameWordsTest 守着
+const REPLY_SAYS = {
+  zh: {
+    notes: [
+      "第 1 条 note 没写上：anchor 填的 g99 不是这一页的组号（这一页的组：g1、g2）；要指印刷的字或纸上的空白处，改用 box（消息里那一页的图里的像素框）。",
+      "第 2 条 write 没指明答哪道红笔问题（anchor 没指着这一页上还在的哪一组）；这一页还没答的只剩 g2，算它答了 g2。",
+    ],
+    error: "items 里没有能写的批注：第 1 条 note 没写上：anchor 填的 g99 不是这一页的组号（这一页的组：g1、g2）；要指印刷的字或纸上的空白处，改用 box（消息里那一页的图里的像素框）。第 2 条 write 没写上：不知道它答的是哪道红笔问题（anchor 没指着这一页上还在的哪一组），这一页还没答的有 g1、g2。答哪道就把 anchor 填那一组（一道一条）；这条不是在答它们，就加 fold: true 放着。",
+  },
+  en: {
+    notes: [
+      "Item 1 note was not written: this page has no such group for anchor g99 (groups on this page: g1, g2). To point at printed text or a blank area of the page, use box instead (a pixel box in that page's image in the message).",
+      "Item 2 write does not say which red-pen question it answers (its anchor does not point at a group still on this page); g2 is the only unanswered one left on this page, so it counts as answering g2.",
+    ],
+    error: "Nothing in items could be written: Item 1 note was not written: this page has no such group for anchor g99 (groups on this page: g1, g2). To point at printed text or a blank area of the page, use box instead (a pixel box in that page's image in the message). Item 2 write was not written: it is not clear which red-pen question it answers (its anchor does not point at a group still on this page), and this page still has g1, g2 unanswered. To answer one, set anchor to that group (one item per question); if this item is not answering them, add fold: true to keep it folded.",
+  },
+}
+const REFUSED_ITEMS = { submission: 's1', items: [{ type: 'note', anchor: 'g99', text: 'x' }, { type: 'write', text: 'y' }] }
+
+test('写回时服务退回了几条（中文）：部分退回的话一条一行接在后面；全部退回时照服务的整句说没写上', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on)
+  await $.session.start({ cwd: 'E:\\proj\\idea', surface: 'vscode', isInteractive: false })
+  await clock.settle()
+  w.replyNotes = REPLY_SAYS.zh.notes
+  expect(await denied($, 'mcp__inkpad__ink_reply', REFUSED_ITEMS)).toBe(fill(ZH.replyDone!, {
+    page: '草稿本第 1 页（空白草稿纸）', count: 2, later: '', notes: REPLY_SAYS.zh.notes.map(s => `\n${s}`).join('') }))
+  w.plan = { '/bridge/reply': served(REPLY_SAYS.zh.error) }
+  expect(await denied($, 'mcp__inkpad__ink_reply', REFUSED_ITEMS)).toBe(fill(ZH.replyDeny!, { error: REPLY_SAYS.zh.error }))
+})
+
+test('写回时服务退回了几条（英文）：部分退回的话一条一行接在后面；全部退回时照服务的整句说没写上', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on)
+  w.en = true
+  w.aiLang = 'en'
+  await $.session.start({ cwd: 'E:\\proj\\idea', surface: 'vscode', isInteractive: false })
+  await clock.settle()
+  w.replyNotes = REPLY_SAYS.en.notes
+  const done = await denied($, 'mcp__inkpad__ink_reply', REFUSED_ITEMS)
+  expect(done).toBe(fill(EN.replyDone!, {
+    page: 'Scratchpad page 1 (blank page)', count: 2, later: '', notes: REPLY_SAYS.en.notes.map(s => `\n${s}`).join('') }))
+  w.plan = { '/bridge/reply': served(REPLY_SAYS.en.error) }
+  const deny = await denied($, 'mcp__inkpad__ink_reply', REFUSED_ITEMS)
+  expect(deny).toBe(fill(EN.replyDeny!, { error: REPLY_SAYS.en.error }))
+  for (const t of [done, deny]) expect(`${HAN.test(t) ? 'has Han' : 'ok'}: ${t}`).toBe(`ok: ${t}`)
+})
+
+test('连不上、超时、回话不对三种话不一样：超时不说服务没运行；宿主报错的原文不给 AI，只进调试日志', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on)
+  const logs: string[] = []
+  on('ui.log', (_, e) => {
+    logs.push(e.text)
+    return { value: undefined }
+  })
+  await $.session.start({ cwd: 'E:\\proj\\idea', surface: 'vscode', isInteractive: false })
+  await clock.settle()
+  const sayings: Record<string, string> = {}
+  for (const [tool, args, path, key] of FAIL_TOOLS) {
+    // 连不上：服务也 ping 不通 → 请求没发出去
+    w.plan = { [path]: refused, '/bridge/ping': refused }
+    const down = await denied($, tool, args)
+    expect(down).toBe(ZH.callFail!)
+    // 超时：发出去了、等到限时（这几件都没给 timeoutMs，是 30 秒）还没回话；宿主的报错和连不上时的一样，只靠时长分开
+    w.plan = { [path]: async () => {
+      await clock.sleep(30000)
+      return refused()
+    } }
+    const pending = denied($, tool, args)
+    await clock.settle()
+    await clock.advance(30000)
+    const slow = await pending
+    expect(slow).toBe(fill(ZH.timeout!, { n: 30 }) + ZH[`${key}Check`])
+    expect(slow.includes('没有在运行')).toBe(false)
+    // 回话不对：不是 JSON、HTTP 报错里没有 error、连接断了而服务还 ping 得通
+    for (const how of [answer(200, `${MARK} not json`), answer(500, `<html>${MARK}</html>`), answer(502, '{"detail":"x"}'), refused]) {
+      w.plan = { [path]: how }
+      const odd = await denied($, tool, args)
+      expect(odd).toBe(fill(ZH[`${key}Unsure`]!, { error: ZH.badReply! }) + ZH[`${key}Check`])
+    }
+    sayings[key] = [down, slow].join('|')
+    for (const s of [down, slow]) {
+      expect(s.includes(MARK)).toBe(false)
+      expect(s.includes('10061')).toBe(false)
+    }
+  }
+  expect(new Set([ZH.callFail, fill(ZH.timeout!, { n: 30 }), ZH.badReply]).size).toBe(3)
+  expect(logs.some(s => s.includes(MARK))).toBe(true) // 原文进了调试日志
+})
+
+test('等卡片回答时连不上、回话断了：只说连接断了，不给宿主报错的原文；服务的整句照给', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on)
+  await $.session.start({ cwd: 'E:\\proj\\idea', surface: 'vscode', isInteractive: false })
+  await clock.settle()
+  for (const broken of [refused, answer(200, `${MARK} not json`)]) {
+    w.plan = { '/bridge/confirm-wait': broken, '/bridge/ask-wait': broken, '/bridge/edit-wait': broken, '/bridge/ping': refused }
+    const c = await denied($, 'mcp__inkpad__ink_confirm', FAIL_TOOLS[5]![1])
+    expect(c).toBe(fill(ZH.confirmFail!, { error: ZH.waitLost! }))
+    const a = await denied($, 'mcp__inkpad__ink_ask', { question: '哪一个？' })
+    expect(a).toBe(fill(ZH.askFail!, { error: ZH.waitLost!, pending: ZH.askPending! }))
+    const e = await denied($, 'mcp__inkpad__ink_edit', { path: 'a.md' })
+    expect(e).toBe(fill(ZH.editFail!, { error: ZH.waitLost!, pending: ZH.editPending! }))
+    for (const s of [c, a, e]) expect(s.includes(MARK) || s.includes('10061')).toBe(false)
+  }
+})
+
+test('ink_confirm：服务的 note 不管走哪条路都在最前面（答了、没答、平板没开、等回答出错）', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on)
+  await $.session.start({ cwd: 'E:\\proj\\idea', surface: 'vscode', isInteractive: false })
+  await clock.settle()
+  const note = '第 2 处没放上卡片：框整个在纸外（这张图 800×600 像素）。'
+  const args = FAIL_TOOLS[5]![1]
+  const card = (online: boolean) => () => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ id: 'c1', tabletOnline: online, note }) } })
+  // 答了（第二次等到）
+  w.plan = { '/bridge/confirm': card(true) }
+  w.answered = 2
+  expect(await denied($, 'mcp__inkpad__ink_confirm', args)).toBe(`${note}\n1. g3：这是？ → 是「ρ」。`)
+  // 没答
+  w.answered = 99
+  expect(await denied($, 'mcp__inkpad__ink_confirm', args)).toBe(`${note}\n${ZH.confirmLate}`)
+  // 平板没开；记「不等了」那一下也没成
+  w.plan = { '/bridge/confirm': card(false) }
+  expect(await denied($, 'mcp__inkpad__ink_confirm', args)).toBe(`${note}\n${ZH.confirmOffline}`)
+  w.plan = { '/bridge/confirm': card(false), '/bridge/confirm-wait': answer(200, 'x') }
+  expect(await denied($, 'mcp__inkpad__ink_confirm', args)).toBe(`${note}\n${ZH.confirmOffline}`)
+  // 等回答出错（服务的整句）
+  w.plan = { '/bridge/confirm': card(true), '/bridge/confirm-wait': served('没有这张确认卡片', false, 404) }
+  expect(await denied($, 'mcp__inkpad__ink_confirm', args)).toBe(`${note}\n${fill(ZH.confirmFail!, { error: '没有这张确认卡片' })}`)
+})
+
+test('等回答出错时服务的整句句末有标点：壳子自己接「。」，不出两个句号', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on)
+  await $.session.start({ cwd: 'E:\\proj\\idea', surface: 'vscode', isInteractive: false })
+  await clock.settle()
+  w.plan = { '/bridge/confirm-wait': served('没有这张确认卡片。', false, 404), '/bridge/ask-wait': served('没有这张卡片。', false, 404) }
+  expect(await denied($, 'mcp__inkpad__ink_confirm', FAIL_TOOLS[5]![1])).toBe(fill(ZH.confirmFail!, { error: '没有这张确认卡片' }))
+  expect(await denied($, 'mcp__inkpad__ink_ask', { question: '哪一个？' })).toBe(fill(ZH.askFail!, { error: '没有这张卡片', pending: ZH.askPending! }))
+})
+
+test('WSL：等满限时、服务也 ping 不通（Windows 防火墙挡住网关那样）：照旧说连不上 Windows 上的服务；ping 得通才算超时', { options: { token_file: TOKEN_FILE } }, async ($, on) => {
+  const clock = mock.clock(on)
+  wslFiles(on, { '/proc/sys/kernel/osrelease': 'microsoft', '/proc/net/route': ROUTE, [TOKEN_FILE]: TEST_TOKEN })
+  const w = world(on)
+  await $.session.start({ cwd: '/home/me', surface: null, isInteractive: false })
+  await clock.settle()
+  const slowly = async () => {
+    await clock.sleep(30000)
+    return refused()
+  }
+  for (const [ping, want] of [[refused, ZH.callWsl!], [undefined, fill(ZH.timeout!, { n: 30 }) + ZH.importCheck]] as const) {
+    w.plan = { '/bridge/import': slowly, ...(ping ? { '/bridge/ping': ping } : {}) }
+    const pending = denied($, 'mcp__inkpad__ink_import', { path: '/home/me/a.pdf' })
+    await clock.settle()
+    await clock.advance(30000)
+    expect(await pending).toBe(want)
+  }
+})
+
+test('英文：没办成的话接成一段时句子之间隔一个空格', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on)
+  w.en = true
+  w.aiLang = 'en'
+  await $.session.start({ cwd: 'E:\\proj\\idea', surface: 'vscode', isInteractive: false })
+  await clock.settle()
+  w.plan = { '/bridge/reply': served('Nothing in items could be written.') }
+  expect(await denied($, 'mcp__inkpad__ink_reply', FAIL_TOOLS[0]![1])).toBe(
+    fill(EN.replyDeny!, { error: 'Nothing in items could be written.' }))
+  w.plan = { '/bridge/edit': served('Half done', true, 500) }
+  expect(await denied($, 'mcp__inkpad__ink_edit', { path: 'a.md', mode: 'saveas' })).toBe(
+    `${fill(EN.editUnsure!, { error: 'Half done.' })} ${EN.editCheck}`)
+  w.plan = { '/bridge/scan': async () => {
+    await clock.sleep(30000)
+    return refused()
+  } }
+  const pending = denied($, 'mcp__inkpad__ink_scan', { nb: 'scratch' })
+  await clock.settle()
+  await clock.advance(30000)
+  expect(await pending).toBe(`${fill(EN.timeout!, { n: 30 })} ${EN.fetchCheck}`)
+})

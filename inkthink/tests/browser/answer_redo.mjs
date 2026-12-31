@@ -58,7 +58,7 @@ let C = await openBadge(w2.id);
 T.ok('（前提）圈号 2 的卡片：底下有「简短」「展开讲」，能点', Boolean(C) && C.id === w2.id && C.shorter.text === '简短' && C.longer.text === '展开讲' && !C.shorter.disabled && !C.longer.disabled, C);
 await T.tap('#acTiers [data-want="brief"]');
 C = await cardUp();
-T.ok('点了「简短」：上方说请 A 写短一点', (await toasts()).includes('已请「paper」把圈号 2 写短一点'), await toasts());
+T.ok('点了「简短」：上方说请 A 写短一点', (await toasts()).includes('已请「Claude paper」把圈号 2 写短一点'), await toasts());
 T.ok('缺档等待时写「已发送」，另外的缺档不能点', Boolean(C) && C.shorter.text === '已发送' && C.shorter.sent && C.shorter.disabled && C.longer.disabled && C.longer.text === '展开讲', C);
 await T.shot('c1-sent.png');
 const r1 = await T.waitSub('A', 40);
@@ -252,7 +252,7 @@ await T.tap('#targetPickList button[data-sid=B]', 800);
 const r4 = await T.waitSub('B', 40), t4 = r4 ? r4.text : '';
 T.ok('选了 B：B 收到，说点了作者 C 的圈号 的「简短」', t4.startsWith(`【草稿纸·重写】我在平板上点了圈号 ${w3.n} 那张卡片上的「简短」`), t4.slice(0, 200));
 T.ok('消息里说这条是「old」的对话写的（不是你），附原文', t4.includes('这条回答是「old」的对话写的（不是你）') && t4.includes('原来的回答（问：要带什么？）'), t4.slice(0, 500));
-T.ok('上方说请了 B', (await toasts()).includes(`已请「idea」把圈号 ${w3.n} 写短一点`), await toasts());
+T.ok('上方说请了 B', (await toasts()).includes(`已请「Claude idea」把圈号 ${w3.n} 写短一点`), await toasts());
 T.ok('作者 C 的圈号 记着交了（「已发送」）', Boolean((await item(w3.id)).ask) && (await item(w3.id)).ask.want === 'brief');
 
 await T.finish();

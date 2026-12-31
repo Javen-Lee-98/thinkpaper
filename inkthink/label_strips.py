@@ -34,11 +34,17 @@ def labelled(tile):
 
 def missing_everywhere(meta):
     """这一次交稿所有图上都没标上号的 g 组（组号的列表，次序照主图、总览的 label_missing）。
-    单页：主图的 label_missing 去掉窗口图、放大图上标上了的；拼接：总览的 label_missing 去掉各局部图、窗口图上标上了的。
+    单页：主图的 label_missing 去掉窗口图、放大图上标上了的；拼接：总览的 label_missing 去掉各局部图、窗口图上标上了的
+    （有定位图时去掉窗口图、定位图上标上了的，读图不标号）。
     带 P 框的组算标上了（主图上标 P 号）；整组擦光的本来就不算没标上（阶段 1）。"""
     plan = meta.get("stitch")
     if plan:
         missing, tiles = plan.get("label_missing"), plan.get("tiles") or []
+        loc = prompt.locator_of(plan)
+        if loc:
+            # W（2026-12-16）：读图都不标号，一组也不算标上；定位图当一张图算（组单 = 定位图要标的组，没标上 = 定位图上放不下号的）
+            # 照实验 wvariant.w_strips
+            tiles = [t for t in tiles if t.get("file") not in loc["ranges"]] + [loc]
     else:
         missing = meta.get("label_missing")
         tiles = ([meta["window"]] if isinstance(meta.get("window"), dict) else []) + list(meta.get("zooms") or [])

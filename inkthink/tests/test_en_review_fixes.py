@@ -359,7 +359,7 @@ class BridgeLangByCard(Http):
         cid = self.j("POST", "/bridge/ask", {"sid": "A", "question": "q?", "options": ["a", "b"]})[1]["id"]
         st, r = self.j("POST", "/bridge/edit-wait", {"id": cid, "wait": 0})  # 不是改文件那张卡片：KeyError
         self.assertEqual(st, 404)
-        self.assertEqual(r["error"], "No such overwrite-or-save-as card")
+        self.assertTrue(r["error"].startswith("No such overwrite-or-save-as card (the id is wrong"), r)  # 2026-12-15 补了下一步
         self.assertEqual(self.app.ai_lang(None), "zh")
 
 

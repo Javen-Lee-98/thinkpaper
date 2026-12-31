@@ -60,3 +60,5 @@ Notebooks are stored on the computer running ThinkPaper. ThinkPaper doesn't call
 If something goes wrong, open an [issue](https://github.com/Javen-Lee-98/thinkpaper/issues) with your OS, client and version, and the first step that failed: startup, pairing, retrieval, or writeback. No private notes or credentials needed.
 
 [Design notes](DESIGN.md) · [Automated checks](https://github.com/Javen-Lee-98/thinkpaper/actions) · [MIT license](LICENSE)
+
+ThinkPaper is an independent personal project. It is not affiliated with or endorsed by any AI company. Product names and trademarks belong to their respective owners.

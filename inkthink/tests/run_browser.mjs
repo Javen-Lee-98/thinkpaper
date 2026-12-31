@@ -200,9 +200,10 @@ mkdirSync(OUT, { recursive: true });
 const RUN = `${process.pid}-${Date.now()}`;
 const WIN = process.platform === 'win32';
 // 停掉一个测试和它起的全部进程（服务、浏览器）：只停 node 的话，它的退出处理来不及跑，服务和浏览器会留着。
-// Windows 上要趁 node 还在的时候按进程树停（node 没了，taskkill /T 就找不到它的子进程了）；别的系统上测试起在自己的进程组里，整组停
+// Windows 上要趁 node 还在的时候按进程树停（node 没了，taskkill /T 就找不到它的子进程了；它的进程号也可能已给了别的程序，不能再停）；
+// 别的系统上测试起在自己的进程组里，整组停
 const killTree = (p) => {
-  if (WIN) { try { execFileSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { stdio: 'ignore' }); } catch (e) { /* 已经没了 */ } }
+  if (WIN) { if (p.exitCode === null && p.signalCode === null) try { execFileSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { stdio: 'ignore' }); } catch (e) { /* 已经没了 */ } }
   else { try { process.kill(-p.pid, 'SIGKILL'); } catch (e) { /* 已经没了 */ } }
   try { p.kill('SIGKILL'); } catch (e) { /* */ }
 };

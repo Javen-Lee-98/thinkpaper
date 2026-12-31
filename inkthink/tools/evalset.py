@@ -1,4 +1,4 @@
-"""手写评测集（路线图阶段 0）：从真实笔迹里挑约 50 组，裁成图、预填已有读法，网页上逐条核对标准答案，再算识别的字错误率。
+"""手写评测集（路线图阶段 0）：从真实笔迹里挑约 50 组，裁成图、记下已有读法，网页上照图逐条打出标准答案，再算识别的字错误率。
 2026-11-26 起 PP-OCR 仅用于评测，交稿服务不再使用。
 
     .venv\\Scripts\\python.exe tools\\evalset.py build  [--n 50]      生成候选（不覆盖已核对的答案）
@@ -16,9 +16,24 @@
 2. q / read：Claude 对红笔问题的转写（整段回答的 q）、写回的 read；
 3. reco：Windows 本机手写识别（recognize.py）。
 
-只读 data/notebooks、data/submissions 和 Claude Code 对话记录；输出都在 data/evalset/（不进仓库）。
+只读 data/notebooks、data/submissions 和 Claude Code 对话记录；输出默认在 data/evalset/（不进仓库），--out 换到别处。
+
+指定交稿（2026-12-16 加，量大画布上黑字读得准不准时用；不给这几个参数时照旧）：
+    build --subs 交稿编号 ...  只从这几次交稿的组里挑。组按那次交稿时还在的笔认（擦除时刻晚于那次 now 的算还在），
+                               几次里笔号集合一样的算同一条，每条记下 subs: {交稿编号: 那次的组号}。不读对话记录：
+                               预填读法取那几页页面文件里的 reads（用户核过的「已确认」confirm、「已更正」fix 在前，
+                               其次 AI 交的读法 read、整段回答的 q），再其次交稿里存着的 Windows 识别（meta.groups 的 reco）
+    build --pick 文件.json     只要文件里列的那几条（每条是笔号的列表、「|」连起来的笔号，或带 ids / key 的对象），按文件里的顺序
+    build --no-reco            不现跑 Windows 识别（--subs 时用交稿里存着的）
+    build --blank              items.json 里不留任何读法（没有预填、没有 Windows 识别，也不现跑识别）
+    --out 目录                 build、serve、score、cells、ocr、reco 的输出目录；已核对的 labels.json 照旧按笔号对回去，不动
+
+出题的 AI 不能又当答题的（2026-12-16 起）：核对网页对每一条都不显示任何读法，只有图、一个空的输入框（或用户自己以前打的）、
+「已核对」和「我自己也认不出」；图里这一组照原色画，旁边的笔画淡、这一组框起来，看得出是句子里哪一截。
+「认不出」在 labels.json 里另记（unreadable），算分时不算、另数有几条。预填读法只留在 items.json 里给 score --confirmed 用。
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -31,11 +46,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import inksheet  # noqa: E402
+import layout  # noqa: E402
 import pages  # noqa: E402
 import recognize  # noqa: E402
 
-SOURCES = ("confirm", "q", "read", "reco")
-SOURCE_LABEL = {"confirm": "已确认（确认卡片）", "q": "Claude 转写的问题", "read": "Claude 的转写", "reco": "Windows 识别", "": "没有读法"}
+SOURCES = ("confirm", "fix", "q", "read", "reco")
+USER_SOURCES = ("confirm", "fix")  # 用户核过的：score --confirmed 直接当答案
 SKIP_FILES = ("meta.json", "doc.json", "layout.json", "changes.json", "settings.json", "index.json", "pads.json")
 
 
@@ -237,6 +253,183 @@ def gather(data, projects, strokes):
     return list(found.values())
 
 
+# ---------------------------------------------------------------- 指定交稿（--subs）
+
+def group_key(ids):
+    """一组的身份：笔号排序后用「|」连起来（labels.json 按它对回去）。"""
+    return "|".join(sorted(str(i) for i in ids))
+
+
+def nb_folder(data, nb):
+    """交稿记录里的本子编号 → data/notebooks 下的目录（照 server._nb_dir 的命名）；认不出的是 None。"""
+    nb = str(nb or "")
+    if nb == "scratch":
+        name = nb
+    elif nb.startswith("pad:"):
+        name = "pad-" + nb[4:]
+    elif nb.startswith("book:"):
+        name = "book-" + hashlib.sha1(nb[5:].encode()).hexdigest()[:12]
+    else:
+        return None
+    return data / "notebooks" / name
+
+
+def load_sub(data, sub):
+    """一次交稿：(meta, 本子目录名, 那一页现在的页面文件)。找不到交稿或那一页时抛 ValueError。"""
+    meta = load_meta(data, sub)
+    if not isinstance(meta, dict):
+        raise ValueError(f"找不到交稿 {sub}")
+    d = nb_folder(data, meta.get("nb"))
+    try:
+        page = json.loads((d / (layout.file_stem(meta.get("page_key")) + ".json")).read_text("utf-8"))
+    except (TypeError, KeyError, OSError, ValueError):
+        page = None
+    if not isinstance(page, dict) or not isinstance(page.get("strokes"), list):
+        raise ValueError(f"交稿 {sub} 那一页的页面文件找不到")
+    return meta, d.name, page
+
+
+def sub_groups(meta, page, nb=""):
+    """一次交稿里的每一组，按那次交稿时还在的笔认身份：组里的笔（meta.groups 的 ids）没擦掉、或擦除时刻晚于那次的 now 的算还在。
+    返回 (组列表, 情况)。组：{gid, key, strokes, n, red, reco, nb}。不要的记进情况：没有笔号的旧交稿组（no_ids），
+    有笔在现在的页面文件里找不到的（lost，身份拿不准），整组擦光的（erased）。另数和交稿记录对不上的：
+    擦掉几笔（erased_mismatch）、组的 version 里的笔号（version_mismatch）。"""
+    now = meta.get("now")
+    now = now if isinstance(now, (int, float)) and not isinstance(now, bool) else 0
+    by_id = {s.get("id"): s for s in page.get("strokes") or [] if isinstance(s, dict) and s.get("pts")}
+    info = dict(groups=0, kept=0, no_ids=0, lost=0, erased=0, erased_mismatch=0, version_mismatch=0)
+    out = []
+    for g in meta.get("groups") or []:
+        if not isinstance(g, dict) or not g.get("id"):
+            continue
+        info["groups"] += 1
+        ids = g.get("ids")
+        if not isinstance(ids, list) or not ids:
+            info["no_ids"] += 1
+            continue
+        if any(i not in by_id for i in ids):
+            info["lost"] += 1
+            continue
+        row = [by_id[i] for i in ids]
+        alive = [s for s in row if not (s.get("erasedAt") and (not now or s["erasedAt"] <= now))]
+        if len(row) - len(alive) != (g.get("erased") or 0):
+            info["erased_mismatch"] += 1
+        sig = version_ids(g.get("version"))
+        if sig is not None and sig != {s["id"] for s in alive}:
+            info["version_mismatch"] += 1
+        if not alive:
+            info["erased"] += 1
+            continue
+        reco = list(dict.fromkeys(x.strip() for x in g.get("reco") or [] if isinstance(x, str) and x.strip()))
+        out.append(dict(gid=g["id"], key=group_key(s["id"] for s in alive), strokes=alive, n=len(alive),
+                        red=any(s.get("c") == "r" for s in alive), reco=reco, nb=nb))
+        info["kept"] += 1
+    return out, info
+
+
+def version_ids(sig):
+    """读法、组上的 version（[[笔号, 颜色, 粗细, 点数, 校验], ...]）→ 笔号集合；不是这个样子的是 None。"""
+    if isinstance(sig, list) and sig and all(isinstance(v, list) and v and isinstance(v[0], str) for v in sig):
+        return frozenset(v[0] for v in sig)
+    return None
+
+
+def page_reads(page):
+    """页面文件里存着的读法 → {笔号集合的 key: (档, 时刻, 文字, 来源)}，每个 key 留最可信的一条，同一档留最新的：
+    0 用户核过的（带 fix：fix.confirmed 是「已确认」confirm，不然是「已更正」fix；字是读法现在的 text），
+    1 AI 交的读法（read，段落表里的「AI 读·未核」），2 整段回答的 q（Claude 对红笔问题的转写）。
+    一条读法认哪几笔照 paragraphs._select_table_read：核过的看 fix.version（没有就 fix.live），
+    AI 读法看 version（没有就看 ids 里读它时还没擦的）。作废的（apart）、只核不读又没核成的（reviewOnly 没有 fix）、按行的（g3:1）不要。"""
+    strokes = {s.get("id"): s for s in page.get("strokes") or [] if isinstance(s, dict)}
+    best = {}
+
+    def num(v):
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+
+    def unerased(ids, t):
+        return frozenset(i for i in ids if isinstance(i, str) and i in strokes
+                         and not (0 < num(strokes[i].get("erasedAt")) <= t))
+
+    def offer(ids, rank, t, text, source):
+        text = text.strip() if isinstance(text, str) else ""
+        if not ids or not text:
+            return
+        key = group_key(ids)
+        old = best.get(key)
+        if old is None or (rank, -t) < (old[0], -old[1]):
+            best[key] = (rank, t, text, source)
+
+    for r in page.get("reads") or []:
+        if not isinstance(r, dict) or r.get("apart") or ":" in str(r.get("anchor") or ""):
+            continue
+        fix = r.get("fix") if isinstance(r.get("fix"), dict) else None
+        if r.get("reviewOnly") and not fix:
+            continue
+        t = num(r.get("t"))
+        if fix:
+            ids = version_ids(fix.get("version")) or frozenset(i for i in fix.get("live") or [] if isinstance(i, str))
+            offer(ids, 0, num(fix.get("at")) or t, r.get("text"), "confirm" if fix.get("confirmed") else "fix")
+        else:
+            ids = version_ids(r.get("version"))
+            offer(ids if ids is not None else unerased(r.get("ids") or [], t), 1, t, r.get("text"), "read")
+    for a in page.get("ai") or []:
+        if isinstance(a, dict) and a.get("type") == "write" and a.get("q") and a.get("on"):
+            t = num(a.get("t"))
+            offer(unerased(pages.id_list(a.get("on")), t), 2, t, a.get("q"), "q")
+    return best
+
+
+def from_subs(data, subs):
+    """几次交稿里的组，笔号集合一样的并成一条。返回 (候选, {交稿: 情况})；候选按第一次出现的先后：
+    {key, strokes, n, nb, red, subs: {交稿: 组号}, draft, source, reco, context}。交稿按它的 now 排先后；笔迹、本子取最后一次的
+    （几页共用的笔，点是一样的）。context 是最后一次交稿时这一页还在的全部笔（画图时当上下文）。
+    预填读法取这几次交稿那几页的页面文件 reads（见 page_reads，几页都有时取更可信、更新的），
+    没有的用交稿里存着的 Windows 识别（最后一次有识别的那次的首选）。不读对话记录。"""
+    loaded = [(sub, *load_sub(data, sub)) for sub in dict.fromkeys(subs)]
+    loaded.sort(key=lambda x: x[1]["now"] if isinstance(x[1].get("now"), (int, float)) else 0)
+    found, infos, reads, seen_pages = {}, {}, {}, set()
+    for sub, meta, nb, page in loaded:
+        groups, infos[sub] = sub_groups(meta, page, nb)
+        context = [s for g in groups for s in g["strokes"]]
+        for g in groups:
+            c = found.setdefault(g["key"], dict(key=g["key"], subs={}, reco=[]))
+            c["subs"][sub] = g["gid"]
+            c.update(strokes=g["strokes"], n=g["n"], nb=nb, red=g["red"], context=context)
+            if g["reco"]:
+                c["reco"] = g["reco"]
+        where = (nb, meta.get("page_key"))
+        if where not in seen_pages:
+            seen_pages.add(where)
+            for key, v in page_reads(page).items():
+                if key not in reads or (v[0], -v[1]) < (reads[key][0], -reads[key][1]):
+                    reads[key] = v
+    for c in found.values():
+        hit = reads.get(c["key"])
+        if hit:
+            c["draft"], c["source"] = hit[2], hit[3]
+        else:
+            c["draft"], c["source"] = (c["reco"][0], "reco") if c["reco"] else ("", "")
+    return list(found.values()), infos
+
+
+def read_pick(path):
+    """--pick 的文件 → [key, ...]（照文件里的顺序，重复的只留一次）。文件是一个 JSON 列表，每条是笔号的列表、「|」连起来的笔号，
+    或带 ids（笔号的列表）/ key 的对象（挑组的脚本可以把挑的理由一起写在对象里）。"""
+    raw = json.loads(Path(path).read_text("utf-8"))
+    if not isinstance(raw, list):
+        raise ValueError("--pick 的文件要是一个 JSON 列表")
+    keys = []
+    for x in raw:
+        if isinstance(x, dict):
+            x = x.get("ids") if x.get("ids") is not None else x.get("key")
+        if isinstance(x, str) and x.strip():
+            x = x.split("|")
+        if not isinstance(x, list) or not x or not all(isinstance(i, str) and i for i in x):
+            raise ValueError("--pick 的文件里有一条不是笔号集合")
+        keys.append(group_key(x))
+    return list(dict.fromkeys(keys))
+
+
 # ---------------------------------------------------------------- 挑选、画图、识别
 
 def looks_like_mark(ss):
@@ -278,61 +471,121 @@ def pick(cands, fill, n):
     return chosen[:n]
 
 
-def render(ss, out, char_h=60):
-    """只画笔迹、白底，字高缩放到约 char_h 像素，存 PNG。返回 (宽, 高)。"""
+INK = {"r": (200, 40, 30), "": (20, 20, 20)}            # 本组的笔：原色
+FAINT = {"r": (238, 178, 172), "": (188, 188, 188)}     # 周围的笔：淡一些
+BOX = (70, 130, 230)                                    # 框出是哪一组
+AROUND = (6, 1.5)  # 上下文：左右各约 6 个字、上下各约 1.5 个字以内的别的笔（2026-12-16 加，暂定）
+
+
+def render(ss, out, char_h=60, context=None):
+    """画这一组：白底，本组的笔照原色，字高缩放到约 char_h 像素，存 PNG。返回 (宽, 高)。
+    给了 context（这一页当时还在的笔）时，左右各约 6 个字、上下各约 1.5 个字以内的别的笔也画出来（淡灰、淡红），
+    本组外面画一个蓝色细框：看得出这一组在句子里是哪一截（2026-12-16 加，暂定）。旁边没有别的笔时和以前一样只画这一组。"""
     from PIL import Image, ImageDraw
     heights = sorted(pages.stroke_box(s)[3] - pages.stroke_box(s)[1] for s in ss)
     ch = max(8.0, heights[int(len(heights) * 0.75)] if heights else 30) * 1.3  # 一个字大约是较高那几笔的高度
     k = max(0.3, min(4.0, char_h / ch))
     b = union([pages.stroke_box(s) for s in ss])
+    others, view = [], b
+    if context:
+        mine = {s.get("id") for s in ss}
+        win = [b[0] - AROUND[0] * ch, b[1] - AROUND[1] * ch, b[2] + AROUND[0] * ch, b[3] + AROUND[1] * ch]
+        for s in context:
+            if s.get("pts") and s.get("id") not in mine:
+                o = pages.stroke_box(s)
+                if o[0] < win[2] and o[2] > win[0] and o[1] < win[3] and o[3] > win[1]:
+                    others.append(s)
+        if others:
+            u = union([b] + [pages.stroke_box(s) for s in others])
+            view = [max(win[0], u[0]), max(win[1], u[1]), min(win[2], u[2]), min(win[3], u[3])]
     pad = 12
-    W, H = int((b[2] - b[0]) * k) + 2 * pad, int((b[3] - b[1]) * k) + 2 * pad
+    W, H = int((view[2] - view[0]) * k) + 2 * pad, int((view[3] - view[1]) * k) + 2 * pad
     if W > 1600:  # 太宽：整体再缩
         k *= 1600 / W
-        W, H = int((b[2] - b[0]) * k) + 2 * pad, int((b[3] - b[1]) * k) + 2 * pad
+        W, H = int((view[2] - view[0]) * k) + 2 * pad, int((view[3] - view[1]) * k) + 2 * pad
     im = Image.new("RGB", (max(W, 8), max(H, 8)), "white")
     d = ImageDraw.Draw(im)
-    for s in ss:
-        col = (200, 40, 30) if s.get("c") == "r" else (20, 20, 20)
-        pts = [((p[0] - b[0]) * k + pad, (p[1] - b[1]) * k + pad) for p in s["pts"]]
+
+    def xy(p):
+        return (p[0] - view[0]) * k + pad, (p[1] - view[1]) * k + pad
+
+    def draw(s, col):
+        pts = [xy(p) for p in s["pts"]]
         w = max(2, round((s.get("w") or 2.1) * k * 0.9))
         if len(pts) == 1:
             x, y = pts[0]
             d.ellipse([x - w / 2, y - w / 2, x + w / 2, y + w / 2], fill=col)
         else:
             d.line(pts, fill=col, width=w, joint="curve")
+
+    for s in others:
+        draw(s, FAINT["r" if s.get("c") == "r" else ""])
+    if others:
+        (x0, y0), (x1, y1) = xy(b[:2]), xy(b[2:])
+        d.rectangle([x0 - 5, y0 - 5, x1 + 5, y1 + 5], outline=BOX, width=2)
+    for s in ss:
+        draw(s, INK["r" if s.get("c") == "r" else ""])
     im.save(out)
     return im.size
 
 
-def build(data, projects, n=50, reco=None):
-    """生成 data/evalset/items.json 和 img/*.png。已有的 labels.json 不动（按 key 对回去）。返回各来源的条数。"""
-    files = page_files(data)
-    strokes = Strokes(files)
-    cands = gather(data, projects, strokes)
-    for c in cands:
-        c["nb"], _ = strokes.where.get(c["strokes"][0].get("id"), ("?", "?"))
-        c["red"] = any(s.get("c") == "r" for s in c["strokes"])
-    fill = []
-    for nb, f, page in files:
-        for gid, ss in pages.group_strokes(pages.ink(page)):
-            if len(ss) >= 2 and not looks_like_mark(ss):
-                fill.append({"key": "|".join(sorted(str(s.get("id")) for s in ss)), "strokes": ss, "draft": "",
-                             "source": "", "nb": nb, "red": any(s.get("c") == "r" for s in ss)})
-    chosen = pick(cands, fill, n)
-    out = data / "evalset"
+def build(data, projects, n=50, reco=None, out=None, subs=None, keys=None, live_reco=True, blank=False):
+    """生成 items.json 和 img/*.png（out 不给是 data/evalset）。已有的 labels.json 不动（按 key 对回去）。返回各来源的条数。
+    subs：只从这几次交稿的组里挑（见 from_subs，不读对话记录）；keys：只要这几条（笔号集合的 key，照这个顺序；
+    有一条找不到就抛 ValueError），不给就照 pick 挑 n 组；live_reco=False：不现跑 Windows 识别；
+    blank=True：items.json 里不留任何读法（draft、source 空，reco 空列表，也不现跑识别），标准答案全由用户照图打（2026-12-16 加）。
+    图带上下文（见 render）：--subs 时是最后一次交稿时那一页还在的笔，不然是页面现在没擦的笔。"""
+    if subs:
+        pool, _ = from_subs(data, subs)
+        cands = [c for c in pool if c["source"] and c["source"] != "reco"]
+        fill = [c for c in pool if not (c["source"] and c["source"] != "reco") and c["n"] >= 2
+                and not looks_like_mark(c["strokes"])]
+    else:
+        files = page_files(data)
+        strokes = Strokes(files)
+        cands = gather(data, projects, strokes)
+        live = {(nb, f.name): [s for s in page["strokes"] if s.get("pts") and not s.get("erasedAt")] for nb, f, page in files}
+        for c in cands:
+            c["nb"], fname = strokes.where.get(c["strokes"][0].get("id"), ("?", "?"))
+            c["red"] = any(s.get("c") == "r" for s in c["strokes"])
+            c["context"] = live.get((c["nb"], fname))
+        fill = []
+        for nb, f, page in files:
+            for gid, ss in pages.group_strokes(pages.ink(page)):
+                if len(ss) >= 2 and not looks_like_mark(ss):
+                    fill.append({"key": "|".join(sorted(str(s.get("id")) for s in ss)), "strokes": ss, "draft": "",
+                                 "source": "", "nb": nb, "red": any(s.get("c") == "r" for s in ss),
+                                 "context": live[(nb, f.name)]})
+        pool = cands + fill
+    if keys is not None:
+        by_key = {}
+        for c in pool:
+            by_key.setdefault(c["key"], c)
+        missing = [k for k in keys if k not in by_key]
+        if missing:
+            raise ValueError(f"要的 {len(missing)} 条在{'这几次交稿' if subs else '这些页'}的组里找不到（第一条：{missing[0][:60]}）")
+        chosen = [by_key[k] for k in dict.fromkeys(keys)]
+    else:
+        chosen = pick(cands, fill, n)
+    out = Path(out) if out else data / "evalset"
     (out / "img").mkdir(parents=True, exist_ok=True)
     groups = [(f"e{i + 1:02d}", c["strokes"]) for i, c in enumerate(chosen)]
-    got = (reco(groups) if reco else recognize.recognize(groups, inksheet.reading_lines)) or {}
+    run = live_reco and not blank
+    got = ((reco(groups) if reco else recognize.recognize(groups, inksheet.reading_lines)) or {}) if run else {}
     items = []
     for i, c in enumerate(chosen):
         iid = f"e{i + 1:02d}"
-        w, h = render(c["strokes"], out / "img" / f"{iid}.png")
-        r = got.get(iid) or []
+        w, h = render(c["strokes"], out / "img" / f"{iid}.png", context=c.get("context"))
+        r = got.get(iid) or c.get("reco") or []
         draft, source = (c["draft"], c["source"]) if c["source"] else ((r[0], "reco") if r else ("", ""))
-        items.append({"id": iid, "key": c["key"], "img": f"img/{iid}.png", "w": w, "h": h, "nb": c["nb"], "red": c["red"],
-                      "strokes": len(c["strokes"]), "draft": draft, "source": source,
-                      "formula": has_formula(draft), "reco": r})
+        if blank:
+            draft, source, r = "", "", []
+        item = {"id": iid, "key": c["key"], "img": f"img/{iid}.png", "w": w, "h": h, "nb": c["nb"], "red": c["red"],
+                "strokes": len(c["strokes"]), "draft": draft, "source": source,
+                "formula": has_formula(draft), "reco": r}
+        if "subs" in c:
+            item["subs"] = c["subs"]
+        items.append(item)
     for f in (out / "img").glob("*.png"):  # 上次多出来的图
         if f.stem not in {it["id"] for it in items}:
             f.unlink()
@@ -344,6 +597,8 @@ def build(data, projects, n=50, reco=None):
     counts["with_reco"] = sum(1 for it in items if it["reco"])
     counts.update(total=len(items), red=sum(1 for it in items if it["red"]), formula=sum(1 for it in items if it["formula"]),
                   notebooks=len({it["nb"] for it in items}))
+    if subs:
+        counts["subs"] = {s: sum(1 for it in items if s in it["subs"]) for s in dict.fromkeys(subs)}
     return counts
 
 
@@ -362,10 +617,14 @@ def load_labels(out):
 
 
 def save_labels(out, labels):
-    """{key: {truth, checked}}：按笔迹 key 存，重新 build 换了编号也对得上。"""
+    """{key: {truth, checked[, unreadable]}}：按笔迹 key 存，重新 build 换了编号也对得上。
+    unreadable：用户点了「我自己也认不出」（这时 checked 是 false），算分时不算这一条、另数（2026-12-16 加）。"""
     tmp = out / "labels.json.tmp"
     tmp.write_text(json.dumps(labels, ensure_ascii=False, indent=1), "utf-8")
     os.replace(tmp, out / "labels.json")
+
+
+PAGE_FIELDS = ("id", "key", "img", "w", "h", "red")  # /data 给网页的：只够画图，不带任何读法
 
 
 PAGE = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -373,18 +632,24 @@ PAGE = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta n
 body{font:15px/1.5 -apple-system,"Microsoft YaHei",sans-serif;margin:0;background:#f6f4ef;color:#222}
 header{position:sticky;top:0;background:#fffdf8;border-bottom:1px solid #d9d3c6;padding:10px 16px;z-index:2}
 header b{font-size:17px}#prog{margin-left:12px;color:#555}#msg{margin-left:12px;color:#2f7a3e}
-main{padding:12px 16px 80px;max-width:1200px}
-.row{display:grid;grid-template-columns:44px minmax(200px,1fr) minmax(260px,1fr);gap:12px;align-items:center;background:#fff;
+main{padding:12px 16px 80px;max-width:1400px}
+.row{display:grid;grid-template-columns:44px minmax(0,1fr);gap:8px 12px;align-items:start;background:#fff;
 border:1px solid #e3ddd0;border-radius:10px;padding:10px;margin-bottom:10px}
-.row.done{border-color:#7fb58a;background:#f4fbf5}.row.cur{outline:2px solid #2f5fae}
-.id{color:#888;font-size:13px}.img img{max-width:100%;max-height:220px;background:#fff}
-.src{font-size:12px;color:#777;margin:2px 0 6px}.draft{color:#555;font-size:13px}
+.row>div:last-child{grid-column:2;max-width:720px}/* 图在上、输入框在下：带上下文的图宽，和输入框并排会缩到一半左右（2026-12-16） */
+.row.done{border-color:#7fb58a;background:#f4fbf5}.row.unread{border-color:#c9b98f;background:#faf6ea}.row.cur{outline:2px solid #2f5fae}
+.id{color:#888;font-size:13px}.img img{display:block;max-width:100%;max-height:600px;background:#fff}
 input[type=text]{width:100%;box-sizing:border-box;font-size:17px;padding:6px 8px;border:1px solid #bbb;border-radius:6px}
-label{display:inline-flex;gap:6px;align-items:center;margin-top:6px;font-size:14px}
+.acts{display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-top:6px}
+label{display:inline-flex;gap:6px;align-items:center;font-size:14px}
+button.unr{font:inherit;font-size:14px;padding:3px 10px;border:1px solid #b9ab86;border-radius:6px;background:#fff;color:#5a4d2c;cursor:pointer}
+button.unr[aria-pressed=true]{background:#efe3bf;border-color:#8c7a45}
+.unrnote{font-size:13px;color:#7a6a3e}
 .help{color:#666;font-size:13px;margin:6px 0 0}
 </style></head><body>
 <header><b>手写评测集核对</b><span id="prog"></span><span id="msg"></span>
-<div class="help">在输入框里写出图中手写的标准答案（照写的原样，公式用普通文本或 LaTeX 都行）；回车＝勾上「已核对」并跳到下一条。改动自动保存到 labels.json。</div></header>
+<div class="help">照图在输入框里打出这一组手写的字（照写的原样，公式用普通文本或 LaTeX 都行）。图里深色的笔是这一组；<!--
+-->旁边有别的字时，别的字画得淡，蓝框框出的才是要打的那一截。回车＝勾上「已核对」并跳到下一条。<!--
+-->实在认不出就点「我自己也认不出」：这条另记下来，算分时不算。改动自动保存到 labels.json。</div></header>
 <main id="list"></main>
 <script>
 let items = [], labels = {};
@@ -394,23 +659,23 @@ async function load() {
   const r = await (await fetch('/data')).json();
   items = r.items; labels = r.labels; draw();
 }
-function draw() {
+function draw() {  // 只有图、输入框（开头是空的或用户自己以前打的）、「已核对」和「我自己也认不出」：不显示任何读法
   $('#list').innerHTML = items.map((it, i) => {
-    const l = labels[it.key] || {}, v = l.truth != null ? l.truth : it.draft;
-    const reco = it.reco && it.reco.length ? `　Windows 识别：${esc(it.reco[0])}` : '';
-    return `<div class="row${l.checked ? ' done' : ''}" data-i="${i}"><div class="id">${it.id}<br>${it.red ? '红' : '黑'}</div>
-      <div class="img"><img src="/${it.img}" alt="${it.id}"></div>
-      <div><div class="src">预填来源：${esc(r_src(it.source))}${reco}</div>
-      <input type="text" value="${esc(v)}" data-i="${i}">
-      <label><input type="checkbox" ${l.checked ? 'checked' : ''} data-i="${i}"> 已核对</label></div></div>`;
+    const l = labels[it.key] || {};
+    return `<div class="row${l.checked ? ' done' : ''}${l.unreadable ? ' unread' : ''}" data-i="${i}"><div class="id">${it.id}<br>${it.red ? '红' : '黑'}</div>
+      <div class="img"><img src="/${it.img}" alt="第 ${it.id} 组的手写"></div>
+      <div><input type="text" value="${esc(l.truth || '')}" data-i="${i}" aria-label="第 ${it.id} 组写的是什么">
+      <div class="acts"><label><input type="checkbox" ${l.checked ? 'checked' : ''} data-i="${i}"> 已核对</label>
+      <button type="button" class="unr" data-i="${i}" aria-pressed="${l.unreadable ? 'true' : 'false'}">我自己也认不出</button>
+      <span class="unrnote">${l.unreadable ? '记为认不出，算分时不算' : ''}</span></div></div></div>`;
   }).join('');
   prog();
 }
-const SRC = %SRC%;
-const r_src = (s) => SRC[s || ''] || s;
+const done = (it) => { const l = labels[it.key] || {}; return !!(l.checked || l.unreadable); };
 function prog() {
   const n = items.filter((it) => (labels[it.key] || {}).checked).length;
-  $('#prog').textContent = `已核对 ${n} / ${items.length}`;
+  const u = items.filter((it) => (labels[it.key] || {}).unreadable).length;
+  $('#prog').textContent = `已核对 ${n}，认不出 ${u}，共 ${items.length}`;
 }
 let timer = null;
 function save() {
@@ -421,14 +686,33 @@ function save() {
     setTimeout(() => { $('#msg').textContent = ''; }, 1500);
   }, 300);
 }
-function setL(i, patch) {
-  const it = items[i]; labels[it.key] = Object.assign({ truth: it.draft, checked: false }, labels[it.key], patch);
-  const row = document.querySelector(`.row[data-i="${i}"]`);
-  row.classList.toggle('done', !!labels[it.key].checked);
+function setL(i, patch) {  // 勾「已核对」和「认不出」只能有一个
+  const it = items[i]; labels[it.key] = Object.assign({ truth: '', checked: false, unreadable: false }, labels[it.key], patch);
+  const l = labels[it.key], row = document.querySelector(`.row[data-i="${i}"]`);
+  row.classList.toggle('done', !!l.checked);
+  row.classList.toggle('unread', !!l.unreadable);
+  $('input[type=checkbox]', row).checked = !!l.checked;
+  $('button.unr', row).setAttribute('aria-pressed', l.unreadable ? 'true' : 'false');
+  $('.unrnote', row).textContent = l.unreadable ? '记为认不出，算分时不算' : '';
   prog(); save();
 }
+function goNext(i) {  // 跳到后面第一条还没核对、也没记为认不出的
+  let j = i + 1;
+  while (j < items.length && done(items[j])) j++;
+  const next = document.querySelector(`input[type=text][data-i="${j < items.length ? j : i + 1}"]`);
+  if (next) { next.focus(); next.select(); next.scrollIntoView({ block: 'center' }); }
+}
 document.addEventListener('input', (e) => { if (e.target.type === 'text') setL(+e.target.dataset.i, { truth: e.target.value }); });
-document.addEventListener('change', (e) => { if (e.target.type === 'checkbox') setL(+e.target.dataset.i, { checked: e.target.checked }); });
+document.addEventListener('change', (e) => {
+  if (e.target.type !== 'checkbox') return;
+  setL(+e.target.dataset.i, e.target.checked ? { checked: true, unreadable: false } : { checked: false });
+});
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('button.unr'); if (!b) return;
+  const i = +b.dataset.i, on = !(labels[items[i].key] || {}).unreadable;
+  setL(i, on ? { unreadable: true, checked: false } : { unreadable: false });
+  if (on) goNext(i);
+});
 document.addEventListener('focusin', (e) => {
   document.querySelectorAll('.row.cur').forEach((r) => r.classList.remove('cur'));
   const row = e.target.closest('.row'); if (row) row.classList.add('cur');
@@ -437,13 +721,11 @@ document.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter' || e.target.type !== 'text' || e.isComposing) return;
   e.preventDefault();
   const i = +e.target.dataset.i;
-  setL(i, { truth: e.target.value, checked: true });
-  document.querySelector(`.row[data-i="${i}"] input[type=checkbox]`).checked = true;
-  const next = document.querySelector(`input[type=text][data-i="${i + 1}"]`);
-  if (next) { next.focus(); next.select(); next.scrollIntoView({ block: 'center' }); }
+  setL(i, { truth: e.target.value, checked: true, unreadable: false });
+  goNext(i);
 });
 load().then(() => {
-  const first = items.findIndex((it) => !(labels[it.key] || {}).checked);
+  const first = items.findIndex((it) => !done(it));
   const el = document.querySelector(`input[type=text][data-i="${first < 0 ? 0 : first}"]`);
   if (el) { el.focus(); el.scrollIntoView({ block: 'center' }); }
 });
@@ -465,10 +747,10 @@ def make_handler(out):
 
         def do_GET(self):
             if self.path in ("/", "/index.html"):
-                html = PAGE.replace("%SRC%", json.dumps(SOURCE_LABEL, ensure_ascii=False))
-                return self.send(200, html.encode("utf-8"), "text/html; charset=utf-8")
-            if self.path == "/data":
-                body = json.dumps({"items": load_items(out), "labels": load_labels(out)}, ensure_ascii=False)
+                return self.send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
+            if self.path == "/data":  # 网页只拿画图要的几项：读法（draft、reco）、来源一概不给（2026-12-16）
+                items = [{k: it.get(k) for k in PAGE_FIELDS} for it in load_items(out)]
+                body = json.dumps({"items": items, "labels": load_labels(out)}, ensure_ascii=False)
                 return self.send(200, body.encode("utf-8"), "application/json; charset=utf-8")
             m = re.fullmatch(r"/img/(e\d+\.png)", self.path)
             if m and (out / "img" / m.group(1)).is_file():
@@ -486,8 +768,13 @@ def make_handler(out):
             except ValueError:
                 return self.send(400, b"bad json", "text/plain")
             keys = {it["key"] for it in load_items(out)}
-            clean = {k: {"truth": str(v.get("truth") or "")[:500], "checked": bool(v.get("checked"))}
-                     for k, v in labels.items() if k in keys and isinstance(v, dict)}
+            clean = {}
+            for k, v in labels.items():
+                if k in keys and isinstance(v, dict):
+                    unread = bool(v.get("unreadable"))  # 「我自己也认不出」：另记一项，和「已核对」不同时成立
+                    clean[k] = {"truth": str(v.get("truth") or "")[:500], "checked": bool(v.get("checked")) and not unread}
+                    if unread:
+                        clean[k]["unreadable"] = True
             keep = {k: v for k, v in load_labels(out).items() if k not in keys}  # 以前的、这次没选上的答案留着
             save_labels(out, {**keep, **clean})
             self.send(200, b'{"ok":true}', "application/json")
@@ -517,11 +804,14 @@ def edit_distance(a, b):
 
 
 def truths(out, confirmed=False):
-    """{编号: 标准答案}：核对过的（labels.json 里勾了「已核对」的）；confirmed 时另把「已确认」来源的预填读法直接当答案。"""
+    """{编号: 标准答案}：核对过的（labels.json 里勾了「已核对」的）；confirmed 时另把用户核过的来源（「已确认」，
+    和 --subs 时页面文件里的「已更正」）的预填读法直接当答案。用户记为「认不出」的一概不算。"""
     labels, res = load_labels(out), {}
     for it in load_items(out):
         lab = labels.get(it["key"]) or {}
-        truth = lab.get("truth") if lab.get("checked") else (it["draft"] if confirmed and it["source"] == "confirm" else None)
+        if lab.get("unreadable"):
+            continue
+        truth = lab.get("truth") if lab.get("checked") else (it["draft"] if confirmed and it["source"] in USER_SOURCES else None)
         if truth and norm(truth):
             res[it["id"]] = truth
     return res
@@ -529,10 +819,11 @@ def truths(out, confirmed=False):
 
 def score(out, confirmed=False, hyp=None):
     """读法相对标准答案的字错误率。hyp：{编号: 读法}（几个读法时取每组编辑最少的，即「取优」上限）；
-    不给就是 Windows 识别。返回 {n, chars, edits, cer, mean, by: {红/黑/公式}}。"""
+    不给就是 Windows 识别。返回 {n, chars, edits, cer, mean, by: {红/黑/公式}, unreadable}；
+    unreadable 是用户记为「认不出」、不算分的条数。"""
     tr = truths(out, confirmed)
-    rows = []
-    for it in load_items(out):
+    rows, items, labels = [], load_items(out), load_labels(out)
+    for it in items:
         truth = tr.get(it["id"])
         if not truth:
             continue
@@ -553,6 +844,7 @@ def score(out, confirmed=False, hyp=None):
                  "含公式或符号": agg([r for r in rows if r["formula"]])}
     for name in ("中文", "英文", "中英混写"):  # 按标准答案里的字分（2026-11-14 加语种判断时加的）
         res["by"][name] = agg([r for r in rows if r["lang"] == name])
+    res["unreadable"] = sum(1 for it in items if (labels.get(it["key"]) or {}).get("unreadable"))
     return res
 
 
@@ -620,32 +912,46 @@ def run_ocr(data, out, variants):
     return res
 
 
+def unread_note(r):
+    return f"；用户认不出、不算的 {r['unreadable']} 组" if r.get("unreadable") else ""
+
+
 def print_score(name, r):
     if not r["n"]:
-        print(f"{name}：没有核对过的答案")
+        print(f"{name}：没有核对过的答案{unread_note(r)}")
         return
     by = "，".join(f"{k} {v['cer']}（{v['n']}）" for k, v in r["by"].items() if v["n"])
-    print(f"{name} CER：{r['cer']}（{r['n']} 组、{r['chars']} 字；{by}）")
+    print(f"{name} CER：{r['cer']}（{r['n']} 组、{r['chars']} 字；{by}{unread_note(r)}）")
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(description="手写评测集：build / serve / score")
     ap.add_argument("cmd", choices=["build", "serve", "score", "cells", "ocr", "reco"])
     ap.add_argument("--data", default=str(ROOT / "data"))
+    ap.add_argument("--out", help="输出目录（build、serve、score、cells、ocr、reco 都用它）；不给是 <data>/evalset")
     ap.add_argument("--projects", nargs="*", default=[str(Path.home() / ".claude" / "projects")])
+    ap.add_argument("--subs", nargs="+", help="build：只从这几次交稿的组里挑，预填读法取页面文件里的 reads（不读对话记录）")
+    ap.add_argument("--pick", help="build：JSON 文件，列出要的那几条的笔号集合（照文件里的顺序；不给就照现在的挑法）")
+    ap.add_argument("--no-reco", action="store_true", help="build：不现跑 Windows 识别")
+    ap.add_argument("--blank", action="store_true",
+                    help="build：items.json 里不留任何读法（没有预填、没有 Windows 识别，也不现跑识别），标准答案全由用户照图打")
     ap.add_argument("--n", type=int, default=50)
     ap.add_argument("--port", type=int, default=8790)
     ap.add_argument("--confirmed", action="store_true", help="score：「已确认」来源的读法不用核对，直接当答案")
     ap.add_argument("--hyp", nargs="*", help="score：别的读法文件（{编号: 文字}）；给几个时取每组最好的")
     ap.add_argument("--variants", nargs="*", default=["PP-OCRv5:mobile", "PP-OCRv5:server", "PP-OCRv6:small", "PP-OCRv6:medium"],
                     help="ocr：要比的 PP-OCR 版本:档位")
-    a = ap.parse_args()
-    data, out = Path(a.data), Path(a.data) / "evalset"
+    a = ap.parse_args(argv)
+    data = Path(a.data)
+    out = Path(a.out) if a.out else data / "evalset"
     if a.cmd == "build":
-        c = build(data, a.projects, a.n)
+        keys = read_pick(a.pick) if a.pick else None
+        c = build(data, a.projects, a.n, out=out, subs=a.subs, keys=keys, live_reco=not a.no_reco, blank=a.blank)
         print(f"生成 {c['total']} 组（红笔 {c['red']}，含公式或符号 {c['formula']}，来自 {c['notebooks']} 本）："
-              f"已确认 {c['confirm']}、Claude 转写的问题 {c['q']}、Claude 的转写 {c['read']}、"
+              f"已确认 {c['confirm']}、已更正 {c['fix']}、Claude 转写的问题 {c['q']}、Claude 的转写 {c['read']}、"
               f"只有 Windows 识别 {c['reco']}、没有读法 {c['none']}；有 Windows 识别结果的 {c['with_reco']} 组。\n输出：{out}")
+        if c.get("subs"):
+            print("各次交稿里有几条：" + "，".join(f"{k} {v}" for k, v in c["subs"].items()))
     elif a.cmd == "serve":
         srv = serve(out, a.port)
         print(f"核对网页：http://127.0.0.1:{a.port}/ （Ctrl+C 停止）")
@@ -674,9 +980,9 @@ def main():
     else:
         r = score(out, a.confirmed)
         if not r["n"]:
-            print("还没有核对过的答案（或加 --confirmed 用已确认的读法）")
+            print(f"还没有核对过的答案（或加 --confirmed 用已确认的读法）{unread_note(r)}")
             return 0
-        print(f"Windows 识别 CER：{r['cer']}（{r['n']} 组、{r['chars']} 字、{r['edits']} 处编辑；逐组平均 {r['mean']}）")
+        print(f"Windows 识别 CER：{r['cer']}（{r['n']} 组、{r['chars']} 字、{r['edits']} 处编辑；逐组平均 {r['mean']}{unread_note(r)}）")
         for k, v in r["by"].items():
             if v["n"]:
                 print(f"  {k}：{v['cer']}（{v['n']} 组）")
@@ -684,4 +990,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except ValueError as e:  # --subs、--pick 给的东西对不上：说一句，不打一大串
+        sys.exit(f"没做成：{e}")

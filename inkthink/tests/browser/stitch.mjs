@@ -71,7 +71,9 @@ const wave = groups.find(g => g.red && g.n === 1 && g.bbox[2] - g.bbox[0] > 900)
 assert.ok(wave);
 assert.deepEqual(owner(wave).groups, [wave.id]);
 // 窗口内的线也会画出来，但分隔线本身不能占用一张局部图。
-assert.ok(p.tiles.every(t => !t.regions.includes(owner(wave).id) && !t.written?.includes(wave.id)));
+// 整页交按写字窗口挑局部图（W，2026-12-16）：分隔线和别的字写在同一个窗口里时，那张图的片名、「写 … 时」会带上它；
+// 只是不能有一张图只为它而挑（它是旧的红笔、不是这次要盖的组）。
+assert.ok(p.tiles.filter(t => t.file !== 'window.png').every(t => (t.written || t.groups).some(id => id !== wave.id)));
 T.ok('Isolated red divider does not claim a local image', true);
 
 const latest = groups.reduce((a, b) => a.t1 > b.t1 ? a : b);

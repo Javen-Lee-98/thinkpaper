@@ -1,0 +1,201 @@
+{
+ "v": 1,
+ "start": {
+  "target": "A",
+  "nb": "scratch",
+  "page": 0,
+  "level": "ask",
+  "groups": [
+   {
+    "id": "g1",
+    "t0": 1700000000000,
+    "t1": 1700000000160,
+    "bbox": [
+     87,
+     298,
+     113,
+     334
+    ],
+    "n": 2,
+    "erased": 0,
+    "erasedAt": null,
+    "revisit": false,
+    "red": true,
+    "inSel": true,
+    "ids": [
+     "s0a",
+     "s0b"
+    ]
+   },
+   {
+    "id": "g2",
+    "t0": 1700000001000,
+    "t1": 1700000001160,
+    "bbox": [
+     807,
+     298,
+     833,
+     334
+    ],
+    "n": 2,
+    "erased": 0,
+    "erasedAt": null,
+    "revisit": false,
+    "red": true,
+    "inSel": true,
+    "ids": [
+     "s1a",
+     "s1b"
+    ]
+   },
+   {
+    "id": "g3",
+    "t0": 1700000002000,
+    "t1": 1700000002160,
+    "bbox": [
+     1527,
+     298,
+     1553,
+     334
+    ],
+    "n": 2,
+    "erased": 0,
+    "erasedAt": null,
+    "revisit": false,
+    "red": true,
+    "inSel": true,
+    "ids": [
+     "s2a",
+     "s2b"
+    ]
+   },
+   {
+    "id": "g4",
+    "t0": 1700000003000,
+    "t1": 1700000003160,
+    "bbox": [
+     2247,
+     298,
+     2273,
+     334
+    ],
+    "n": 2,
+    "erased": 0,
+    "erasedAt": null,
+    "revisit": false,
+    "red": true,
+    "inSel": true,
+    "ids": [
+     "s3a",
+     "s3b"
+    ]
+   },
+   {
+    "id": "g5",
+    "t0": 1700000004000,
+    "t1": 1700000004160,
+    "bbox": [
+     2967,
+     298,
+     2993,
+     334
+    ],
+    "n": 2,
+    "erased": 0,
+    "erasedAt": null,
+    "revisit": false,
+    "red": true,
+    "inSel": true,
+    "ids": [
+     "s4a",
+     "s4b"
+    ]
+   },
+   {
+    "id": "g6",
+    "t0": 1700000005000,
+    "t1": 1700000005160,
+    "bbox": [
+     3687,
+     298,
+     3713,
+     334
+    ],
+    "n": 2,
+    "erased": 0,
+    "erasedAt": null,
+    "revisit": false,
+    "red": true,
+    "inSel": true,
+    "ids": [
+     "s5a",
+     "s5b"
+    ]
+   },
+   {
+    "id": "g7",
+    "t0": 1700000060000,
+    "t1": 1700000060760,
+    "bbox": [
+     2247,
+     398,
+     2343,
+     434
+    ],
+    "n": 6,
+    "erased": 0,
+    "erasedAt": null,
+    "revisit": false,
+    "red": true,
+    "inSel": true,
+    "ids": [
+     "q0a",
+     "q0b",
+     "q1a",
+     "q1b",
+     "q2a",
+     "q2b"
+    ]
+   }
+  ],
+  "now": 1700000065760,
+  "sel": {
+   "x0": 0,
+   "y0": 0,
+   "x1": 4000,
+   "y1": 640
+  },
+  "crop": {
+   "x0": 0,
+   "y0": 0,
+   "x1": 4000,
+   "y1": 640,
+   "scale": 0.3,
+   "w": 1200,
+   "h": 192
+  },
+  "page_size": {
+   "w": 1000,
+   "margin": 380,
+   "h": 1414
+  },
+  "include_process": true,
+  "prev_notes": [
+   "之前的批注"
+  ],
+  "page_key": "p0000",
+  "id": "<SUB>",
+  "snapshot": false,
+  "created": "<CREATED>",
+  "role": {
+   "page": "blank"
+  }
+ },
+ "reader": null,
+ "lang": "zh",
+ "label": "草稿本第 1 页（空白草稿纸）",
+ "baseline": [
+  0,
+  true
+ ]
+}

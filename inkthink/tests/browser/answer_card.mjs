@@ -399,7 +399,11 @@ const A15 = (await writes15(2)) || [];
 const q3 = bbox(m15a, 'g3'), k4 = bbox(m15a, 'g4');
 T.ok('没给 anchor：圈号在这一轮最后一句红笔问题 g3 的右端外侧、和它一样高，不在最后写的黑字 g4 旁边', A15.length === 2 && rightOf(A15[0], q3), [A15[0] && A15[0].at, q3, k4]);
 T.ok('anchor 写成 end：也算没指明，圈号也在 g3 那一行（让开前一个圈号，往右挪）', A15.length === 2 && Math.abs(A15[1].at[1] - mid(q3)) < 2 && A15[1].at[0] > A15[0].at[0], [A15[1] && A15[1].at, q3]);
-T.ok('这一轮交上去的红笔问题 g1、g3 都记成它回答了（照旧）', A15.length === 2 && A15[0].on.slice().sort().join() === m15a.groups[0].ids.concat(m15a.groups[2].ids).sort().join(), A15[0] && A15[0].on);
+// 2026-12-16 起（send-c）：答了哪道由服务判。g1、g3 两道都没答，带 fold 的长回答服务照收、不算答哪道：两条的 on 都是空的
+// （以前平板把这一轮交上去的红笔问题全记成它答的）。下一轮要的「g1、g3 回答过」改由两个分别指着它们的勾来答
+T.ok('两道都没答、没指明答哪道（带 fold）：不算答了哪道，on 是空的', A15.length === 2 && A15.every((a) => !(a.on || []).length), A15.map((a) => a.on));
+await T.post('/bridge/reply', { sid: 'S1', submission: s15a.id, items: [{ type: 'tick', anchor: 'g1' }, { type: 'tick', anchor: 'g3' }] });
+T.ok('（前提）指着 g1、g3 的两个勾落下了', await T.waitFor(`window.__ink.S.page.ai.filter((a) => a.type === 'tick').length === 2`, 10000));
 // 第二轮：只写了黑字 g5。g1、g3 上一轮答过了，这一轮没有红笔问题：放在最后写的那组 g5 旁边
 await write15(false, 590, 300);
 await T.tap('#check');

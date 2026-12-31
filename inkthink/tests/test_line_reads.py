@@ -104,7 +104,8 @@ class ReproTest(LineReadsBase):
         row, = self.app.load_submission(sid)["paragraphs"]
         self.assertEqual(row["text"], "第一行\n第二行")
         # 各行都没和别的组在同一行：照旧整组一行（M1 暂定，按行交齐的只在要和别的组合行时才拆开写）
-        self.assertIn("— [g1｜黑｜AI 读·未核] 第一行\n第二行", again)
+        self.assertEqual(row["status"], "AI 读·未核")
+        self.assertNotIn("第二行", again)  # 没核过的读法不写给 AI（2026-12-17 用户定）；出成什么样查 test_paragraphs
         self.assertNotIn("[g1:1", again)
 
 
@@ -136,7 +137,8 @@ class DeliveryTest(LineReadsBase):
         self.assertNotIn("g1", unread(again))
         row, = self.app.load_submission(sid)["paragraphs"]
         self.assertEqual(row["text"], "分式\n下一行")
-        self.assertIn("— [g1｜黑｜AI 读·未核] 分式\n下一行", again)
+        self.assertEqual(row["status"], "AI 读·未核")
+        self.assertNotIn("下一行", again)  # 没核过的读法不写给 AI（2026-12-17 用户定）；出成什么样查 test_paragraphs
         self.assertNotIn("[g1:1", again)
 
         # 旧分法的四条读法即使整组版本相同，也不能按旧行号算成已读。

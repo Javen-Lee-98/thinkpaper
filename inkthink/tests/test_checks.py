@@ -360,6 +360,9 @@ FAKE_REPO = {
     "inkthink/tests/test_tablet.py": "SCRIPT = Path(__file__).with_suffix('.mjs')\n",  # 不写脚本名字
     "inkthink/tests/test_install_sh.py": "",
     "install.sh": "echo hi\n",
+    ".claude/agents/guwen.md": "顾问\n",
+    ".claude/other.md": "?\n",
+    "inkthink/tests/test_guard.py": "",
     "inkthink/tests/test_sample.py": "DATA = 'fixtures/sample.json'\n",
     # 浏览器测试直接用到的：一个由 board.mjs 起的脚本（它导入 board_lib），一份由 grouping.mjs 读的样例；
     # 两个都另有单元测试提到它们（和真仓库一样），decoy.mjs 只提到名字相近的
@@ -456,6 +459,15 @@ class TestRelated(GitTest):
     def test_shell_script_runs_the_test_that_scans_all_of_them(self):
         picked = self.pick("install.sh")
         self.assertEqual((picked["unit"], picked["unknown"]), ({"test_install_sh.py"} | ALWAYS, []))
+
+    def test_agent_definition_runs_only_the_guard_test(self):
+        """.claude/agents 下的 .md（改了的、新加的、删了的）只挑 test_guard.py；.claude 下别的认不出的照旧全跑。"""
+        for name in ("guwen.md", "brand-new.md"):
+            with self.subTest(name=name):
+                picked = self.pick(".claude/agents/" + name)
+                self.assertEqual((picked["unit"], picked["browser"], picked["plugin"], picked["unknown"]),
+                                 ({"test_guard.py"} | ALWAYS, set(), False, []))
+        self.assertEqual(self.pick(".claude/other.md")["unit"], "all")
 
     def test_plugin_change_runs_plugin_and_tests_mentioning_it(self):
         picked = self.pick("inkpad-plugin/inkpad/x.ts")

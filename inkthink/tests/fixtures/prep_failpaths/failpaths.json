@@ -1,0 +1,3958 @@
+{
+ "doc_aside": {
+  "不注入": {
+   "抛": "没抛",
+   "HTTP": 200,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "inputs.json",
+     "label-strips.png",
+     "message.txt",
+     "meta.json",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "变了",
+   "调到": [
+    "App.card_images",
+    "App.corrections_for",
+    "App.load_page",
+    "App.mark_others",
+    "App.number_submitted_reads",
+    "App.owed_for",
+    "App.page_base",
+    "App.page_label",
+    "App.page_role",
+    "App.page_text",
+    "App.pending_read_fixes",
+    "App.record_owed",
+    "App.sent_records",
+    "App.submission_message",
+    "App.vocab_for",
+    "inksheet.sheet_pages",
+    "label_strips.render",
+    "pages.paint_submission_labels",
+    "pages.printed_mask",
+    "paragraphs.table",
+    "prompt.build_message",
+    "recognize.recognize_lang",
+    "red_runs.extend_answered",
+    "red_runs.lone_marks",
+    "relations.describe",
+    "submission.inputs_record",
+    "vocab.pick"
+   ]
+  },
+  "pages.render_page": "没调到",
+  "pages.paint_submission_labels": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "pages.printed_mask": {
+   "抛": "没抛",
+   "HTTP": 200,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "inputs.json",
+     "message.txt",
+     "meta.json",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "变了"
+  },
+  "pages.render_card": "没调到",
+  "stitch.plan": "没调到",
+  "stitch.w_tiles": "没调到",
+  "stitch.render": "没调到",
+  "stitch.render_window": "没调到",
+  "paragraphs.table": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "inksheet.sheet_pages": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "label_strips.render": {
+   "抛": "没抛",
+   "HTTP": 200,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "inputs.json",
+     "message.txt",
+     "meta.json",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "变了"
+  },
+  "relations.describe": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "label-strips.png",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "red_runs.extend_answered": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "red_runs.lone_marks": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "prompt.build_message": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "label-strips.png",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "prompt.build_scan_message": "没调到",
+  "vocab.pick": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "recognize.recognize_lang": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "submission.inputs_record": {
+   "抛": "没抛",
+   "HTTP": 200,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "label-strips.png",
+     "message.txt",
+     "meta.json",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "变了"
+  },
+  "App.page_base": {
+   "抛": "没抛",
+   "HTTP": 200,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "inputs.json",
+     "message.txt",
+     "meta.json",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "变了"
+  },
+  "App.page_text": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.page_role": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.page_label": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "label-strips.png",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.page_baselines": "没调到",
+  "App.load_page": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.vocab_for": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.owed_for": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.corrections_for": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "label-strips.png",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.pending_read_fixes": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "label-strips.png",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.card_images": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "label-strips.png",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.mark_others": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "label-strips.png",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.submission_message": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "label-strips.png",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.record_owed": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "label-strips.png",
+     "message.txt",
+     "meta.json",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.number_submitted_reads": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.sent_records": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  }
+ },
+ "doc_owed": {
+  "不注入": {
+   "抛": "没抛",
+   "HTTP": 200,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "inputs.json",
+     "message.txt",
+     "meta.json",
+     "sheet.png"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     1
+    ],
+    [
+     "x3",
+     0
+    ]
+   ],
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "变了",
+   "调到": [
+    "App.card_images",
+    "App.corrections_for",
+    "App.load_page",
+    "App.mark_others",
+    "App.number_submitted_reads",
+    "App.owed_for",
+    "App.page_base",
+    "App.page_baselines",
+    "App.page_label",
+    "App.page_role",
+    "App.page_text",
+    "App.pending_read_fixes",
+    "App.record_owed",
+    "App.sent_records",
+    "App.submission_message",
+    "App.vocab_for",
+    "inksheet.sheet_pages",
+    "pages.paint_submission_labels",
+    "pages.printed_mask",
+    "paragraphs.table",
+    "prompt.build_message",
+    "recognize.recognize_lang",
+    "red_runs.extend_answered",
+    "red_runs.lone_marks",
+    "relations.describe",
+    "submission.inputs_record",
+    "vocab.pick"
+   ]
+  },
+  "pages.render_page": "没调到",
+  "pages.paint_submission_labels": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     0
+    ]
+   ],
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "pages.printed_mask": {
+   "抛": "没抛",
+   "HTTP": 200,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "inputs.json",
+     "message.txt",
+     "meta.json",
+     "sheet.png"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     1
+    ],
+    [
+     "x3",
+     0
+    ]
+   ],
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "变了"
+  },
+  "pages.render_card": "没调到",
+  "stitch.plan": "没调到",
+  "stitch.w_tiles": "没调到",
+  "stitch.render": "没调到",
+  "stitch.render_window": "没调到",
+  "paragraphs.table": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     0
+    ]
+   ],
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "inksheet.sheet_pages": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     0
+    ]
+   ],
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "label_strips.render": "没调到",
+  "relations.describe": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     0
+    ]
+   ],
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "red_runs.extend_answered": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     0
+    ]
+   ],
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "red_runs.lone_marks": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     0
+    ]
+   ],
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "prompt.build_message": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     1
+    ]
+   ],
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "prompt.build_scan_message": "没调到",
+  "vocab.pick": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     0
+    ]
+   ],
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "recognize.recognize_lang": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     0
+    ]
+   ],
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "submission.inputs_record": {
+   "抛": "没抛",
+   "HTTP": 200,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "message.txt",
+     "meta.json",
+     "sheet.png"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     1
+    ],
+    [
+     "x3",
+     0
+    ]
+   ],
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "变了"
+  },
+  "App.page_base": {
+   "抛": "没抛",
+   "HTTP": 200,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "inputs.json",
+     "message.txt",
+     "meta.json",
+     "sheet.png"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     1
+    ],
+    [
+     "x3",
+     0
+    ]
+   ],
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "变了"
+  },
+  "App.page_text": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     0
+    ]
+   ],
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.page_role": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     0
+    ]
+   ],
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.page_label": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     1
+    ]
+   ],
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.page_baselines": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     0
+    ]
+   ],
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.load_page": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     0
+    ]
+   ],
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.vocab_for": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     0
+    ]
+   ],
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.owed_for": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     0
+    ]
+   ],
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.corrections_for": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     0
+    ]
+   ],
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.pending_read_fixes": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     0
+    ]
+   ],
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.card_images": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     0
+    ]
+   ],
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.mark_others": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     0
+    ]
+   ],
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.submission_message": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     1
+    ]
+   ],
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.record_owed": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "message.txt",
+     "meta.json",
+     "sheet.png"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     1
+    ]
+   ],
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.number_submitted_reads": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     0
+    ]
+   ],
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.sent_records": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": [
+    [
+     "x1",
+     0
+    ]
+   ],
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  }
+ },
+ "only": {
+  "不注入": {
+   "抛": "没抛",
+   "HTTP": 200,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "inputs.json",
+     "message.txt",
+     "meta.json",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变",
+   "调到": [
+    "App.corrections_for",
+    "App.load_page",
+    "App.mark_others",
+    "App.number_submitted_reads",
+    "App.owed_for",
+    "App.page_baselines",
+    "App.page_label",
+    "App.page_role",
+    "App.page_text",
+    "App.pending_read_fixes",
+    "App.record_owed",
+    "App.sent_records",
+    "App.submission_message",
+    "App.vocab_for",
+    "inksheet.sheet_pages",
+    "pages.paint_submission_labels",
+    "paragraphs.table",
+    "prompt.build_message",
+    "recognize.recognize_lang",
+    "red_runs.extend_answered",
+    "red_runs.lone_marks",
+    "relations.describe",
+    "stitch.plan",
+    "submission.inputs_record",
+    "vocab.pick"
+   ]
+  },
+  "pages.render_page": "没调到",
+  "pages.paint_submission_labels": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "pages.printed_mask": "没调到",
+  "pages.render_card": "没调到",
+  "stitch.plan": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "stitch.w_tiles": "没调到",
+  "stitch.render": "没调到",
+  "stitch.render_window": "没调到",
+  "paragraphs.table": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "inksheet.sheet_pages": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "label_strips.render": "没调到",
+  "relations.describe": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "red_runs.extend_answered": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "red_runs.lone_marks": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "prompt.build_message": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "prompt.build_scan_message": "没调到",
+  "vocab.pick": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "recognize.recognize_lang": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "submission.inputs_record": {
+   "抛": "没抛",
+   "HTTP": 200,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "message.txt",
+     "meta.json",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.page_base": "没调到",
+  "App.page_text": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.page_role": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.page_label": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.page_baselines": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.load_page": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.vocab_for": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.owed_for": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.corrections_for": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.pending_read_fixes": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.card_images": "没调到",
+  "App.mark_others": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.submission_message": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.record_owed": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "message.txt",
+     "meta.json",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.number_submitted_reads": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.sent_records": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  }
+ },
+ "send_all": {
+  "不注入": {
+   "抛": "没抛",
+   "HTTP": 200,
+   "交稿文件夹": [
+    [
+     "message.txt",
+     "meta.json",
+     "p001-sheet.png",
+     "p001.png",
+     "p002-sheet.png",
+     "p002.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    },
+    "p2": "没变"
+   },
+   "seen.json": "变了",
+   "调到": [
+    "App.card_images",
+    "App.corrections_for",
+    "App.load_page",
+    "App.number_submitted_reads",
+    "App.owed_for",
+    "App.page_base",
+    "App.page_baselines",
+    "App.page_label",
+    "App.page_role",
+    "App.page_text",
+    "App.pending_read_fixes",
+    "App.record_owed",
+    "App.sent_records",
+    "App.vocab_for",
+    "inksheet.sheet_pages",
+    "pages.paint_submission_labels",
+    "pages.render_page",
+    "paragraphs.table",
+    "prompt.build_scan_message",
+    "recognize.recognize_lang",
+    "red_runs.extend_answered",
+    "red_runs.lone_marks",
+    "relations.describe",
+    "vocab.pick"
+   ]
+  },
+  "pages.render_page": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    []
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    },
+    "p2": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "pages.paint_submission_labels": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    []
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    },
+    "p2": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "pages.printed_mask": "没调到",
+  "pages.render_card": "没调到",
+  "stitch.plan": "没调到",
+  "stitch.w_tiles": "没调到",
+  "stitch.render": "没调到",
+  "stitch.render_window": "没调到",
+  "paragraphs.table": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    []
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    },
+    "p2": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "inksheet.sheet_pages": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "p001.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    },
+    "p2": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "label_strips.render": "没调到",
+  "relations.describe": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "p001-sheet.png",
+     "p001.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    },
+    "p2": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "red_runs.extend_answered": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "p001.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    },
+    "p2": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "red_runs.lone_marks": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "p001-sheet.png",
+     "p001.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    },
+    "p2": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "prompt.build_message": "没调到",
+  "prompt.build_scan_message": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "p001-sheet.png",
+     "p001.png",
+     "p002-sheet.png",
+     "p002.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    },
+    "p2": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "vocab.pick": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "p001-sheet.png",
+     "p001.png",
+     "p002-sheet.png",
+     "p002.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    },
+    "p2": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "recognize.recognize_lang": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "p001-sheet.png",
+     "p001.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    },
+    "p2": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "submission.inputs_record": "没调到",
+  "App.page_base": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    []
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变",
+    "p2": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.page_text": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "p001-sheet.png",
+     "p001.png",
+     "p002-sheet.png",
+     "p002.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    },
+    "p2": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.page_role": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "p001-sheet.png",
+     "p001.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    },
+    "p2": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.page_label": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "p001-sheet.png",
+     "p001.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    },
+    "p2": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.page_baselines": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": "没建",
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变",
+    "p2": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.load_page": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": "没建",
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变",
+    "p2": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.vocab_for": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "p001-sheet.png",
+     "p001.png",
+     "p002-sheet.png",
+     "p002.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    },
+    "p2": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.owed_for": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "p001-sheet.png",
+     "p001.png",
+     "p002-sheet.png",
+     "p002.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    },
+    "p2": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.corrections_for": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "p001-sheet.png",
+     "p001.png",
+     "p002-sheet.png",
+     "p002.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    },
+    "p2": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.pending_read_fixes": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "p001-sheet.png",
+     "p001.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    },
+    "p2": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.card_images": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "p001-sheet.png",
+     "p001.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    },
+    "p2": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.mark_others": "没调到",
+  "App.submission_message": "没调到",
+  "App.record_owed": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "message.txt",
+     "meta.json",
+     "p001-sheet.png",
+     "p001.png",
+     "p002-sheet.png",
+     "p002.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    },
+    "p2": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.number_submitted_reads": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    []
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变",
+    "p2": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.sent_records": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "p001.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    },
+    "p2": "没变"
+   },
+   "seen.json": "没变"
+  }
+ },
+ "snapshot": {
+  "不注入": {
+   "抛": "没抛",
+   "HTTP": "直接调",
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "inputs.json",
+     "message.txt",
+     "meta.json",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变",
+   "调到": [
+    "App.corrections_for",
+    "App.load_page",
+    "App.mark_others",
+    "App.page_baselines",
+    "App.page_label",
+    "App.page_role",
+    "App.page_text",
+    "App.sent_records",
+    "App.submission_message",
+    "App.vocab_for",
+    "inksheet.sheet_pages",
+    "prompt.build_message",
+    "recognize.recognize_lang",
+    "red_runs.extend_answered",
+    "red_runs.lone_marks",
+    "relations.describe",
+    "stitch.plan",
+    "submission.inputs_record",
+    "vocab.pick"
+   ]
+  },
+  "pages.render_page": "没调到",
+  "pages.paint_submission_labels": "没调到",
+  "pages.printed_mask": "没调到",
+  "pages.render_card": "没调到",
+  "stitch.plan": {
+   "抛": "RuntimeError",
+   "HTTP": "直接调",
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "stitch.w_tiles": "没调到",
+  "stitch.render": "没调到",
+  "stitch.render_window": "没调到",
+  "paragraphs.table": "没调到",
+  "inksheet.sheet_pages": {
+   "抛": "RuntimeError",
+   "HTTP": "直接调",
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "label_strips.render": "没调到",
+  "relations.describe": {
+   "抛": "RuntimeError",
+   "HTTP": "直接调",
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "red_runs.extend_answered": {
+   "抛": "RuntimeError",
+   "HTTP": "直接调",
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "red_runs.lone_marks": {
+   "抛": "RuntimeError",
+   "HTTP": "直接调",
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "prompt.build_message": {
+   "抛": "RuntimeError",
+   "HTTP": "直接调",
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "prompt.build_scan_message": "没调到",
+  "vocab.pick": {
+   "抛": "RuntimeError",
+   "HTTP": "直接调",
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "recognize.recognize_lang": {
+   "抛": "RuntimeError",
+   "HTTP": "直接调",
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "submission.inputs_record": {
+   "抛": "没抛",
+   "HTTP": "直接调",
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "message.txt",
+     "meta.json",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.page_base": "没调到",
+  "App.page_text": {
+   "抛": "RuntimeError",
+   "HTTP": "直接调",
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.page_role": {
+   "抛": "RuntimeError",
+   "HTTP": "直接调",
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.page_label": {
+   "抛": "RuntimeError",
+   "HTTP": "直接调",
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.page_baselines": {
+   "抛": "RuntimeError",
+   "HTTP": "直接调",
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.load_page": {
+   "抛": "RuntimeError",
+   "HTTP": "直接调",
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.vocab_for": {
+   "抛": "RuntimeError",
+   "HTTP": "直接调",
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.owed_for": "没调到",
+  "App.corrections_for": {
+   "抛": "RuntimeError",
+   "HTTP": "直接调",
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.pending_read_fixes": "没调到",
+  "App.card_images": "没调到",
+  "App.mark_others": {
+   "抛": "RuntimeError",
+   "HTTP": "直接调",
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.submission_message": {
+   "抛": "RuntimeError",
+   "HTTP": "直接调",
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.record_owed": "没调到",
+  "App.number_submitted_reads": "没调到",
+  "App.sent_records": {
+   "抛": "RuntimeError",
+   "HTTP": "直接调",
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  }
+ },
+ "stitch_w": {
+  "不注入": {
+   "抛": "没抛",
+   "HTTP": 200,
+   "交稿文件夹": [
+    [
+     "card-1.png",
+     "crop.jpg",
+     "inputs.json",
+     "local-1.png",
+     "locator.png",
+     "message.txt",
+     "meta.json",
+     "overview.png",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "变了",
+   "调到": [
+    "App.card_images",
+    "App.corrections_for",
+    "App.load_page",
+    "App.mark_others",
+    "App.number_submitted_reads",
+    "App.owed_for",
+    "App.page_base",
+    "App.page_baselines",
+    "App.page_label",
+    "App.page_role",
+    "App.page_text",
+    "App.pending_read_fixes",
+    "App.record_owed",
+    "App.sent_records",
+    "App.submission_message",
+    "App.vocab_for",
+    "inksheet.sheet_pages",
+    "pages.paint_submission_labels",
+    "pages.render_card",
+    "pages.render_page",
+    "paragraphs.table",
+    "prompt.build_message",
+    "recognize.recognize_lang",
+    "red_runs.extend_answered",
+    "red_runs.lone_marks",
+    "relations.describe",
+    "stitch.plan",
+    "stitch.render",
+    "stitch.w_tiles",
+    "submission.inputs_record",
+    "vocab.pick"
+   ]
+  },
+  "pages.render_page": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "pages.paint_submission_labels": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "pages.printed_mask": "没调到",
+  "pages.render_card": {
+   "抛": "没抛",
+   "HTTP": 200,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "inputs.json",
+     "local-1.png",
+     "locator.png",
+     "message.txt",
+     "meta.json",
+     "overview.png",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "变了"
+  },
+  "stitch.plan": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "stitch.w_tiles": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "stitch.render": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "stitch.render_window": "没调到",
+  "paragraphs.table": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "inksheet.sheet_pages": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "label_strips.render": "没调到",
+  "relations.describe": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "card-1.png",
+     "crop.jpg",
+     "local-1.png",
+     "locator.png",
+     "overview.png",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "red_runs.extend_answered": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "red_runs.lone_marks": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "prompt.build_message": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "card-1.png",
+     "crop.jpg",
+     "local-1.png",
+     "locator.png",
+     "overview.png",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "prompt.build_scan_message": "没调到",
+  "vocab.pick": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "recognize.recognize_lang": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "submission.inputs_record": {
+   "抛": "没抛",
+   "HTTP": 200,
+   "交稿文件夹": [
+    [
+     "card-1.png",
+     "crop.jpg",
+     "local-1.png",
+     "locator.png",
+     "message.txt",
+     "meta.json",
+     "overview.png",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "变了"
+  },
+  "App.page_base": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.page_text": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.page_role": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.page_label": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "card-1.png",
+     "crop.jpg",
+     "local-1.png",
+     "locator.png",
+     "overview.png",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.page_baselines": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.load_page": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.vocab_for": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.owed_for": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.corrections_for": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "card-1.png",
+     "crop.jpg",
+     "local-1.png",
+     "locator.png",
+     "overview.png",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.pending_read_fixes": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "card-1.png",
+     "crop.jpg",
+     "local-1.png",
+     "locator.png",
+     "overview.png",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.card_images": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "local-1.png",
+     "locator.png",
+     "overview.png",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.mark_others": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "card-1.png",
+     "crop.jpg",
+     "local-1.png",
+     "locator.png",
+     "overview.png",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.submission_message": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "card-1.png",
+     "crop.jpg",
+     "local-1.png",
+     "locator.png",
+     "overview.png",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.record_owed": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "card-1.png",
+     "crop.jpg",
+     "local-1.png",
+     "locator.png",
+     "message.txt",
+     "meta.json",
+     "overview.png",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.number_submitted_reads": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.sent_records": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  }
+ },
+ "window": {
+  "不注入": {
+   "抛": "没抛",
+   "HTTP": 200,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "inputs.json",
+     "message.txt",
+     "meta.json",
+     "sheet.png",
+     "window.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "变了",
+   "调到": [
+    "App.card_images",
+    "App.corrections_for",
+    "App.load_page",
+    "App.mark_others",
+    "App.number_submitted_reads",
+    "App.owed_for",
+    "App.page_base",
+    "App.page_baselines",
+    "App.page_label",
+    "App.page_role",
+    "App.page_text",
+    "App.pending_read_fixes",
+    "App.record_owed",
+    "App.sent_records",
+    "App.submission_message",
+    "App.vocab_for",
+    "inksheet.sheet_pages",
+    "pages.paint_submission_labels",
+    "pages.render_page",
+    "paragraphs.table",
+    "prompt.build_message",
+    "recognize.recognize_lang",
+    "red_runs.extend_answered",
+    "red_runs.lone_marks",
+    "relations.describe",
+    "stitch.plan",
+    "stitch.render_window",
+    "submission.inputs_record",
+    "vocab.pick"
+   ]
+  },
+  "pages.render_page": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "pages.paint_submission_labels": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "pages.printed_mask": "没调到",
+  "pages.render_card": "没调到",
+  "stitch.plan": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "stitch.w_tiles": "没调到",
+  "stitch.render": "没调到",
+  "stitch.render_window": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "paragraphs.table": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "inksheet.sheet_pages": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "window.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "label_strips.render": "没调到",
+  "relations.describe": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png",
+     "window.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "red_runs.extend_answered": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "red_runs.lone_marks": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png",
+     "window.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "prompt.build_message": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png",
+     "window.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "prompt.build_scan_message": "没调到",
+  "vocab.pick": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "recognize.recognize_lang": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png",
+     "window.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "submission.inputs_record": {
+   "抛": "没抛",
+   "HTTP": 200,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "message.txt",
+     "meta.json",
+     "sheet.png",
+     "window.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "变了"
+  },
+  "App.page_base": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.page_text": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.page_role": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.page_label": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png",
+     "window.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.page_baselines": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.load_page": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.vocab_for": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.owed_for": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.corrections_for": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png",
+     "window.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.pending_read_fixes": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png",
+     "window.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.card_images": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png",
+     "window.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.mark_others": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png",
+     "window.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.submission_message": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "sheet.png",
+     "window.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.record_owed": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg",
+     "message.txt",
+     "meta.json",
+     "sheet.png",
+     "window.png"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  },
+  "App.number_submitted_reads": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": "没变"
+   },
+   "seen.json": "没变"
+  },
+  "App.sent_records": {
+   "抛": "RuntimeError",
+   "HTTP": 500,
+   "交稿文件夹": [
+    [
+     "crop.jpg"
+    ]
+   ],
+   "owed": "没有",
+   "页面文件": {
+    "p1": {
+     "变了": true,
+     "reads 多了": [
+      "pid"
+     ]
+    }
+   },
+   "seen.json": "没变"
+  }
+ }
+}

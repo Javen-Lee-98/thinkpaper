@@ -468,7 +468,8 @@ T.ok('往右下拖过了头：停在纸的右边、下边（夹在纸内）', bb
 await drag([bb[0] + 20, (bb[1] + bb[3]) / 2], -330, -560);
 bb = ptsBox([byId(await strokesNow(), bk)]);
 T.ok('往左上拖过了头：停在纸的左边、上边', bb[0] >= G.X0 - 0.06 && bb[1] >= G.Y0 - 0.06 && bb[0] < G.X0 + 1 && bb[1] < G.Y0 + 1, [bb, G]);
-// Claude 在书页上回两条短批注（排在右边一栏）和一条起点指着别处的箭头（起点的组号对不上：落在整页上、不记笔迹，和指着印刷文字一样不动）。
+// Claude 在书页上回两条短批注（排在右边一栏）和一条起点指着别处的箭头（起点没给组号：落在整页上、不记笔迹，和指着印刷文字一样不动；
+// 以前这里写的是对不上的组号 g99，2026-12-16 起服务不收组号不存在的那一条，send-c）。
 // 页边的短批注留在栏里，只跟着上下走（2026-11-17；原来整条平移，往左拖压到印刷的字上，往右拖它先顶到纸边、笔迹拖不动）
 await T.tool('pen');
 await T.pen(scribble(250, 800, 150));
@@ -478,7 +479,7 @@ const subB = await T.waitSub('S1'), metaB = subB && T.metaOf(subB);
 const gB1 = metaB && metaB.groups.find((g) => g.ids.includes(bk)), gB2 = metaB && metaB.groups.find((g) => g.ids.includes(bk2));
 T.ok('（前提）书上的两笔交上去了，各是一组', Boolean(gB1 && gB2) && gB1.id !== gB2.id, metaB && metaB.groups.map((g) => [g.id, g.ids]));
 await T.post('/bridge/reply', { sid: 'S1', submission: subB.id, items: [{ type: 'note', anchor: gB1.id, text: '文档页上的批注' },
-  { type: 'note', anchor: gB2.id, text: '第二条批注' }, { type: 'arrow', from: 'g99', to: gB1.id, text: '从别处' }] });
+  { type: 'note', anchor: gB2.id, text: '第二条批注' }, { type: 'arrow', to: gB1.id, text: '从别处' }] });
 const landedB = await T.waitFor(`window.__ink.S.page.ai.length === 3 && window.__ink.S.M > 0`, 10000);
 await js(`(() => { window.__written = false; window.__ink.S.aiQueue.then(() => { window.__written = true; }); })()`);
 const writtenB = landedB && (await T.waitFor('window.__written', 20000));

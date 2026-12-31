@@ -86,7 +86,7 @@ const last = items.slice(-2);
 T.ok('列表最下面隔开一项「不发给 AI（只在本地）」，现在没选它', last[0].cls === 'tp-sep' && last[1].id === 'tpLocal' && last[1].text === '不发给 AI（只在本地）' && !last[1].on, last);
 await T.tap('#targetPickList button[data-sid=S1]');
 const row3 = (await T.visible('#actTarget')) ? await T.text('#actTarget') : '';
-T.ok('选 proj-a：面板收起，那一行改成 proj-a，电脑上也改了', !(await T.visible('#targetPick')) && row3.includes('这本发往：proj-a') && (await bound()) === 'S1'
+T.ok('选 proj-a：面板收起，那一行改成 proj-a，电脑上也改了', !(await T.visible('#targetPick')) && row3.includes('这本发往：Claude proj-a') && (await bound()) === 'S1'
   && savedTarget('scratch') === 'S1', [row3, savedTarget('scratch')]);
 await drawer(false);
 const r3 = await checkTo();
@@ -103,7 +103,7 @@ const r4 = await pickTo('S2');
 T.ok('读书笔记第一次点「AI」先问，选了 proj-b 才发给它，记在它自己名下；草稿本记的还是 proj-a', r4.up && r4.before === '' && r4.to === 'S2'
   && savedTarget(padDir) === 'S2' && savedTarget('scratch') === 'S1', [r4, savedTarget(padDir), savedTarget('scratch')]);
 const back = await openNb('草稿本');
-T.ok('回到草稿本：「这本发往」还是 proj-a', back === 'scratch' && (await bound()) === 'S1' && (await targetRow()).includes('这本发往：proj-a'), [back, await T.text('#actTarget')]);
+T.ok('回到草稿本：「这本发往」还是 proj-a', back === 'scratch' && (await bound()) === 'S1' && (await targetRow()).includes('这本发往：Claude proj-a'), [back, await T.text('#actTarget')]);
 y = 420;
 const r5 = await checkTo();
 T.ok('两本各发各的：草稿本的发给 proj-a', r5 === 'S1', r5);
@@ -113,7 +113,7 @@ const cl = await T.post('/bridge/claim', { sid: 'S3' });
 const moved = await T.waitFor(`(window.__ink.S.nb.target || {}).sid === 'S3'`);
 const st = await T.get('/bridge/status?sid=S3'); // 这里面有访问码：只取要看的两项，不整个打印
 T.ok('/ink here：平板不用刷新，草稿本就改发 proj-c（电脑上也改了，插件那边也看得到）', cl.ok === true && moved && savedTarget('scratch') === 'S3'
-  && st.isTarget === true && st.targetNb === '草稿本' && (await targetRow()).includes('这本发往：proj-c'),
+  && st.isTarget === true && st.targetNb === '草稿本' && (await targetRow()).includes('这本发往：Claude proj-c'),
   { moved, saved: savedTarget('scratch'), isTarget: st.isTarget, targetNb: st.targetNb });
 T.ok('没开着的读书笔记不受影响，还是发往 proj-b', savedTarget(padDir) === 'S2', savedTarget(padDir));
 const r6 = await checkTo();
@@ -203,7 +203,7 @@ await T.tap('#targetPickList button[data-sid=S2]');
 const unlocked = await T.waitFor(`window.__ink.S.nb.local === false`), tip8 = await toastText();
 const after8 = { row: await T.text('#actTarget'), rows: await nbRows(), bound: await bound() };
 T.ok('只在本地时在列表里选 proj-b：取消只在本地、改发 proj-b，电脑上也改了', unlocked && tip8.includes('《草稿本》可以发给 AI 了') && setting('scratch').local === false
-  && savedTarget('scratch') === 'S2' && after8.bound === 'S2' && after8.row.includes('这本发往：proj-b') && !after8.rows.some((r) => r.tag), [tip8, after8]);
+  && savedTarget('scratch') === 'S2' && after8.bound === 'S2' && after8.row.includes('这本发往：Claude proj-b') && !after8.rows.some((r) => r.tag), [tip8, after8]);
 await drawer(false);
 const btn8 = await T.evalJS(`(() => { const b = document.querySelector('#check'); return { text: b.textContent, locked: b.classList.contains('locked') }; })()`);
 // 第 6 步交给 proj-a 的那一轮还没走完（测试里没人报下一步）：不再灰着带锁，接着显示那一轮的「已发送」

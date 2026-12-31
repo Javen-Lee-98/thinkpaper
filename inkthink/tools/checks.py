@@ -301,6 +301,9 @@ PLUGIN_DIR = "inkpad-plugin/"
 ALWAYS_UNIT = ("test_repo_hygiene.py", "test_make_release.py")
 # 按后缀把仓库里一类文件全扫一遍的测试：改了这类文件就跑（test_install_sh 查仓库根和 .github/scripts 下所有 .sh）
 SUFFIX_SCANNERS = {".sh": "test_install_sh.py"}
+# 子代理的定义文件（.claude/agents/*.md）：名字没有哪个 .py 提到，只有管子代理的这份测试查它们（2026-12-22）
+AGENTS_DIR = ".claude/agents/"
+AGENTS_TEST = "test_guard.py"
 # 浏览器测试起的 Python：这几个和它们直接间接导入的模块改了，浏览器测试全跑
 BROWSER_ROOTS = ("inkthink/server.py", "inkthink/tests/make_test_cert.py")
 BROWSER_ALL = ("inkthink/tests/browser_lib.mjs", "inkthink/tests/run_browser.mjs")
@@ -497,6 +500,8 @@ def pick(repo, files):
         scanner = SUFFIX_SCANNERS.get(PurePosixPath(f).suffix.lower())
         if scanner:
             reach.add(TESTS_DIR + scanner)
+        if f.startswith(AGENTS_DIR) and f.endswith(".md"):
+            reach.add(TESTS_DIR + AGENTS_TEST)
         found = {PurePosixPath(g).name for g in reach if is_unit_test(g) and (repo / g).is_file()}
         if found:
             unit |= found

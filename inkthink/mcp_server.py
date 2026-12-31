@@ -18,10 +18,12 @@
 
 import argparse
 import base64
+import http.client
 import json
 import os
 import re
 import shutil
+import socket
 import string
 import subprocess
 import sys
@@ -118,23 +120,38 @@ RULES_SEP = "\n\n———— 以下是这次交来的 ————\n\n"
 CONNECT_CHECKING = "还在检查 Codex 能否自动提醒。交页后若没反应，请说「看草稿纸」。"
 CONNECT_NO_CLI = "找不到可用的 Codex 命令行。请检查路径和版本（至少 0.149），重开连接。也可以交页后说「看草稿纸」。"
 LANGUAGE_BAD = "language 只能是 en 或 zh"  # 2026-12-14 改成中文（fccd808 原是英文句子，中文对话也看到英文）
-STATUS_FAILED = "没能查到草稿纸的连接状态。"
-REPLY_FAILED = "没写成：{error}"
+STATUS_FAILED = "没能查到草稿纸的连接状态。过一会儿再调一次 ink_connect。"
+# 工具没办成时的话（2026-12-15「工具回话说清楚」；插件 register.tsx、agybridge 里同一个意思、同样的字，测试守着）：
+# X_FAILED：服务回了整句报错、没带 unsure（服务保证这次什么都没动）——先说这次什么没发生，再接 {error}（服务的整句），再接这件工具的安全下一步。
+# X_UNSURE + X_CHECK：服务带了 unsure，或回话断了、看不懂——说不准做到哪一步，先查再决定，不原样重发。
+# 超时：TIMEOUT + X_CHECK。连不上（请求没发出去）：OFFLINE，照旧。{error} 由 Tools.failed 补上句末的标点。
+REPLY_FAILED = "没写成，这次的东西都没写到纸上：{error}改好出错的地方再写一次；写不成就把回答写在对话里。"
+REPLY_UNSURE = "这次写回做到哪一步说不准：{error}"
+REPLY_CHECK = "先用 ink_snapshot 或 ink_scan 看纸上写上了没有，确认没写上再写，别原样重发。"
 REPLY_DONE = "已写到草稿纸：{page}，共 {count} 条{later}"
 REPLY_LATER = "（平板现在没打开草稿纸，下次打开那一页时会出现）"
 NO_PATH = "缺少 path"
-SHOW_FAILED = "没推送成：{error}"
+SHOW_FAILED = "没推送成，平板上没有多出这一页：{error}改好再推一次；推不成就在对话里告诉用户。"
+SHOW_UNSURE = "这次推送做到哪一步说不准：{error}"
+SHOW_CHECK = "先问用户平板上推送的那本里有没有多出这一页，没有再推，别原样重发。"
 PUSH_BOOK = "推送"  # 服务没回本子名时说成哪一本（推送本子没有文件夹时的名字）
 SHOW_LATER = "平板上会弹出提示"
 SHOW_LATER_OFFLINE = "平板现在没打开草稿纸，打开后在「{book}」那本里"
 SHOW_DONE = "已推到平板：「{title}」（「{book}」第 {no} 页），{later}。用户圈画后点「AI」交回来，用 ink_wait 收。"
-IMPORT_FAILED = "没导入成：{error}"
+IMPORT_FAILED = "没导入成，平板上的本子没有变：{error}改好再导入一次；导入不成就在对话里告诉用户。"
+IMPORT_UNSURE = "这次导入做到哪一步说不准：{error}"
+IMPORT_CHECK = "先问用户平板左上角的本子列表里有没有这本、是不是新的版本，再决定要不要重新导入，别原样重发。"
 IMPORT_LATER_OFFLINE = "平板现在没打开草稿纸，打开后在左上角的本子列表里"
 IMPORT_UPDATED = "已原地更新《{title}》（共 {pages} 页，用户的手写保留）：{updated}。平板上改过的页会标出改动处，可对比旧版。{remind}"
 IMPORT_DONE = "已导入：《{title}》，共 {pages} 页，{later}。"
-FETCH_FAILED = "没取到：{error}"
+FETCH_FAILED = "没取到：{error}可以过一会儿再取一次；取不到就在对话里告诉用户没看到。"
+FETCH_UNSURE = "没取到，这次做到哪一步说不准：{error}"
+# 整本检测做完时把页记成看过了（server.py App.scan 末尾的 mark_seen）：回话丢了再带 only_new 取，会把这些页漏掉
+FETCH_CHECK = "取页不改纸上的东西，可以过一会儿再取一次（整本检测这次可能已经把页记成看过了，再取时别带 only_new）；取不到就在对话里告诉用户没看到。"
 NO_QUESTIONS = "缺少 questions"
-CONFIRM_FAILED = "没问成：{error}"
+CONFIRM_FAILED = "没问成，确认卡片没有发出去：{error}可以改用笔迹编号 anchor 再问，或者直接在对话里问用户。"
+CONFIRM_UNSURE = "确认卡片发没发出去说不准：{error}"
+CONFIRM_CHECK = "先在对话里问用户平板上有没有出现这张卡片：出现了就等他在卡片上答，没出现再问，别原样重发。"
 CONFIRM_OFFLINE = "平板现在没打开草稿纸：确认卡片已经留在那一页，用户打开后回答会出现在 ink_wait 等到的结果里。"
 CONFIRM_WAIT_FAILED = "没等到回答：{error}。先按你的理解继续，并在回复里标明哪处是推测的。"
 CARD_WAIT_FAILED = "没等到回答（{error}）。{pending}"
@@ -142,13 +159,21 @@ EDIT_WAIT_FAILED = "没等到用户选（{error}）。{pending}"
 ASK_NEED_ONE = "要给 question（要用户回答的一句话）或 result（纸上放不下的结果）"
 ASK_ONLY_ONE = "question 和 result 只给一个：问问题和给结果分两张卡片"
 ASK_TOO_MANY = "options 最多 4 个"
-ASK_FAILED = "没发成：{error}"
+ASK_FAILED = "没发成，卡片没有发出去：{error}改在对话里问用户；要给的是结果，就直接写在对话里。"
+ASK_UNSURE = "卡片发没发出去说不准：{error}"
+ASK_CHECK = "先在对话里问用户平板上有没有出现这张卡片：出现了就等他在卡片上答，没出现再改在对话里问，别原样重发。"
 ASK_OFFLINE = "平板现在没打开草稿纸，卡片没发出去：改在对话里问用户。"
 RESULT_OFFLINE = "平板现在没打开草稿纸，卡片没发出去：把结果直接写在对话里。"
 RESULT_SHOWN = "结果卡片已经显示在平板顶上，用户看完点「知道了」它就消失；不用等。"
 EDIT_NO_PATH = "缺少 path（要改的那个原文件）"
 EDIT_BAD_MODE = "mode 只能是 overwrite（覆盖原文件）或 saveas（另存一份）；不知道用户要哪种就不填，在平板上问"
-EDIT_FAILED = "没办成：{error}"
+EDIT_FAILED = "没办成，原文件没动：{error}先别改这个文件；能改正的改了再调一次 ink_edit，不然告诉用户没办成。"
+EDIT_UNSURE = "这次做到哪一步说不准（可能已经留了底，或另存了一份）：{error}"
+EDIT_CHECK = "先别改这个文件，也别原样再调一次 ink_edit；把这件事告诉用户，问他怎么办。"
+# 客户端自己没拿到服务的整句时（Bridge.call 的 kind）：超时（发出去了、等回话超时）、回话断了或看不懂；等卡片回答的那几处连不上、超时、断了
+TIMEOUT = "草稿纸服务在运行，但等了 {n} 秒还没回话：这次可能还在做，也可能已经做完了。"
+BAD_REPLY = "草稿纸服务的回话不完整或看不懂。"
+WAIT_LOST = "和草稿纸服务的连接断了，它可能停了、正在重启，或者太忙没回话"  # 填进 CONFIRM_WAIT_FAILED 这几句的 {error}，句末不带标点
 IMG_TOO_BIG = "太大（{mb:.1f} MB）"
 IMG_ENOUGH = "这次附的图已经够多"
 DROPPED_HEAD = "\n\n（下面 {n} 张图没有附在结果里：能读本机文件的，按路径读；读不了的，在对话里告诉用户哪几张没看到。）\n"
@@ -232,26 +257,47 @@ EN = {
                          "please say \"check ThinkPaper\"."),
     "CONNECT_NO_CLI": ("No usable Codex command line was found. Please check its path and version (at least 0.149) "
                        "and reopen the connection. You can also say \"check ThinkPaper\" after sending a page."),
-    "STATUS_FAILED": "Could not get the ThinkPaper connection status.",
-    "REPLY_FAILED": "Not written: {error}",
+    "STATUS_FAILED": "Could not get the ThinkPaper connection status. Call ink_connect again in a moment.",
+    "REPLY_FAILED": ("Not written; nothing from this call went onto the page: {error} Fix what went wrong and write again; "
+                     "if that does not work, put the answer in the session."),
+    "REPLY_UNSURE": "Not sure how far this write-back got: {error}",
+    "REPLY_CHECK": ("First use ink_snapshot or ink_scan to see whether it is on the page, and write again only if it is not; "
+                    "do not just resend the same call."),
     "REPLY_DONE": "Written to ThinkPaper: {page}, {count} items{later}",
     "REPLY_LATER": " (ThinkPaper is not open on the tablet now; they will appear the next time that page is opened)",
     "NO_PATH": "path is missing",
-    "SHOW_FAILED": "Not pushed: {error}",
+    "SHOW_FAILED": ("Not pushed; no page was added on the tablet: {error} Fix it and push again; if that does not work, "
+                    "tell the user in the session."),
+    "SHOW_UNSURE": "Not sure how far this push got: {error}",
+    "SHOW_CHECK": ("First ask the user whether the page showed up in the pushed notebook on the tablet, and push again only "
+                   "if it did not; do not just resend the same call."),
     "PUSH_BOOK": "Pushed",
     "SHOW_LATER": "a notice will pop up on the tablet",
     "SHOW_LATER_OFFLINE": "ThinkPaper is not open on the tablet now; once it is opened, the page is in the notebook \"{book}\"",
     "SHOW_DONE": ("Pushed to the tablet: \"{title}\" (page {no} of \"{book}\"); {later}. After the user marks it up and "
                   "taps AI to send it back, receive it with ink_wait."),
-    "IMPORT_FAILED": "Not imported: {error}",
+    "IMPORT_FAILED": ("Not imported; the notebooks on the tablet did not change: {error} Fix it and import again; if that "
+                      "does not work, tell the user in the session."),
+    "IMPORT_UNSURE": "Not sure how far this import got: {error}",
+    "IMPORT_CHECK": ("First ask the user whether the notebook list at the top left of the tablet has this notebook in its new "
+                     "version, then decide whether to import again; do not just resend the same call."),
     "IMPORT_LATER_OFFLINE": "ThinkPaper is not open on the tablet now; once it is opened, it is in the notebook list at the top left",
     "IMPORT_UPDATED": ("Updated \"{title}\" in place ({pages} pages; the user's handwriting is kept): {updated}. "
                        "On the tablet, changed pages show where the changes are, and can be compared with the old "
                        "version.{remind}"),
     "IMPORT_DONE": "Imported: \"{title}\", {pages} pages; {later}.",
-    "FETCH_FAILED": "Could not get it: {error}",
+    "FETCH_FAILED": ("Could not get it: {error} You can try again in a moment; if that does not work, tell the user in the "
+                     "session that you could not see it."),
+    "FETCH_UNSURE": "Could not get it, and not sure how far it got: {error}",
+    "FETCH_CHECK": ("Getting pages changes nothing on the page, so you can try again in a moment (ink_scan may already have "
+                    "marked the pages as seen, so leave out only_new next time); if that does not work, tell the user in "
+                    "the session that you could not see it."),
     "NO_QUESTIONS": "questions is missing",
-    "CONFIRM_FAILED": "Could not ask: {error}",
+    "CONFIRM_FAILED": ("Could not ask; the confirmation card was not sent: {error} You can ask again with a group number as "
+                       "anchor, or just ask the user in the session."),
+    "CONFIRM_UNSURE": "Not sure whether the confirmation card was sent: {error}",
+    "CONFIRM_CHECK": ("First ask the user in the session whether this card showed up on the tablet: if it did, wait for the "
+                      "answer on the card; if not, ask again; do not just resend the same call."),
     "CONFIRM_OFFLINE": ("ThinkPaper is not open on the tablet now: the confirmation card stays on that page, and once the user "
                         "opens it, the answer will show up in a result that ink_wait gets."),
     "CONFIRM_WAIT_FAILED": ("No answer came: {error}. Go on with your own understanding for now, and mark in your reply which "
@@ -261,7 +307,11 @@ EN = {
     "ASK_NEED_ONE": "Give question (one sentence for the user to answer) or result (a result that does not fit on the page)",
     "ASK_ONLY_ONE": "Give only one of question and result: a question and a result go on two separate cards",
     "ASK_TOO_MANY": "options can have at most 4 items",
-    "ASK_FAILED": "Not sent: {error}",
+    "ASK_FAILED": ("Not sent; the card did not go out: {error} Ask the user in the session instead; if it was a result, "
+                   "write it directly in the session."),
+    "ASK_UNSURE": "Not sure whether the card was sent: {error}",
+    "ASK_CHECK": ("First ask the user in the session whether this card showed up on the tablet: if it did, wait for the answer "
+                  "on the card; if not, ask in the session instead; do not just resend the same call."),
     "ASK_OFFLINE": "ThinkPaper is not open on the tablet now, so the card was not sent: ask the user in the session instead.",
     "RESULT_OFFLINE": "ThinkPaper is not open on the tablet now, so the card was not sent: write the result directly in the session.",
     "RESULT_SHOWN": ("The result card is now shown at the top of the tablet; it disappears once the user reads it and taps Got it. "
@@ -269,7 +319,16 @@ EN = {
     "EDIT_NO_PATH": "path is missing (the original file to change)",
     "EDIT_BAD_MODE": ("mode can only be overwrite (overwrite the original file) or saveas (save a copy); if you do not know "
                       "which one the user wants, leave it out and ask on the tablet"),
-    "EDIT_FAILED": "Not done: {error}",
+    "EDIT_FAILED": ("Not done; the original file was not touched: {error} Do not change this file yet; if you can fix the "
+                    "problem, call ink_edit again, otherwise tell the user it was not done."),
+    "EDIT_UNSURE": "Not sure how far this got (a backup may already have been made, or a copy saved): {error}",
+    "EDIT_CHECK": ("Do not change this file yet, and do not just call ink_edit again the same way; tell the user what "
+                   "happened and ask what to do."),
+    "TIMEOUT": ("The ThinkPaper server is running but has not answered after {n} seconds: this call may still be in progress, "
+                "or may already be done."),
+    "BAD_REPLY": "The reply from the ThinkPaper server was incomplete or unreadable.",
+    "WAIT_LOST": ("the connection to the ThinkPaper server was lost; it may have stopped, be restarting, or be too busy "
+                  "to answer"),
     "IMG_TOO_BIG": "too large ({mb:.1f} MB)",
     "IMG_ENOUGH": "enough images are already attached this time",
     "DROPPED_HEAD": ("\n\n(The {n} images below are not attached to the result: if you can read local files, read them by path; "
@@ -342,6 +401,18 @@ def joined(parts, lang="zh"):
     for p in parts:
         out = p if not out else (out + p if out[-1].isspace() or p[0].isspace() else out + " " + p)
     return out
+
+
+def full_stop(text, lang="zh"):
+    """服务的那句报错句末没有标点时补一个（中文「。」、英文「.」），后面好接下一步（2026-12-15）。"""
+    t = str(text or "").rstrip()
+    return t if not t or t[-1] in "。！？.!?" else t + ("." if lang == "en" else "。")
+
+
+def no_stop(text):
+    """去掉句末的一个标点：填进自己接「。」「）。」的那几句（CONFIRM_WAIT_FAILED 这几句）时不出两个句号（2026-12-15）。"""
+    t = str(text or "").rstrip()
+    return t[:-1] if t and t[-1] in "。！？.!?" else t
 
 
 def log(msg):
@@ -535,8 +606,15 @@ ABS_PATH = re.compile(r"^([a-zA-Z]:[\\/]|[\\/]{2}|/)")
 # ---------------------------------------------------------------- 和草稿纸服务说话
 
 class Reply:
-    def __init__(self, ok, data=None, error="", offline=False):
-        self.ok, self.data, self.error, self.offline = ok, data or {}, error, offline
+    """一次 /bridge/* 的结果。没办成时（2026-12-15 分开）：
+    error 是服务回的整句（给 AI 看的，已按对话语言），unsure 是服务说不准这次做到了哪一步；
+    服务的整句没拿到时 error 是空的，kind 说是哪一种：down 请求没发出去（连不上、被拒；offline 也是真）、
+    timeout 发出去了、等了 waited 秒没回话、odd 回话断了或看不懂。异常原文只进日志（log），不放进这里。"""
+
+    def __init__(self, ok, data=None, error="", offline=False, kind="", unsure=False, waited=0.0):
+        self.ok, self.data, self.error, self.offline = ok, data or {}, error, offline or kind == "down"
+        self.kind = "down" if offline else kind
+        self.unsure, self.waited = unsure, waited
 
 
 class Offline(Exception):
@@ -559,25 +637,46 @@ class Bridge:
         req = urllib.request.Request(self.base + path, data=data, method=method)
         if data is not None:
             req.add_header("Content-Type", "application/json")
+        where = f"{method} {path.split('?')[0]}"
         try:
             with self.opener.open(req, timeout=timeout) as r:
-                return Reply(True, parse_json(r.read()))
+                raw = r.read()
         except urllib.error.HTTPError as e:
             try:
-                d = parse_json(e.read())
-            except OSError:
-                d = {}
-            return Reply(False, d, str(d.get("error") or f"HTTP {e.code}"))
-        except (urllib.error.URLError, OSError, ValueError) as e:  # 连不上、被拒、超时
-            return Reply(False, {}, str(getattr(e, "reason", e)), offline=True)
+                raw = e.read()
+            except (OSError, http.client.HTTPException):
+                raw = b""
+            d = parse_json(raw)
+            if isinstance(d.get("error"), str) and d["error"].strip():  # 服务的整句（不带原文，见 server.py 的出错口）
+                return Reply(False, d, d["error"], unsure=d.get("unsure") is True)
+            log(f"{where}：服务回了 HTTP {e.code}，里面没有能给 AI 的那句")
+            return Reply(False, d, kind="odd")
+        except urllib.error.URLError:
+            # urllib 只把连接、发请求时的错包成 URLError（读回话时的超时、断开原样抛出，在下面）：连不上、被拒、连接超时，
+            # 都是请求没送到服务（原文不记，报到的线程 set_online 记一笔）
+            return Reply(False, offline=True)
+        except (TimeoutError, socket.timeout) as e:  # 发出去了，等回话超时：服务可能还在做，也可能做完了
+            log(f"{where}：等了 {timeout:g} 秒超时（{type(e).__name__}: {e}）")
+            return Reply(False, kind="timeout", waited=timeout)
+        except (OSError, http.client.HTTPException) as e:  # 发出去了，回话断了或不像 HTTP
+            log(f"{where}：回话断了或看不懂（{type(e).__name__}: {e}）")
+            return Reply(False, kind="odd")
+        except ValueError:  # 地址不对，请求没发出去
+            return Reply(False, offline=True)
+        d = parse_json(raw, strict=True)
+        if d is None:
+            log(f"{where}：回的不是 JSON（{raw[:200]!r}）")
+            return Reply(False, kind="odd")
+        return Reply(True, d)
 
 
-def parse_json(raw):
+def parse_json(raw, strict=False):
+    """服务回的 JSON 对象。看不懂时：strict 返回 None（成功的回话看不懂算 odd），不然返回 {}。空的算 {}。"""
     try:
         d = json.loads(raw.decode("utf-8")) if raw else {}
     except (UnicodeDecodeError, ValueError):
-        return {}
-    return d if isinstance(d, dict) else {}
+        return None if strict else {}
+    return d if isinstance(d, dict) else (None if strict else {})
 
 
 def find_codex(path):
@@ -628,7 +727,9 @@ class Link:
         self.started = int(time.time() * 1000)  # 这个对话（这个进程）什么时候开的：平板上选对话的单子里写「今天 14:05 开的」
         self.cond = threading.Condition()
         self.online = None  # 还没试过：第一次连上或连不上都记一笔日志
+        self.hello_down = False  # 最近一次登记没成，是因为连不上（请求没发出去）
         self.registered_ai = None  # 当前编号上次登记用的 AI 名字
+        self.was = ""  # 换号以前用的临时编号：登记真编号时带给服务，平板上选过它的都跟过来；登记成了就清掉
         self.ink = False  # 这个对话调过 ink_connect，以后重新登记也带上
         # AI 读的话用什么语言（2026-12-13 改了次序）：language 是这个对话明说的（ink_connect 的 language；没明说是 None），
         # 明说的经 hello 的 lang 报给服务；server_lang 是服务回话（hello、status）里的 aiLang。定下的语言见 lang()
@@ -875,7 +976,7 @@ class Link:
             self.drain()
             if self.registered_ai is not None:
                 self.bridge.call("POST", "/bridge/bye", {"sid": self.sid}, timeout=5)
-            self.sid = sid
+            self.was, self.sid = self.sid, sid
             self.registered_ai = None
             self.hello()
 
@@ -894,10 +995,14 @@ class Link:
                        "ai": ai, "started": self.started, "ink": self.ink}
             if self.about:
                 payload["hint"] = self.about
+            if self.was:
+                payload["was"] = self.was
             if self.language:  # 这个对话明说的语言（没明说不带：服务按 config、平板定）
                 payload["lang"] = self.language
             r = self.bridge.call("POST", "/bridge/hello", payload, timeout=10)
+            self.hello_down = r.offline
             if r.ok:
+                self.was = ""
                 self.note_lang(r.data)
                 # 回话里还有访问码、地址、二维码：一概不碰，只取投递的文件夹
                 self.subdir = str(r.data.get("submissionsDir") or "")
@@ -906,12 +1011,13 @@ class Link:
             elif r.offline:
                 self.set_online(False)
             else:
-                log("登记没成功：" + r.error)
+                log("登记没成功：" + (r.error or r.kind))
             return r.ok
 
     def ensure(self):
-        """工具调用前：还没连上就马上试一次。连不上抛 Offline。"""
-        if not self.hello():
+        """工具调用前：还没连上就马上试一次。连不上（请求没发出去）抛 Offline；登记超时、回话不对的（服务在跑）不拦，
+        工具照常调，没办成由那件工具自己的话说（2026-12-15：以前一律说成服务没运行）。"""
+        if not self.hello() and self.hello_down:
             raise Offline()
 
     def loop(self):
@@ -1136,11 +1242,28 @@ class Tools:
         return p if ABS_PATH.match(p) else os.path.join(self.cwd, p)
 
     def call(self, method, path, body=None, timeout=30.0):
+        """连不上（请求没发出去）抛 Offline、标离线；超时、回话不对的照样返回（没办成），服务还在跑，不标离线。"""
         r = self.link.bridge.call(method, path, body, timeout)
         if r.offline:
             self.link.set_online(False)
             raise Offline()
         return r
+
+    def failed(self, r, tool):
+        """这次没办成时给 AI 的那句（tool：REPLY、SHOW、IMPORT、FETCH、CONFIRM、ASK、EDIT，见常量那里的说明）。
+        服务的整句、没带 unsure：X_FAILED；带 unsure、回话不对：X_UNSURE + X_CHECK；超时：TIMEOUT + X_CHECK。"""
+        msg, lang = self.link.message, self.link.lang()
+        if r.kind == "timeout":
+            return joined([msg("TIMEOUT").format(n=max(1, int(round(r.waited)))), msg(tool + "_CHECK")], lang)
+        if r.kind == "odd" or r.unsure:
+            why = msg("BAD_REPLY") if r.kind == "odd" else full_stop(r.error, lang)
+            return joined([msg(tool + "_UNSURE").format(error=why), msg(tool + "_CHECK")], lang)
+        return msg(tool + "_FAILED").format(error=full_stop(r.error, lang))
+
+    def wait_failed(self, r):
+        """等卡片回答的那几次没成：服务的整句照给（去掉句末的标点，那几句壳子自己接「。」）；连不上、超时、回话不对的只说连接断了
+        （不给原文，盘点 L2）。"""
+        return no_stop(r.error) if r.error and not r.kind else self.link.message("WAIT_LOST")
 
     def body(self, **kw):
         out = {"sid": self.link.sid}
@@ -1177,7 +1300,9 @@ class Tools:
                 self.link.about = about
             self.link.ensure()
             if not self.link.hello(ink=True):
-                raise Offline()
+                if self.link.hello_down:
+                    raise Offline()
+                raise ToolError(msg("STATUS_FAILED"))  # 服务在跑，登记超时或回话不对
             # 服务那边排在这个对话名下、报到线程还没来得及取的页（比如重开对话以后留在队列里的）：先取到手边再数
             self.link.drain()
             r = self.call("GET", "/bridge/status?sid=" + urllib.parse.quote(self.link.sid))
@@ -1250,7 +1375,7 @@ class Tools:
                                                           page=args.get("page") if is_num(args.get("page")) else None, items=items))
         msg = self.link.message
         if not r.ok:
-            raise ToolError(msg("REPLY_FAILED").format(error=r.error))
+            raise ToolError(self.failed(r, "REPLY"))
         # 客户端可能一看到上一页的结果就写回，这时先等它的 ack 和 reading 都办完。
         with self.link.settling, self.link.cond:
             if self.link.may_wake() and self.link.current and (not sub or sub == self.link.current.id):
@@ -1269,7 +1394,7 @@ class Tools:
         r = self.call("POST", "/bridge/show", self.body(path=self.abspath(path), page=args.get("page") if is_num(args.get("page")) else None,
                                                          title=args.get("title") if isinstance(args.get("title"), str) else None), timeout=120)
         if not r.ok:
-            raise ToolError(msg("SHOW_FAILED").format(error=r.error))
+            raise ToolError(self.failed(r, "SHOW"))
         book = r.data.get("nbTitle") if isinstance(r.data.get("nbTitle"), str) and r.data.get("nbTitle") else msg("PUSH_BOOK")
         later = msg("SHOW_LATER") if r.data.get("tabletOnline") else msg("SHOW_LATER_OFFLINE").format(book=book)
         try:
@@ -1290,7 +1415,7 @@ class Tools:
                                                            replace=rep if isinstance(rep, str) and rep else None, as_new=args.get("as_new") is True),
                       timeout=280)
         if not r.ok:
-            raise ToolError(msg("IMPORT_FAILED").format(error=r.error))
+            raise ToolError(self.failed(r, "IMPORT"))
         later = msg("SHOW_LATER") if r.data.get("tabletOnline") else msg("IMPORT_LATER_OFFLINE")
         if isinstance(r.data.get("updated"), str):
             remind = "\n" + r.data["remind"] if isinstance(r.data.get("remind"), str) and r.data.get("remind") else ""
@@ -1302,7 +1427,7 @@ class Tools:
         self.link.ensure()
         r = self.call("POST", "/bridge/snapshot", self.body(wait=15), timeout=40)
         if not r.ok:
-            raise ToolError(self.link.message("FETCH_FAILED").format(error=r.error))
+            raise ToolError(self.failed(r, "FETCH"))
         text = str(r.data.get("text") or "")
         return Out(text, text)
 
@@ -1315,7 +1440,7 @@ class Tools:
             only_new=args.get("only_new") is True,
             region=region if isinstance(region, list) and len(region) == 2 else None), timeout=280)
         if not r.ok:
-            raise ToolError(self.link.message("FETCH_FAILED").format(error=r.error))
+            raise ToolError(self.failed(r, "FETCH"))
         text = str(r.data.get("text") or "")
         return Out(text, text)
 
@@ -1329,23 +1454,35 @@ class Tools:
         r = self.call("POST", "/bridge/confirm", self.body(submission=sub if isinstance(sub, str) and sub else None,
                                                             page=args.get("page") if is_num(args.get("page")) else None, questions=qs), timeout=60)
         if not r.ok:
-            raise ToolError(msg("CONFIRM_FAILED").format(error=r.error))
+            raise ToolError(self.failed(r, "CONFIRM"))
         cid = str(r.data.get("id"))
+        # 服务的 note（哪几处没放上卡片、哪几处的框裁过、回答怎么对题；已按对话语言）：不管下面走哪条路，都放在最前面（2026-12-15）
+        note = r.data.get("note").strip() if isinstance(r.data.get("note"), str) else ""
+
+        def noted(text):
+            return note + "\n" + text if note else text
         if not r.data.get("tabletOnline"):
-            self.call("POST", "/bridge/confirm-wait", {"id": cid, "wait": 0, "last": True})
-            return Out(joined([msg("CONFIRM_OFFLINE"), self.card_followup(confirm=True)], lang))
+            # 记一下「不等了」：卡片已经登记好了，这一下没成也不改口说服务没运行（不经 self.call）
+            w = self.link.bridge.call("POST", "/bridge/confirm-wait", {"id": cid, "wait": 0, "last": True})
+            if w.ok and isinstance(w.data.get("text"), str):  # 用户恰好这时答了：回答只在这句回话里
+                return Out(noted(w.data["text"]), keep=True)
+            return Out(noted(joined([msg("CONFIRM_OFFLINE"), self.card_followup(confirm=True)], lang)))
         # 共等约 45 秒（25 + 20），和插件的 waitConfirm 一样；被客户端取消了也记一下「不等了」，之后的回答经 ink_wait 收
         for k, wait in enumerate((25, 20)):
             stop = cancel.is_set()
             last = k == 1 or stop
             w = self.link.bridge.call("POST", "/bridge/confirm-wait", {"id": cid, "wait": 0 if stop else wait, "last": last}, timeout=wait + 15)
             if not w.ok:
-                return Out(msg("CONFIRM_WAIT_FAILED").format(error=w.error))
+                # 这一次断了：补问一次、记下「不等了」。这中间用户答了就当场拿到；之后答的照样作为新消息送来（以前哪儿都不去）
+                w2 = self.link.bridge.call("POST", "/bridge/confirm-wait", {"id": cid, "wait": 0, "last": True, "recover": True}, timeout=15)
+                if w2.ok and isinstance(w2.data.get("text"), str):
+                    return Out(noted(w2.data["text"]), keep=True)
+                return Out(noted(msg("CONFIRM_WAIT_FAILED").format(error=self.wait_failed(w))))
             if isinstance(w.data.get("text"), str):
-                return Out(w.data["text"], keep=True)  # 用户答了：这次调用要是被取消了，回答存下来经 ink_wait 交
+                return Out(noted(w.data["text"]), keep=True)  # 用户答了：这次调用要是被取消了，回答存下来经 ink_wait 交
             if last:
                 break
-        return Out(joined([msg("CONFIRM_LATE"), self.card_followup(confirm=True)], lang))
+        return Out(noted(joined([msg("CONFIRM_LATE"), self.card_followup(confirm=True)], lang)))
 
     def card_followup(self, confirm=False):
         msg = self.link.message
@@ -1364,11 +1501,13 @@ class Tools:
             last = k == len(ASK_WAITS) - 1 or stop
             r = self.link.bridge.call("POST", path, {"id": cid, "wait": 0 if stop else wait, "last": last}, timeout=wait + 15)
             if not r.ok:
-                again = None if last else self.link.bridge.call("POST", path, {"id": cid, "wait": 0, "last": True}, timeout=15)
+                # 改文件那张（edit）最后一次断了的照旧不补：服务那头已经自己记下「不等了」
+                again = None if last and edit else self.link.bridge.call(
+                    "POST", path, {"id": cid, "wait": 0, "last": True, **({} if edit else {"recover": True})}, timeout=15)
                 if again is not None and again.ok and isinstance(again.data.get("text"), str):
                     return again.data["text"], True
                 return self.link.message("EDIT_WAIT_FAILED" if edit else "CARD_WAIT_FAILED").format(
-                    error=r.error, pending=pending_text), False
+                    error=self.wait_failed(r), pending=pending_text), False
             if isinstance(r.data.get("text"), str):
                 if not edit or not r.data.get("pending"):
                     return r.data["text"], True  # 答了（或选了、已留底或另存好）、忽略了、或卡片撤下了
@@ -1392,7 +1531,7 @@ class Tools:
         body = self.body(question=q, options=opts, handwrite=args.get("handwrite") is not False) if q else self.body(result=res)
         r = self.call("POST", "/bridge/ask", body)
         if not r.ok:
-            raise ToolError(msg("ASK_FAILED").format(error=r.error))
+            raise ToolError(self.failed(r, "ASK"))
         if r.data.get("offline"):
             return Out(msg("ASK_OFFLINE") if q else msg("RESULT_OFFLINE"))
         if res:
@@ -1414,7 +1553,7 @@ class Tools:
         self.link.working()
         r = self.call("POST", "/bridge/edit", self.body(path=self.abspath(path), mode=mode), timeout=120)
         if not r.ok:
-            raise ToolError(msg("EDIT_FAILED").format(error=r.error))
+            raise ToolError(self.failed(r, "EDIT"))
         if isinstance(r.data.get("ask"), str) and r.data.get("ask"):
             text, answered = self.wait_card("/bridge/edit-wait", r.data["ask"], msg("EDIT_PENDING"), cancel, edit=True)
             if not answered:

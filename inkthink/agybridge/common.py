@@ -590,8 +590,32 @@ def inbox_path(sub_id):
     return state_dir() / "inbox" / (safe_id(sub_id) + ".txt")
 
 
+class Failure(str):
+    """http_json 没成时的第二个返回值（2026-12-15「工具回话说清楚」）：文字和以前一样（服务的整句、HTTP 几、或 SERVICE_DOWN），
+    别的调用处照旧当字符串用；工具那边（mcp.py 的 failed）另看这几样：
+    kind："down" 请求没发出去（连不上，什么都没发生）；"timeout" 发出去了、等了 waited 秒没回话（服务可能还在做、也可能做完了）；
+    "odd" 回话断了、不是 JSON、HTTP 报错里没有 error（说不准做到哪一步）；"" 服务回了整句报错。
+    unsure：服务的整句带了 "unsure": true。detail：只给日志的原文（异常类名和那段话，截短），不给 AI。"""
+    kind = ""
+    unsure = False
+    waited = 0.0
+    detail = ""
+
+
+def _failure(text, kind="", unsure=False, waited=0.0, detail=""):
+    out = Failure(text)
+    out.kind, out.unsure, out.waited, out.detail = kind, unsure, waited, str(detail or "")[:300]
+    return out
+
+
+def _timed_out(err) -> bool:
+    import socket
+    return isinstance(err, (TimeoutError, socket.timeout)) or "timed out" in str(err).lower()
+
+
 def http_json(method: str, path: str, body=None, timeout: float = 10.0):
-    """调用草稿纸服务 /bridge/* 接口。返回 (ok: bool, data_or_error)。"""
+    """调用草稿纸服务 /bridge/* 接口。返回 (ok: bool, data_or_error)；没成时第二个是 Failure（见上）。"""
+    import http.client
     import urllib.request
     import urllib.error
     url = os.environ.get("INKPAD_URL", DEFAULT_URL).rstrip("/") + path
@@ -606,21 +630,37 @@ def http_json(method: str, path: str, body=None, timeout: float = 10.0):
     req = urllib.request.Request(url, data=data_bytes, method=method)
     if data_bytes is not None:
         req.add_header("Content-Type", "application/json")
+    down = say("SERVICE_DOWN", SERVICE_DOWN)
     try:
         with _opener().open(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", "replace")
-            return True, json.loads(raw) if raw.strip() else {}
     except urllib.error.HTTPError as e:
         raw = ""
         try:
             raw = e.read().decode("utf-8", "replace")
             obj = json.loads(raw)
-            msg = obj.get("error") or f"HTTP {e.code}"
         except Exception:
-            msg = f"HTTP {e.code}"
-        return False, msg
-    except (OSError, ValueError):
-        return False, say("SERVICE_DOWN", SERVICE_DOWN)
+            obj = None
+        msg = obj.get("error") if isinstance(obj, dict) else None
+        if isinstance(msg, str) and msg.strip():
+            return False, _failure(msg, unsure=obj.get("unsure") is True)
+        return False, _failure(f"HTTP {e.code}", "odd", detail=f"HTTP {e.code}：{raw}")
+    except urllib.error.URLError:
+        # urllib 只把连接、发请求时的错包成 URLError（读回话时的超时、断开原样抛出，在下面）：连不上、被拒、连接超时，都是请求没送到服务
+        return False, _failure(down, "down")
+    except OSError as e:
+        # 读回话时出的错：超时（TimeoutError），或回话中途断了（ConnectionResetError、RemoteDisconnected）
+        if _timed_out(e):
+            return False, _failure(down, "timeout", waited=timeout, detail=f"{type(e).__name__}: {e}")
+        return False, _failure(down, "odd", detail=f"{type(e).__name__}: {e}")
+    except http.client.HTTPException as e:  # 回的不像 HTTP（BadStatusLine 等）
+        return False, _failure(down, "odd", detail=f"{type(e).__name__}: {e}")
+    except ValueError:  # 地址写得不对：请求发不出去
+        return False, _failure(down, "down")
+    try:
+        return True, json.loads(raw) if raw.strip() else {}
+    except ValueError:
+        return False, _failure(down, "odd", detail="不是 JSON：" + raw)
 
 
 def remember_rules_lang(sid, data):
@@ -907,19 +947,31 @@ EN = {
                      "automatically as a new message ([ThinkPaper: answer]); then call ink_edit again with mode as that "
                      "message says."),
     "ITEMS_EMPTY": "Error: items must not be empty.",
-    "REPLY_FAILED": "Writing back to ThinkPaper failed: {error}",
+    "REPLY_FAILED": ("Not written; nothing from this call went onto the page: {error} Fix what went wrong and write again; "
+                     "if that does not work, put the answer in the session."),
+    "REPLY_UNSURE": "Not sure how far this write-back got: {error}",
+    "REPLY_CHECK": ("First use ink_snapshot or ink_scan to see whether it is on the page, and write again only if it is not; "
+                    "do not just resend the same call."),
     "REPLY_DONE": "Wrote {count} items back to \"{page}\".",
     "REPLY_OFFLINE": ("Note: ThinkPaper is not open on the tablet now; the write-back is queued and will appear on the page "
                       "once it is opened."),
     "REPLY_NOTE": "Note from the server: {note}",
     "NO_PATH": "Error: path is missing.",
-    "SHOW_FAILED": "Not pushed: {error}",
+    "SHOW_FAILED": ("Not pushed; no page was added on the tablet: {error} Fix it and push again; if that does not work, "
+                    "tell the user in the session."),
+    "SHOW_UNSURE": "Not sure how far this push got: {error}",
+    "SHOW_CHECK": ("First ask the user whether the page showed up in the pushed notebook on the tablet, and push again only "
+                   "if it did not; do not just resend the same call."),
     "PUSH_BOOK": "Pushed",
     "SHOW_LATER": "a notice will pop up on the tablet",
     "SHOW_LATER_OFFLINE": "ThinkPaper is not open on the tablet now; once it is opened, the page is in the notebook \"{book}\"",
     "SHOW_DONE": ("Pushed to the tablet: \"{title}\" (page {no} of \"{book}\"); {later}. After the user marks it up, "
                   "it will come back as a [ThinkPaper] message."),
-    "IMPORT_FAILED": "Not imported: {error}",
+    "IMPORT_FAILED": ("Not imported; the notebooks on the tablet did not change: {error} Fix it and import again; if that "
+                      "does not work, tell the user in the session."),
+    "IMPORT_UNSURE": "Not sure how far this import got: {error}",
+    "IMPORT_CHECK": ("First ask the user whether the notebook list at the top left of the tablet has this notebook in its new "
+                     "version, then decide whether to import again; do not just resend the same call."),
     "IMPORT_UPDATED": ("Updated \"{title}\" in place ({pages} pages; the handwriting is kept): {updated}. "
                        "On the tablet, changed pages show where the changes are, and can be compared with the old "
                        "version.{remind}"),
@@ -929,10 +981,18 @@ EN = {
     "IMG_ENOUGH": "enough images are already attached this time",
     "DROPPED_HEAD": "\n\n(The {n} images below are not attached to the result; use read_file to view them by path.)\n",
     "DROPPED_ROW": "- {path}: {why}",
-    "SNAPSHOT_FAILED": "Could not get the snapshot: {error}",
-    "SCAN_FAILED": "Could not get the whole-notebook check result: {error}",
+    "FETCH_FAILED": ("Could not get it: {error} You can try again in a moment; if that does not work, tell the user in the "
+                     "session that you could not see it."),
+    "FETCH_UNSURE": "Could not get it, and not sure how far it got: {error}",
+    "FETCH_CHECK": ("Getting pages changes nothing on the page, so you can try again in a moment (ink_scan may already have "
+                    "marked the pages as seen, so leave out only_new next time); if that does not work, tell the user in "
+                    "the session that you could not see it."),
     "NO_QUESTIONS": "Error: questions is missing.",
-    "CONFIRM_FAILED": "The confirmation card was not sent: {error}",
+    "CONFIRM_FAILED": ("Could not ask; the confirmation card was not sent: {error} You can ask again with a group number as "
+                       "anchor, or just ask the user in the session."),
+    "CONFIRM_UNSURE": "Not sure whether the confirmation card was sent: {error}",
+    "CONFIRM_CHECK": ("First ask the user in the session whether this card showed up on the tablet: if it did, wait for the "
+                      "answer on the card; if not, ask again; do not just resend the same call."),
     "CONFIRM_OFFLINE": ("ThinkPaper is not open on the tablet now: the confirmation card stays on that page, and once the user "
                         "opens it, the answer will arrive automatically as a new message. Go on with your own understanding "
                         "for now, and mark in your reply which parts are guesses."),
@@ -940,7 +1000,11 @@ EN = {
                             "and mark in your reply which parts are guesses."),
     "ASK_ONE": "Error: give exactly one of question and result.",
     "ASK_TOO_MANY": "Error: options can have at most 4 items.",
-    "ASK_FAILED": "The card was not sent: {error}",
+    "ASK_FAILED": ("Not sent; the card did not go out: {error} Ask the user in the session instead; if it was a result, "
+                   "write it directly in the session."),
+    "ASK_UNSURE": "Not sure whether the card was sent: {error}",
+    "ASK_CHECK": ("First ask the user in the session whether this card showed up on the tablet: if it did, wait for the answer "
+                  "on the card; if not, ask in the session instead; do not just resend the same call."),
     "ASK_OFFLINE": "ThinkPaper is not open on the tablet now, so the card was not sent: ask the user in the session instead.",
     "RESULT_OFFLINE": ("ThinkPaper is not open on the tablet now, so the card was not sent: write the result directly in "
                        "the session."),
@@ -949,8 +1013,19 @@ EN = {
     "CARD_WAIT_FAILED": "No answer came ({error}). {pending}",
     "EDIT_NO_PATH": "Error: path is missing (the path of the original file to change).",
     "EDIT_BAD_MODE": "Error: mode can only be overwrite or saveas; leave it out when unsure.",
-    "EDIT_FAILED": "Not done: {error}",
+    "EDIT_FAILED": ("Not done; the original file was not touched: {error} Do not change this file yet; if you can fix the "
+                    "problem, call ink_edit again, otherwise tell the user it was not done."),
+    "EDIT_UNSURE": "Not sure how far this got (a backup may already have been made, or a copy saved): {error}",
+    "EDIT_CHECK": ("Do not change this file yet, and do not just call ink_edit again the same way; tell the user what "
+                   "happened and ask what to do."),
     "EDIT_WAIT_FAILED": "The user's choice did not come ({error}). {pending}",
+    "SERVICE_OFF": ("Cannot connect to the ThinkPaper server; it may not be running, so nothing was done this time. "
+                    "Ask the user to type /ink in this session to start it, then call again once it is up."),
+    "TIMEOUT": ("The ThinkPaper server is running but has not answered after {n} seconds: this call may still be in progress, "
+                "or may already be done."),
+    "BAD_REPLY": "The reply from the ThinkPaper server was incomplete or unreadable.",
+    "WAIT_LOST": ("the connection to the ThinkPaper server was lost; it may have stopped, be restarting, or be too busy "
+                  "to answer"),
     "NO_SESSION": "Cannot tell which session this is; nothing was done",
     "MCP_FAILED": "The ThinkPaper MCP server failed to handle this.",
     "UNKNOWN_TOOL": "Unknown tool: {name}",

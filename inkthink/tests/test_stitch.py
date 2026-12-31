@@ -318,7 +318,8 @@ class SubmissionTest(unittest.TestCase):
         rows[0][-1]["vw"] = dict(clip=[0, 0, 500, 300], s=2)
         meta, d, text = self.send(rows, 4000)
         tile = meta["stitch"]["tiles"][0]
-        self.assertIn(f"- 局部 R1（写 g1 时的窗口）：{d / 'local-1.png'}", text)
+        # 整页交走 W（2026-12-16）：读图按写字窗口挑，名字是它盖住的组所在的片（g2 整组在窗口里、字够大，也算盖住），不标号
+        self.assertIn(f"- 局部 R1、R2（写 g1 时的窗口）：{d / 'local-1.png'}（这张不标编号，", text)
         self.assertEqual(tile["scale"], 2)
         with Image.open(d / tile["file"]) as im:
             self.assertEqual(im.size, (1000, 600))
@@ -376,9 +377,16 @@ class SubmissionTest(unittest.TestCase):
             if prev:
                 self.assertEqual(p["regions"], prev)
             prev = p["regions"]
-            self.assertEqual(len(p["tiles"]), 4)
+            # 快照照旧四张带号的局部图；整页交走 W（2026-12-16）：要盖的只有最新写的那个红笔问题（没有书写窗口，退回切块），
+            # 一张读图加定位图
+            self.assertEqual(len(p["tiles"]), 4 if snapshot else 1)
+            self.assertEqual("locator" in p, not snapshot)
+            solid = ("R3", "R4", "R5", "R6") if snapshot else ("R6",)  # 总览上实线框 = 有局部图（读图）的片
+            self.assertEqual({r for t in p["tiles"] for r in t["regions"]}, set(solid))
             self.assertEqual(meta["sheets"], [{"file": "sheet.png", "groups": ["g1", "g2"]}])
-            self.assertIn("未答红笔问题只在总览里：g1–g2", text)
+            # 快照照旧列旧局部图没画到的；整页交只有 g6 一张局部图，别的都没有局部图（2026-12-17 用户定改）
+            self.assertIn("未答红笔问题只在总览里：g1–g2。" if snapshot else
+                          "没有局部图的未答红笔问题：g1–g5（在总览里看；定位图、字帖上有的也看那里）。", text)
             self.assertIn("box 的像素坐标按总览图算", text)
             self.assertNotIn("crop.jpg", text)
             self.assertNotIn("- 放大：", text)
@@ -390,7 +398,7 @@ class SubmissionTest(unittest.TestCase):
                 for r in p["regions"]:
                     x, y = [round(v * meta["crop"]["scale"]) for v in r["clip"][:2]]
                     border = [ov.getpixel((x + dx, y)) for dx in range(9)]
-                    self.assertTrue(all(px == (133,)*3 for px in border) if r["id"] in ("R3", "R4", "R5", "R6")
+                    self.assertTrue(all(px == (133,)*3 for px in border) if r["id"] in solid
                                     else border[:5] == [(133,)*3]*5 and any(px != (133,)*3 for px in border[5:]))
                 # 原图是合成的全白 JPEG，总览在正确的位置画出了提交的红字。
                 self.assertTrue(any(r > g+50 for _, (r,g,b) in ov.crop((28,88,54,105)).getcolors(1000)))

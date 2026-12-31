@@ -1,0 +1,383 @@
+{
+ "target": "A",
+ "nb": "book:doc.pdf",
+ "page": 0,
+ "level": "ask",
+ "groups": [
+  {
+   "id": "g1",
+   "t0": 1700000000000,
+   "t1": 1700000001060,
+   "bbox": [
+    141,
+    298,
+    225,
+    322
+   ],
+   "n": 8,
+   "erased": 0,
+   "erasedAt": null,
+   "revisit": false,
+   "red": false,
+   "inSel": false,
+   "ids": [
+    "k0a",
+    "k0b",
+    "k1a",
+    "k1b",
+    "k2a",
+    "k2b",
+    "k3a",
+    "k3b"
+   ],
+   "version": [
+    [
+     "k0a",
+     "",
+     2.1,
+     2,
+     2656459629
+    ],
+    [
+     "k0b",
+     "",
+     2.1,
+     2,
+     1276919385
+    ],
+    [
+     "k1a",
+     "",
+     2.1,
+     2,
+     279004581
+    ],
+    [
+     "k1b",
+     "",
+     2.1,
+     2,
+     405086553
+    ],
+    [
+     "k2a",
+     "",
+     2.1,
+     2,
+     928238285
+    ],
+    [
+     "k2b",
+     "",
+     2.1,
+     2,
+     4152898473
+    ],
+    [
+     "k3a",
+     "",
+     2.1,
+     2,
+     1967673045
+    ],
+    [
+     "k3b",
+     "",
+     2.1,
+     2,
+     2112498249
+    ]
+   ]
+  },
+  {
+   "id": "g2",
+   "t0": 1700000060000,
+   "t1": 1700000060760,
+   "bbox": [
+    141,
+    358,
+    203,
+    382
+   ],
+   "n": 6,
+   "erased": 0,
+   "erasedAt": null,
+   "revisit": false,
+   "red": true,
+   "inSel": true,
+   "ids": [
+    "q0a",
+    "q0b",
+    "q1a",
+    "q1b",
+    "q2a",
+    "q2b"
+   ],
+   "version": [
+    [
+     "q0a",
+     "r",
+     2.1,
+     2,
+     2656459629
+    ],
+    [
+     "q0b",
+     "r",
+     2.1,
+     2,
+     1276919385
+    ],
+    [
+     "q1a",
+     "r",
+     2.1,
+     2,
+     279004581
+    ],
+    [
+     "q1b",
+     "r",
+     2.1,
+     2,
+     405086553
+    ],
+    [
+     "q2a",
+     "r",
+     2.1,
+     2,
+     928238285
+    ],
+    [
+     "q2b",
+     "r",
+     2.1,
+     2,
+     4152898473
+    ]
+   ],
+   "reco": [
+    "认q0a"
+   ],
+   "reco_lang": "zh"
+  },
+  {
+   "id": "g3",
+   "t0": 1700000120000,
+   "t1": 1700000120760,
+   "bbox": [
+    691,
+    598,
+    753,
+    622
+   ],
+   "n": 6,
+   "erased": 0,
+   "erasedAt": null,
+   "revisit": false,
+   "red": false,
+   "inSel": false,
+   "ids": [
+    "m0a",
+    "m0b",
+    "m1a",
+    "m1b",
+    "m2a",
+    "m2b"
+   ],
+   "version": [
+    [
+     "m0a",
+     "",
+     2.1,
+     2,
+     2656459629
+    ],
+    [
+     "m0b",
+     "",
+     2.1,
+     2,
+     1276919385
+    ],
+    [
+     "m1a",
+     "",
+     2.1,
+     2,
+     279004581
+    ],
+    [
+     "m1b",
+     "",
+     2.1,
+     2,
+     405086553
+    ],
+    [
+     "m2a",
+     "",
+     2.1,
+     2,
+     928238285
+    ],
+    [
+     "m2b",
+     "",
+     2.1,
+     2,
+     4152898473
+    ]
+   ]
+  }
+ ],
+ "now": 1700000125760,
+ "sel": {
+  "x0": 0,
+  "y0": 0,
+  "x1": 1380,
+  "y1": 800
+ },
+ "crop": {
+  "x0": 0,
+  "y0": 0,
+  "x1": 1380,
+  "y1": 800,
+  "scale": 0.7,
+  "w": 966,
+  "h": 560
+ },
+ "page_size": {
+  "w": 1000,
+  "margin": 380,
+  "h": 1414
+ },
+ "include_process": true,
+ "prev_notes": [
+  "之前的批注"
+ ],
+ "unlabeled": true,
+ "only": true,
+ "page_key": "p0000",
+ "page_gen": 0,
+ "id": "<SUB>",
+ "snapshot": false,
+ "created": "<CREATED>",
+ "role": {
+  "page": "pdf"
+ },
+ "red_layout": {
+  "v": 1,
+  "groups": {
+   "g2": [
+    [
+     "q0a",
+     "q0b",
+     "q1a",
+     "q1b",
+     "q2a",
+     "q2b"
+    ],
+    "4b5b08ee16b6237c"
+   ]
+  },
+  "rows": [
+   [
+    "g2",
+    1,
+    1,
+    [
+     "q0a",
+     "q0b",
+     "q1a",
+     "q1b",
+     "q2a",
+     "q2b"
+    ]
+   ]
+  ],
+  "marks": []
+ },
+ "label_aside": [],
+ "label_missing": [],
+ "label_boxes": [
+  [
+   "g2",
+   79,
+   235,
+   98,
+   250
+  ]
+ ],
+ "sheets": [
+  {
+   "file": "sheet.png",
+   "groups": [
+    "g2"
+   ]
+  }
+ ],
+ "sheet_omitted": false,
+ "zooms": [
+  {
+   "file": "zoom.png",
+   "clip": [
+    -0.0,
+    208,
+    353,
+    532
+   ],
+   "scale": 1.3986013986013959,
+   "groups": [
+    "g2"
+   ],
+   "label_missing": []
+  }
+ ],
+ "reco_prepared": [],
+ "relations": {
+  "g2": "回头补写，写在 g1 下方"
+ },
+ "read_fixes": [],
+ "corrections": [],
+ "vocab": [],
+ "owed": [],
+ "reader_context": {
+  "original_target": "A",
+  "ai": [
+   {
+    "id": "x1",
+    "type": "suggest",
+    "text": "改为：F = ma",
+    "box": [
+     110,
+     150,
+     700,
+     178
+    ],
+    "verdict": "yes",
+    "onDoc": true,
+    "t": 1699999995000
+   },
+   {
+    "id": "x2",
+    "type": "suggest",
+    "text": "删去这句",
+    "box": [
+     110,
+     216,
+     760,
+     244
+    ],
+    "verdict": "no",
+    "t": 1699999995000
+   }
+  ],
+  "shown": [
+   0,
+   1
+  ],
+  "book_text": "Newton's second law: F = m a\nMomentum is conserved in a closed system."
+ }
+}

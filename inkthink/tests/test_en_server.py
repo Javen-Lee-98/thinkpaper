@@ -117,11 +117,15 @@ class ErrorTest(unittest.TestCase):
     def test_common_errors(self):
         self.assertEqual(self.en("没有叫「x」的本子；现有：草稿本、推送 · paper、《notes》"),
                          "There is no notebook called \"x\"; the existing ones: Scratchpad, Pushed · paper, \"notes\"")
-        for msg in ("缺少 sid", "服务器出错：boom", "请求太大（30 MB）", "找不到文件：C:/a.png", "questions 不能为空",
+        # 2026-12-15 修工具回话那批：「服务器出错：…」不再回给 AI（换成 SERVER_UNEXPECTED）；快照、备份那几句补了下一步、不带原话
+        for msg in ("缺少 sid", server.SERVER_UNEXPECTED.format(ref="0a1b2c"), "请求太大（30 MB）", "找不到文件：C:/a.png",
+                    server.FILE_MISSING.format(path="C:/a.png"), "questions 不能为空",
                     "不支持的文件类型：.xyz（仅支持 PDF、PPT、Word、EPUB、图片、Markdown 和纯文本）",
                     "mode 只能是 overwrite（覆盖原文件）或 saveas（另存一份）", "那一页已删除，可在侧边栏的「显示已删的页」里还原",
-                    "整本检测 s1 里没有第 3 页；有：1、2（用 page 指定页码）", "平板上没有打开草稿纸页面。",
-                    "覆盖前无法备份原文件（denied）：原文件不要动，先告诉用户。", "C:/x 是草稿纸自己的数据，不能改；要改的是导入它的那个原文件"):
+                    "整本检测 s1 里没有第 3 页；有：1、2（用 page 指定页码）",
+                    "平板上没有打开草稿纸页面。请用户在平板上打开草稿纸再试；不用平板也想看纸上写了什么，可以改用 ink_scan 整本检测。",
+                    "覆盖前无法备份原文件（原因记在草稿纸服务的日志里）：原文件不要动，先告诉用户。",
+                    "C:/x 是草稿纸自己的数据，不能改；要改的是导入它的那个原文件"):
             self.en(msg)
 
     def test_unknown_message_is_left_alone(self):
@@ -202,7 +206,8 @@ class AppTest(unittest.TestCase):
         st, r = self.j("POST", "/api/notebook/setting", {"nb": "nope", "key": "local", "value": True})
         self.assertGreaterEqual(st, 400)
         self.assertRegex(r["error"], HAN)
-        self.assertEqual(self.j("POST", "/bridge/confirm-wait", {"id": "nope", "wait": 0})[1]["error"], "No such confirmation card")
+        self.assertTrue(self.j("POST", "/bridge/confirm-wait", {"id": "nope", "wait": 0})[1]["error"].startswith(
+            "No such confirmation card (the id is wrong"))
 
 
 if __name__ == "__main__":

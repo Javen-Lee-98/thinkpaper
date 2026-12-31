@@ -454,7 +454,11 @@ class McpServerTest(unittest.TestCase):
             self.assertIn("还没有新的投递", text_of(c.tool("ink_wait", {"timeout": 1})))
             for stage in ("queued", "delivered", "reading", "working", "done"):
                 progress.assert_any_call(sub, stage, sid)
-        self.assertIsNone(self.app.target_of("scratch"))  # 这本先绑到了临时编号
+        # 平板上选的是临时编号：换号以后这本跟到真编号上（2026-12-30；以前停在已断开的临时编号，再点「AI」说原对话已断开）
+        self.assertEqual(self.app.target_of("scratch"), THREAD_ID)
+        again = self.send_page("")
+        got = c.tool("ink_wait", {"timeout": 5})
+        self.assertIn(again, text_of(got))
 
     def test_switch_first_takes_pages_still_waiting_in_the_temporary_queue(self):
         """报到线程还没来得及取的页（用户在 AI 第一次调工具之前就选了这个对话、交了页）：换编号前先取到手边，
@@ -476,12 +480,13 @@ class McpServerTest(unittest.TestCase):
         self.assertEqual(link.sid, THREAD_ID)
         self.assertEqual([(p.id, p.sid) for p in link.inbox], [(subs[0], old), (subs[1], old)])
         self.assertEqual([s["sid"] for s in self.sessions()], [THREAD_ID])
-        self.assertEqual(self.app.bridge.queues[old], subs)  # 还没交给 AI：服务那边先留着
+        # 还没交给 AI：服务那边先留着，跟着换到真编号的队列（2026-12-30），用临时编号确认也认
+        self.assertEqual((self.app.bridge.queues[old], self.app.bridge.queues[THREAD_ID]), ([], subs))
         for mid, sub in zip((1, 2), subs):
             self.run_wait(srv, mid)
             self.assertIn(sub, text_of(out.msgs[-1]))
-        self.assertEqual(self.queue_becomes(old, []), [])
-        self.assertEqual(self.app.bridge.queues.get(THREAD_ID), [])
+        self.assertEqual(self.queue_becomes(THREAD_ID, []), [])
+        self.assertEqual(self.app.bridge.queues[old], [])
 
     def test_connect_first_takes_pages_waiting_under_the_conversation_sid(self):
         """重开对话后第一次调的就是 ink_connect：服务那边留在这个对话编号名下的页，先取到手边再数（不然会说「没有排着的页」）；
@@ -995,6 +1000,9 @@ class McpServerTest(unittest.TestCase):
         self.assertEqual(self.j("POST", "/api/notebook/addpage?nb=scratch", b"")[0], 200)
         sub3 = self.send_page(sid, page=2)
         self.until(lambda: "queued" in self.app._rounds[sub3], "第三页没排队")
+        # 「排队中」是先报给服务、再把页放到手边的（Link.tick）：只等到「排队中」就去取，取第一页时叫醒的记号清掉了，
+        # 第三页这时才放到手边，会照规矩再叫醒一次，末尾那句就对不上（2026-12-30 整套里碰到过）。等三页都到了手边再取
+        self.until(lambda: "".join(c.err).count("收到草稿纸交来的一页") == 3, "三页没都到手边")
         self.assertEqual(self.calls_to(cmd), [["--version"], args])
         for i, item in enumerate((sub, sub2, sub3)):
             r = c.tool("ink_wait", meta=QUEUE_META)
@@ -1004,7 +1012,9 @@ class McpServerTest(unittest.TestCase):
             if i < 2:
                 self.assertTrue(text_of(r).endswith(f"还有 {2-i} 条在等：回完这一条再调一次 ink_wait，马上返回。"))
         self.assertEqual(self.queue_becomes(sid, []), [])
-        self.assertEqual(self.calls_to(cmd), [["--version"], args])
+        # 没过时把叫醒那边的日志带出来：叫醒的命令失败、超时，进程会写在 stderr 上
+        wake_log = [x.strip() for x in c.err if "叫醒" in x or "Codex" in x or "收到草稿纸" in x]
+        self.assertEqual(self.calls_to(cmd), [["--version"], args], wake_log)
 
     def test_wake_options_and_path(self):
         cmd = self.fake_codex()
@@ -1298,7 +1308,7 @@ class McpServerTest(unittest.TestCase):
         # 写不成的：话照原样给 AI，标着出错
         bad = c.tool("ink_reply", {"submission": sub, "items": []})
         self.assertTrue(bad["result"].get("isError"))
-        self.assertTrue(text_of(bad).startswith("没写成："), text_of(bad))
+        self.assertTrue(text_of(bad).startswith("没写成，这次的东西都没写到纸上："), text_of(bad))
 
     def test_show_resolves_relative_paths_and_marks_who_pushed(self):
         c, s = self.connected()
@@ -1374,7 +1384,8 @@ class McpServerTest(unittest.TestCase):
         self.assertTrue(text_of(conf).startswith("平板现在没打开草稿纸：确认卡片已经留在那一页，用户打开后回答会出现在 ink_wait 等到的结果里。"), text_of(conf))
         snap = c.tool("ink_snapshot")
         self.assertTrue(snap["result"].get("isError"))
-        self.assertEqual(text_of(snap), "没取到：平板上没有打开草稿纸页面。")
+        self.assertEqual(text_of(snap), mcp_server.FETCH_FAILED.format(
+            error="平板上没有打开草稿纸页面。请用户在平板上打开草稿纸再试；不用平板也想看纸上写了什么，可以改用 ink_scan 整本检测。"))
         # 导入（相对路径）、改文件前先调 ink_edit（带 mode 直接另存）
         (self.proj / "值日表.md").write_bytes("# 值日表\n\n- 周一：扫地\n".encode("utf-8"))
         imp = c.tool("ink_import", {"path": "值日表.md"})

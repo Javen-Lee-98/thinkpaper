@@ -131,7 +131,7 @@ class PlacementTest(unittest.TestCase):
             original = src.read_bytes()
             from unittest.mock import patch
             with patch.object(pages, "render_page", wraps=pages.render_page) as render:
-                stitch.render(plan, d, crop, page, groups, mine, 300, None, [])
+                plan = stitch.render(plan, d, crop, page, groups, mine, 300, None, [])
             self.assertEqual(src.read_bytes(), original)
             self.assertEqual(len(render.call_args_list), 1+len(plan["tiles"]))
             for call in render.call_args_list:
@@ -241,7 +241,7 @@ class ErasedGroupTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             Image.new("RGB", (300, 80), "white").save(d / "crop.jpg")
-            stitch.render(plan, d, crop, page, groups, mine, 400, None, [])
+            plan = stitch.render(plan, d, crop, page, groups, mine, 400, None, [])
             details = prompt.stitch_lines(plan, str(d / "crop.jpg"), "")[1]
         self.assertNotIn("g2", plan["label_missing"])
         self.assertEqual([line for line in details if "没标编号" in line and "g2" in line], [])

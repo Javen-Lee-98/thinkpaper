@@ -43,6 +43,10 @@ import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
 
+_keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # 演练说好什么都不改：别留下 __pycache__
+from codex_setup import ERROR as CODEX_ERROR, command_line, quote_arg  # noqa: E402
+sys.dont_write_bytecode = _keep
+
 ROOT = Path(__file__).resolve().parent.parent  # inkthink\
 
 MIN_PY = (3, 10)
@@ -299,9 +303,12 @@ class Installer:
         # 给人看的话：路径的写法、让人再运行的脚本、改文件用什么
         self.venv_shown = self.where("inkthink", ".venv")
         self.venv_py_shown = self.where("inkthink", ".venv", *py_parts)
-        base_script = "install.bat" if self.windows else "sh install.sh"  # 不写 ./install.sh：公开副本里它没有可执行位
+        # .\ 在 PowerShell 里少不得，cmd 里也认
+        base_script = ".\\install.bat" if self.windows else "sh install.sh"  # 不写 ./install.sh：公开副本里它没有可执行位
         suffix = {"agy": " --agy", "codex": " --client codex", "all": " --client all"}.get(target, "")
         self.script = base_script + suffix
+        # Windows 上带引号的路径要有 & 才跑得起来，那是 PowerShell 的写法
+        self.shell = ("在 PowerShell 里", " in PowerShell") if self.windows else ("", "")
         self.editor = ("记事本", "Notepad") if self.windows else ("文本编辑器", "a text editor")
         self.req = self.root / "requirements.txt"
         self.launch = self.root / "launch.py"
@@ -310,9 +317,11 @@ class Installer:
         self.dry = dry_run
         self.out = out or sys.stdout
         self.env = dict(os.environ if env is None else env)
-        self.home = Path(home) if home is not None else Path(
-            self.env.get("USERPROFILE" if self.windows else "HOME") or Path.home()
-        )
+        user_home = Path(self.env.get("USERPROFILE" if self.windows else "HOME") or Path.home())
+        self.home = user_home if home is None else Path(home).expanduser().absolute()
+        if home is not None:  # 再运行时也要带上，不然会改到缺省的用户主目录
+            self.script += f" --home {quote_arg(self.home, self.windows)}"
+        self.default_codex_home = user_home / ".codex"
         self.python = python or sys.executable
         self.py_version = tuple(py_version or sys.version_info[:3])
         self.market, self.plugin = self._names()
@@ -374,9 +383,8 @@ class Installer:
         return ("\\" if self.windows else "/").join(parts)
 
     def cmdline(self, argv):
-        """给人看、让人照着在命令行里打的一条命令：Windows 照 cmd 的引号规矩，Mac、Linux 照 sh 的。"""
-        argv = [str(a) for a in argv]
-        return subprocess.list2cmdline(argv) if self.windows else shlex.join(argv)
+        """给人看、让人照着在命令行里打的一条命令：Windows 照 PowerShell 的写法，Mac、Linux 照 sh 的。"""
+        return command_line(argv, self.windows)
 
     def say(self, zh, en="", indent=6):
         pad = " " * indent
@@ -419,13 +427,14 @@ class Installer:
         if self.py_version[:2] < MIN_PY:
             if self.windows:
                 fix = ("到 https://www.python.org/downloads/ 装新版（装的时候勾上「Add python.exe to PATH」），"
-                       "再运行 install.bat。",
+                       f"再运行 {self.script}。",
                        "Install a newer Python from https://www.python.org/downloads/ (tick \"Add python.exe to "
-                       "PATH\"), then run install.bat again.")
+                       f"PATH\"), then run {self.script} again.")
             else:
-                fix = ("到 https://www.python.org/downloads/ 装新版，或者让 install.sh 用 uv 装一个，再运行 sh install.sh。",
+                fix = ("到 https://www.python.org/downloads/ 装新版，或者让 install.sh 用 uv 装一个，"
+                       f"再运行 {self.script}。",
                        "Install a newer Python from https://www.python.org/downloads/, or let install.sh install one "
-                       "with uv, then run sh install.sh again.")
+                       f"with uv, then run {self.script} again.")
             return Outcome(FAIL, f"现在用的 Python 是 {v}，要 3.10 或更新的。", f"Python {v} is too old; 3.10+ is needed.",
                            *fix)
         return Outcome(DONE, f"Python {v}（{self.python}）", f"Python {v} ({self.python})")
@@ -480,19 +489,19 @@ class Installer:
         if r.code != 0 or not self.venv_py.is_file():
             if self.windows:
                 fix = ("在 inkthink 文件夹里打开命令行，运行  python -m venv .venv  看它报什么错；"
-                       "改好后再运行 install.bat。",
+                       f"改好后再运行 {script}。",
                        "Open a terminal in the inkthink folder and run  python -m venv .venv  to see the error; "
-                       "fix it and run install.bat again.")
+                       f"fix it and run {script} again.")
             else:
                 py = shlex.quote(str(self.python))
                 fix = (f"在终端里进到 inkthink 文件夹，运行  {py} -m venv .venv  看它报什么错。"
                        "Ubuntu、Debian 上系统自带的 python3 可能缺 venv 模块（要装 python3-venv），"
                        "也可以让 install.sh 用 uv 装一个 Python。\n"
-                       f"改好后删掉建了一半的 {venv} 文件夹（如果有），再运行 sh install.sh。",
+                       f"改好后删掉建了一半的 {venv} 文件夹（如果有），再运行 {script}。",
                        f"In a terminal, go to the inkthink folder and run  {py} -m venv .venv  to see the error. "
                        "On Ubuntu and Debian the system python3 may lack the venv module (install python3-venv); "
                        "install.sh can also get a Python with uv.\n"
-                       f"Then delete the half-made {venv} folder (if any) and run sh install.sh again.")
+                       f"Then delete the half-made {venv} folder (if any) and run {script} again.")
             return Outcome(FAIL, "建环境没成功（上面是出错信息）。", "Creating the environment failed (see above).", *fix)
         return Outcome(DONE, f"环境建好了：{venv}", f"Created {venv}")
 
@@ -523,8 +532,9 @@ class Installer:
         self.say("正在装依赖（要联网，第一次要下载几十 MB，请稍等）……",
                  "Installing dependencies (needs internet; the first time downloads tens of MB) ...")
         self.show_cmd(argv)
-        fix_zh = f"联网后重新运行 {script}（装好了的不会重装）。也可以手动运行：\n  {manual}"
-        fix_en = f"Connect to the internet and run {script} again (installed packages are kept), or run:\n  {manual}"
+        fix_zh = f"联网后重新运行 {script}（装好了的不会重装）。也可以{self.shell[0]}手动运行：\n  {manual}"
+        fix_en = f"Connect to the internet and run {script} again (installed packages are kept), "
+        fix_en += f"or run{self.shell[1]}:\n  {manual}"
         env = dict(self.env, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
         r = self._run(argv, changes=True, live=True, env=env, timeout=3600)
         if r.code != 0:
@@ -590,19 +600,19 @@ class Installer:
                 if self.platform == "darwin" else ("", "")
             return Outcome(
                 FAIL, "没找到 claude 命令，插件装不了。", "The claude command was not found, so the plugin cannot be installed.",
-                f"装 Claude Code 命令行版：在终端运行  {CLAUDE_SH}\n{brew_zh}装好后重新运行 sh install.sh。",
-                f"Install the Claude Code CLI: in a terminal run  {CLAUDE_SH}\n{brew_en}then run sh install.sh again.")
+                f"装 Claude Code 命令行版：在终端运行  {CLAUDE_SH}\n{brew_zh}装好后重新运行 {self.script}。",
+                f"Install the Claude Code CLI: in a terminal run  {CLAUDE_SH}\n{brew_en}then run {self.script} again.")
         if not cands:
             return Outcome(
                 FAIL, "没找到 claude 命令，插件装不了。", "The claude command was not found, so the plugin cannot be installed.",
                 "装 Claude Code 命令行版：打开 PowerShell 运行  irm https://claude.ai/install.ps1 | iex\n"
-                "（或者  winget install Anthropic.ClaudeCode），装好后重新运行 install.bat。\n"
-                "只用 VS Code 扩展的话：先在 VS Code 里装好 Claude Code 扩展并打开一次，再运行 install.bat，"
+                f"（或者  winget install Anthropic.ClaudeCode），装好后重新运行 {self.script}。\n"
+                f"只用 VS Code 扩展的话：先在 VS Code 里装好 Claude Code 扩展并打开一次，再运行 {self.script}，"
                 "它会用扩展自带的 claude.exe。",
                 "Install the Claude Code CLI: in PowerShell run  irm https://claude.ai/install.ps1 | iex\n"
-                "(or  winget install Anthropic.ClaudeCode), then run install.bat again.\n"
+                f"(or  winget install Anthropic.ClaudeCode), then run {self.script} again.\n"
                 "If you only use the VS Code extension: install it and open it once in VS Code, then run "
-                "install.bat; it will use the claude.exe bundled with the extension.")
+                f"{self.script}; it will use the claude.exe bundled with the extension.")
         if self.dry:  # 演练不运行 claude（连查版本也不跑）
             path, how, ver = cands[0]
             self.claude, self.claude_version = path, ver
@@ -948,8 +958,8 @@ class Installer:
                 FAIL,
                 f"安装 Antigravity 插件没成功：\n{tail(r.text, 4)}",
                 f"Installing the Antigravity plugin failed:\n{tail(r.text, 4)}",
-                f"排查原因后重新运行 {self.script}，或手动运行：\n  {manual}",
-                f"Fix the error and run {self.script} again, or run manually:\n  {manual}",
+                f"排查原因后重新运行 {self.script}，或{self.shell[0]}手动运行：\n  {manual}",
+                f"Fix the error and run {self.script} again, or run manually{self.shell[1]}:\n  {manual}",
             )
         if "mcp_config.json" in r.out:
             return Outcome(
@@ -969,19 +979,26 @@ class Installer:
         home = Path(self.env.get("CODEX_HOME") or self.home / ".codex").expanduser().resolve()
         env = dict(self.env, CODEX_HOME=str(home), PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
         argv = [self.venv_py, script, "install", "--ask", "--port", str(self.port)]
+        shown = list(argv)  # 给人看的那条：设置文件夹靠环境变量传的，照着打时没有，要写出来
+        if home != self.default_codex_home.expanduser().resolve():
+            shown += ["--codex-home", str(home)]
         if self.dry:
-            self.show_cmd(argv)
+            self.show_cmd(shown)
             return Outcome(PLAN, f"会把草稿纸 MCP 和 $ink 技能装到 {home}，不自动批准工具。",
                            f"Would install the ThinkPaper MCP entry and $ink skill in {home}; "
                            "tool approvals are not bypassed.")
-        self.show_cmd(argv)
+        self.show_cmd(shown)
         r = self._run(argv, changes=True, cwd=str(self.root), timeout=60, env=env)
         if r.code:
-            fix = self.cmdline(argv)
-            return Outcome(FAIL, f"Codex 接入安装失败：\n{tail(r.text, 4)}",
-                           f"Codex setup failed:\n{tail(r.text, 4)}",
-                           f"核对 Codex 用户配置后重新运行 {self.script}，或手动运行：\n  {fix}",
-                           f"Check your Codex configuration and rerun {self.script}, or run:\n  {fix}")
+            # 脚本自己说清楚了的（几行，最后是照做的命令）全文放出来；意外的出错信息只取末尾
+            _, known, said = r.text.partition(CODEX_ERROR)
+            fix = self.cmdline(shown)
+            return Outcome(FAIL, f"Codex 接入安装失败：\n{said.strip() if known else tail(r.text, 4)}",
+                           "Codex setup failed (details above).",
+                           f"照上面说的处理好，再重新运行 {self.script}。\n"
+                           f"只想补这一步的，处理好以后{self.shell[0]}运行：\n  {fix}",
+                           f"Do what the message above says, then run {self.script} again.\n"
+                           f"To redo only this step afterwards, run{self.shell[1]}:\n  {fix}")
         return Outcome(DONE, "已写入 ThinkPaper MCP 登记并安装 $ink 技能，保留 Codex 的工具确认。",
                        "Registered the ThinkPaper MCP server and installed the $ink skill; "
                        "Codex tool approvals are unchanged.")

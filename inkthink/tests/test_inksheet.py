@@ -31,6 +31,55 @@ def pen(*points, sid="p", t=0, red=False):
             "pts": [[x, y, .5, 20 * k] for k, (x, y) in enumerate(points)]}
 
 
+T112 = 1_765_700_000_000
+
+
+def red_sentence(gap=13, lift=(2, 2.5)):
+    """照 g112 造的一句红笔（2026-12-15）：一行六个字，第四个字（「是」）的末笔又宽又低，中心比这一行平均低出 0.6 个字高以上，
+    在上一笔抬笔后 gap 毫秒、离上一笔终点 lift 处落下（g112 是 13 毫秒、3.39 个页面单位，约 0.07 个字高）。返回 (笔迹, 末笔)。"""
+    ss = [s for k in range(4) for s in glyph(f"c{k}", T112 + 400 * k, 100 + 45 * k, 100, 30, red=True)]
+    t = T112 + 400 * 3 + 200
+    ss.append(pen((240, 120), (240, 134), (240, 148), sid="s5", t=t, red=True))  # 倒数第二笔，收在下面 (240, 148)，抬笔在 t + 40
+    x, y = 240 + lift[0], 148 + lift[1]
+    last = pen((x, y), (x + 15, y + .3), (x + 33, y + .5), sid="s6", t=t + 40 + gap, red=True)
+    ss.append(last)
+    ss += [s for k in (4, 5) for s in glyph(f"c{k}", last["t0"] + 150 + 400 * (k - 4), 100 + 45 * k, 100, 30, red=True)]
+    return ss, last
+
+
+def line_cases():
+    """分行的几种情形（服务这里测，tests/test_coupling.py 拿同样的笔迹让平板的 strokeRows 也分一次、两边比）。都没有分式。
+    值是 (笔迹, 应该分成几行)。"""
+    sentence = red_sentence()[0]
+    four = [s for k in range(4) for s in glyph(f"a{k}", T112 + 400 * k, 100 + 45 * k, 100, 30)]
+    end = T112 + 400 * 3 + 160  # 第四个字的第二笔抬笔
+    below = [s for k in range(3) for s in glyph(f"b{k}", end + 50 + 400 * k, 100 + 45 * k, 160, 30)]
+
+    def strip(ss, change):
+        out = [dict(s, pts=[list(p) for p in s["pts"]]) for s in ss]
+        for s in out:
+            change(s)
+        return out
+
+    return {
+        "末笔紧接着上一笔": (sentence, 1),
+        "隔了一会儿才写": (red_sentence(gap=2000)[0], 2),
+        "新起一行开头的负号（抬笔很快，起点在左边很远）": (red_sentence(lift=(-140, 30))[0], 2),
+        "下一行的第一笔紧接着写": (four + below, 2),
+        "写完马上从左边画的下划线": (four + [pen((90, 146), (170, 146), (250, 147), sid="u", t=end + 50)], 2),
+        "上一笔是竖得很长的一笔": (four + [pen((262, 80), (262, 190), sid="tall", t=end + 100),
+                                        pen((263, 192), (290, 192), sid="foot", t=end + 100 + 20 + 13)], 2),
+        # 竖着一列一笔的字（三个「1」），一个接一个很快写、上下挨得很近：每一笔都单成一行，不连成一串并成一行
+        # （独立审查 12-16 查到的：上一笔所在的那一行要有两笔以上才往里挪）
+        "竖着一列一笔的字紧接着写": ([pen((100, 100 + 35 * k), (100, 115 + 35 * k), (100, 130 + 35 * k), sid=f"one{k}", t=T112 + 120 * k)
+                                    for k in range(3)], 3),
+        "旧笔迹没有 t0": (strip(sentence, lambda s: s.pop("t0")), 2),
+        "旧笔迹的点只有三个分量": (strip(sentence, lambda s: s.update(pts=[p[:3] for p in s["pts"]])), 2),
+        "t0 是 null": (strip(sentence, lambda s: s.update(t0=None)), 2),
+        "只有倒数第二笔缺 t0": (strip(sentence, lambda s: s["id"] == "s5" and s.pop("t0")), 2),
+    }
+
+
 class LayoutJoinTest(unittest.TestCase):
     def chains(self, p, ids, **kw):
         ranked = [(gid, p.strokes[gid]) for gid in ids]
@@ -258,6 +307,56 @@ class InkSheetTest(unittest.TestCase):
         self.assertEqual(sheet.height, sum(im.height for _, im in cells) + inksheet.PAD * 3)
         self.assertGreater(sheet.width, inksheet.LABEL_W)
         self.assertIsNone(inksheet.sheet([]))
+
+
+class LineJoinTest(unittest.TestCase):
+    """分行时紧接着上一笔写的一笔不单拆成一行（2026-12-15，g112）。平板那份（app.js strokeRows）由 test_coupling 两边比。"""
+
+    def ids(self, ss):
+        return [sorted(s["id"] for s in row) for row in inksheet.lines(ss)]
+
+    def ch(self, ss):  # 和 line_layout 估字高的算法一样
+        hs = sorted(pages.stroke_box(s)[3] - pages.stroke_box(s)[1] for s in ss)
+        return max(8.0, hs[int(len(hs) * .75)]) * 1.3
+
+    def test_last_stroke_of_a_character_stays_on_its_line(self):
+        ss, last = red_sentence()
+        rows, fraction = inksheet.line_layout(ss)
+        self.assertEqual(len(rows), 1)
+        self.assertIn(last, rows[0])
+        self.assertFalse(fraction)
+        # 前提：只按高度，这一笔确实会被单拆成第二行（LINE_JOIN_MS 设成 -1 就是改之前的分法）
+        with patch.object(inksheet, "LINE_JOIN_MS", -1):
+            self.assertEqual(self.ids(ss)[1:], [["s6"]])
+        # 交上来的笔不一定按落笔先后排
+        self.assertEqual(len(inksheet.lines(ss[::-1])), 1)
+
+    def test_cases(self):
+        for name, (ss, count) in line_cases().items():
+            with self.subTest(name):
+                self.assertEqual(len(inksheet.lines(ss)), count)
+                self.assertFalse(inksheet.line_layout(ss)[1])
+
+    def test_thresholds(self):
+        """刚好到时限、距离的并，过一点的不并。"""
+        ms = inksheet.LINE_JOIN_MS
+        self.assertEqual(len(inksheet.lines(red_sentence(gap=ms)[0])), 1)
+        self.assertEqual(len(inksheet.lines(red_sentence(gap=ms + 1)[0])), 2)
+        d = inksheet.LINE_JOIN_DIST * self.ch(red_sentence()[0])  # 字高不随末笔落在哪变
+        self.assertEqual(len(inksheet.lines(red_sentence(lift=(0, d - .5))[0])), 1)
+        self.assertEqual(len(inksheet.lines(red_sentence(lift=(0, d + .5))[0])), 2)
+
+    def test_fraction_written_in_one_go(self):
+        """分子、分数线、分母一笔接一笔连着写（并行放得再宽）：照旧一行，照旧记成合过分式（消息靠它判断电脑读法能不能用）。"""
+        num = pen((20, 76), (12, 86), (4, 95), sid="n", t=T112)
+        bar = pen((3, 100), (20, 100), (40, 100), sid="bar", t=T112 + 50)
+        den = pen((39, 104), (30, 114), (22, 127), sid="d", t=T112 + 100)
+        for ms, dist in ((inksheet.LINE_JOIN_MS, inksheet.LINE_JOIN_DIST), (10_000, 1.0)):
+            with self.subTest(ms=ms, dist=dist), patch.object(inksheet, "LINE_JOIN_MS", ms), \
+                    patch.object(inksheet, "LINE_JOIN_DIST", dist):
+                rows, fraction = inksheet.line_layout([num, bar, den])
+                self.assertEqual(len(rows), 1)
+                self.assertTrue(fraction)
 
 
 class VocabTest(unittest.TestCase):

@@ -8,10 +8,12 @@ from unittest.mock import patch
 
 from PIL import Image
 
+import inksheet
 import label_room
 import pages
 import server
 import sketchlay
+from tests.test_inksheet import line_cases
 
 
 def tablet(op, cases):
@@ -60,6 +62,7 @@ class Coupling(unittest.TestCase):
                      "CARD_W": "CARD_W", "DOT_R": "DOT_R", "NOTE_PAD": "NOTE_PAD"}),
             (server, {"PAGE_W": "W", "MARGIN_W": "M", "SCRATCH_H": "SCRATCH_H", "TW": "TW"}),
             (sketchlay, {"FS": "SKETCH_FS"}),
+            (inksheet, {"LINE_JOIN_MS": "LINE_JOIN_MS", "LINE_JOIN_DIST": "LINE_JOIN_DIST"}),
         ]:
             for name, js in names.items():
                 with self.subTest(module=module.__name__, name=name):
@@ -111,6 +114,18 @@ class Coupling(unittest.TestCase):
         self.compare("strokeBox", [[s] for s in strokes], pages.stroke_box)
         boxes = [[0, 0, 9, 4], [3, -2, 3, -2], [12, 5, 2, 0], [2, -1, 8, 1]]
         self.compare("inkInBox", itertools.product([dict(pts=[]), *strokes], boxes), pages._pts_in)
+
+    def test_stroke_rows(self):
+        """分行：平板的 strokeRows 和服务的 inksheet.lines 分得一样（2026-12-15，g112 那句红笔两边都是一行）。
+        平板没有分式那一步（inksheet._keep_fractions），这里的情形都没有分式。"""
+        cases = line_cases()
+        for name, (ss, count) in cases.items():
+            with self.subTest(name):
+                self.assertFalse(inksheet.line_layout(ss)[1])
+        self.compare("strokeRows", [[ss] for ss, _ in cases.values()],
+                     lambda ss: [[s["id"] for s in row] for row in inksheet.lines(ss)])
+        self.assertEqual([len(rows) for rows in tablet("strokeRows", [[ss] for ss, _ in cases.values()])],
+                         [count for _, count in cases.values()])
 
     def test_text_geometry(self):
         lays = [dict(x=-5, y=1, fs=fs, lh=lh, lines=lines)

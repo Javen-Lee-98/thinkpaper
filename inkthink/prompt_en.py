@@ -309,6 +309,8 @@ EN = {
     "STITCH_TOTAL": " ({n} group(s) in all)",
     "TILE_WINDOW": "the window image",
     "TILE_DETAIL": "detail image {regions}",
+    "TILE_LOCATOR": "the locator image",
+    "CUT_PART": "{name} part {part}",
     "WINDOW_LINE": "- Window (the area on screen when AI was tapped): {path} (page coordinates {box}; scale {scale:.3f})",
     "IMG_THIS": "this image",
     "IMG_OVERVIEW": "the overview image",
@@ -323,13 +325,28 @@ EN = {
     "STITCH_FRAMES_P": ("R tiles with a solid frame have a detail image, dashed frames are only in the overview; light gray P frames "
                         "match the table of read paragraphs"),
     "STITCH_FRAMES": "solid frames have a detail image; dashed frames are only in the overview",
+    "STITCH_FRAMES_LOC_P": ("R tiles with a solid frame have a detail image or the window image (it may show only part of the tile), "
+                            "dashed frames have no detail image of their own; light gray P frames match the table of read paragraphs"),
+    "STITCH_FRAMES_LOC": ("tiles with a solid frame have a detail image or the window image (it may show only part of the tile); "
+                          "tiles with a dashed frame have no detail image of their own"),
     "STITCH_OVERVIEW": "- Overview: {path} ({notes}; {frames}; box pixel coordinates are measured on the overview image)",
     "STITCH_WRITTEN": " (the window while writing {groups})",
     "STITCH_TILE": "- Detail {name}: {path} (page coordinates {box}; scale {scale:.3f}; {groups})",
+    "STITCH_TILE_BARE": ("- Detail {name}: {path} (no number labels on this one; the numbers are on the locator image, inside the frame "
+                         "with the same name; page coordinates {box}; scale {scale:.3f}; {groups})"),
+    "STITCH_TILE_LOC": ("- Detail {name}: {path} (no number labels on this one; the numbers are on the locator image, inside the frame "
+                        "whose name tag says {file}; page coordinates {box}; scale {scale:.3f}; {groups})"),
+    "STITCH_LOCATOR": ("- Locator image: {path} (none of the detail images has number labels; the numbers are on this image: each group "
+                       "has a thin purple box, and its number, white on purple, sits at the group's left end, moved aside to a spot "
+                       "clear of strokes when it would cover them; the thick colored frames are the areas of the detail images, one "
+                       "color each, with a name tag of the same color at the top-left corner giving its file name; page coordinates "
+                       "{box}; scale {scale:.3f})"),
     "STITCH_LINK": "{group} runs from {a} to {b} (this only says it is the same line; for where it points, go by the image).",
     "STITCH_QUESTIONS": "Unanswered red-pen questions",
     "STITCH_MARKS": "Red-pen marks",
     "STITCH_ONLY": "{label} only in the overview: {groups}",
+    "STITCH_NO_TILE": "{label} without a detail image: {groups}",
+    "STITCH_NO_TILE_END": " (see them in the overview, and on the locator image or stroke sheet if they are there).",
     "STITCH_END": ".",
     "STITCH_ONLY_OLD": "Unanswered red pen only in the overview: {groups}.",
     "STITCH_REGION": "Dashed overview frame {id}: {groups}.",
@@ -340,6 +357,8 @@ EN = {
     "PARA_NOTE": ('Rows with a P number are readings the user confirmed or corrected; rows marked "AI read, unchecked" are readings '
                   "an AI sent before that the user has not checked: read them again from the image. Where the image and the table "
                   "disagree, go by the image and ask with ink_confirm."),
+    "PARA_NOTE_CHECKED": ("Rows with a P number are readings the user confirmed or corrected. Where the image and the table "
+                          "disagree, go by the image and ask with ink_confirm."),
     "PARA_LAYOUT": ("A row with several group numbers is text on the same line of the paper (when one reading spans several lines, "
                     "those lines together); the readings are joined by position, left to right and top to bottom; something like "
                     "g3:1 is line 1 of that group. When writing back and sending readings, still use single group numbers (for "
@@ -367,6 +386,12 @@ EN = {
                           "detail images by tile number, or in the overview)"),
     "MSG_SHEET_PENDING_NONE": ("The supplemental stroke sheet cannot fit any pending group in full; see them in the detail "
                                "images by tile number, or in the overview."),
+    "MSG_SHEET_PENDING_LOC": ("Stroke sheet: {paths} (a supplementary view of pending strokes; find the other pending groups by number "
+                              "on the locator image: for one inside a detail image's frame, look at that detail image; for one that "
+                              "image does not show, and for the rest, look at the overview)"),
+    "MSG_SHEET_PENDING_NONE_LOC": ("The supplemental stroke sheet cannot fit any pending group in full; find them by number on the "
+                                   "locator image: for one inside a detail image's frame, look at that detail image; for one that "
+                                   "image does not show, and for the rest, look at the overview."),
     "MSG_ZOOM": ('- Zoom: {path} (the newly written and unanswered part, enlarged; only for seeing clearly, box coordinates still '
                  'follow the "This page" image)'),
     "MSG_READ_FIRST": "First use Read to view these images ({count}):\n",
@@ -399,6 +424,22 @@ EN = {
     "REPLY_END_ANCHOR": ("Item {k}: this write has anchor set to end, so it is treated as not specifying which question it "
                          "answers. ThinkPaper places the numbered badge (next to the last unanswered red-pen question this round). For write, set anchor "
                          "to the red-pen group it answers."),
+    "REPLY_END_WRITE": ("Item {k}: this write has anchor set to end. A long answer has no \"after the page content\" position "
+                        "(that is for sketch, figure and formula), so it is treated as not saying which red-pen question it "
+                        "answers. For write, set anchor to the red-pen group it answers."),
+    "REPLY_NO_GROUP": ("Item {k}{type}was not written: this page has no such group for {refs} (groups on this page: {ids}). "
+                       "To point at printed text or a blank area of the page, use box instead (a pixel box in that page's image "
+                       "in the message)."),
+    "REPLY_NO_GROUP_REF": "{field} {ref}",
+    "REPLY_GROUPS_MORE": "{ids} and others, {n} in all",
+    "REPLY_WHICH_RED": ("Item {k}{type}was not written: it is not clear which red-pen question it answers (its anchor does not "
+                        "point at a group still on this page), and this page still has {ids} unanswered. To answer one, set "
+                        "anchor to that group (one item per question); if this item is not answering them, add fold: true to "
+                        "keep it folded."),
+    "REPLY_ONE_RED": ("Item {k}{type}does not say which red-pen question it answers (its anchor does not point at a group still "
+                      "on this page); {g} is the only unanswered one left on this page, so it counts as answering {g}."),
+    "REPLY_FOLD_KEPT": ("Item {k}{type}has fold: it is kept folded and does not count as answering any red-pen question (still "
+                        "unanswered on this page: {ids})."),
     "REPLY_NUMBER_DROPPED": ("Item {k} (number) was not drawn: it points at the same place as a long answer; ThinkPaper adds the "
                              "numbered badge itself, so do not draw a separate number to match it."),
     "REPLY_REJECTED": "Item {k}{type}was not written: {why}.",
@@ -479,6 +520,10 @@ EN = {
     "SCAN_SKIPPED": "{k} more page(s) have no new strokes and are not attached",
     "SCAN_TRUNCATED": ("Too many pages: {k} more page(s) after these are not attached (fetch them by page number with the pages "
                        "parameter of ink_scan)"),
+    "SCAN_TRUNCATED_AT": {"one": ("Too many pages: page {nos} is not attached (fetch it by page number with the pages parameter "
+                                  "of ink_scan)"),
+                          "many": ("Too many pages: pages {nos} are not attached (fetch them by page number with the pages "
+                                   "parameter of ink_scan)")},
     "SCAN_PAGE": "── Page {no}: {label}",
     "SCAN_IMAGE": "Image: {image}",
     "SCAN_CLIP": " (cropped to y {top:.0f}–{bottom:.0f} only; pixel in the image ÷ {scale:.2f} + {top:.0f} = page y coordinate)",
@@ -498,6 +543,9 @@ EN = {
     "SCAN_FIRST_OTHER": "This is your first look at this page; another session has seen it; nothing new has been written on it since then.",
     "SCAN_FIRST": "This is your first look at this page; all strokes count as new.",
     "SCAN_NOTHING_NEW": "Nothing new has been written on this page since last time.",
+    "SCAN_HERE_OTHER": ("This is the page I was on when I tapped AI. It is your first look at it; another session has seen it; "
+                        "nothing new has been written on it since then."),
+    "SCAN_HERE": "This is the page I was on when I tapped AI; nothing new has been written on it this time.",
     "STAR_SCAN": "strokes written or erased since last time",
     "SCAN_ANSWERS_TAGGED": ("Long answers written back to this page before (the blue numbered badges in the image; those marked {tag} "
                             "were written by other sessions):"),

@@ -663,7 +663,7 @@ class LayoutMessageTest(unittest.TestCase):
                 dict(group="g1", pid="P2", text=" A ", sep="", status="已确认")]
         for row in rows:
             row.update(sentence=["g1", "g2"], red=True)
-        self.assertEqual(prompt.paragraph_table(rows), "已读段落表\n有 P 号的是用户确认或更正过的读法；标「AI 读·未核」的是以前 AI 交的读法，用户没核过，照图重读。图上和表不符时以图为准，并用 ink_confirm 问。\n一行里有几个组号的，是同一句话分几组写的，读法按写的先后接起来；回写、交读法仍按单个组号。\nP2、P1 [g1、g2｜红｜已更正] A\nB")
+        self.assertEqual(prompt.paragraph_table(rows), "已读段落表\n有 P 号的是用户确认或更正过的读法。图上和表不符时以图为准，并用 ink_confirm 问。\n一行里有几个组号的，是同一句话分几组写的，读法按写的先后接起来；回写、交读法仍按单个组号。\nP2、P1 [g1、g2｜红｜已更正] A\nB")
 
 
 if __name__ == "__main__":

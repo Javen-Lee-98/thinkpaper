@@ -71,12 +71,15 @@ STATUS = ("已确认", "已更正", "AI 读·未核")  # paragraphs.py 写进段
 
 class Draw:
     """一个 seed 造一整套输入。ascii_only=True：用户的内容（书名、组里的字、读法、文件名……）全用 ASCII，用来查英文里有没有汉字。
-    服务自己定的中文原值（段落表的状态、改文件卡片的选项「覆盖」「另存」）照旧是中文：英文时要由 prompt.py 换成英文。"""
+    服务自己定的中文原值（段落表的状态、改文件卡片的选项「覆盖」「另存」）照旧是中文：英文时要由 prompt.py 换成英文。
+    post=True：再加上旧原文（legacy_prompt_865dfa5）之后才有的输入（整本消息里眼前那一页 here、截掉的页码 dropped，2026-12-16）；
+    这几样用另一个随机数发生器造，别的输入和 post=False 时一样。和旧原文逐字节比的那几项不带它们。"""
 
-    def __init__(self, seed, ascii_only=False):
+    def __init__(self, seed, ascii_only=False, post=False):
         self.r = random.Random(seed)
         self.ascii = ascii_only
         self.words = ASCII_WORDS if ascii_only else ZH_WORDS
+        self.post = random.Random(seed + 1_000_003) if post else None
 
     def coin(self, p=.5):
         return self.r.random() < p
@@ -277,7 +280,9 @@ class Draw:
             if len(rows) >= 3:
                 rows[2]["sentence"] = [rows[2]["group"], "g99"]
         elif mode == 2:
-            refs = [rows[0]["group"] + ":1"] + ([rows[1]["group"]] if len(rows) > 1 else [])
+            # 合成一行的几组要么都核过、要么都没核过（paragraphs.join_lines 只合这样的）
+            pair = len(rows) > 1 and bool(rows[0]["pid"]) == bool(rows[1]["pid"])
+            refs = [rows[0]["group"] + ":1"] + ([rows[1]["group"]] if pair else [])
             rows[0]["table_lines"] = [{"refs": refs, "seps": ["", " "]}, {"refs": refs, "seps": ["", ""]}]
             if len(rows) > 1:
                 rows[1]["table_lines"] = [{"refs": [rows[1]["group"]], "seps": [""]}]
@@ -300,6 +305,20 @@ class Draw:
                 "regions": [{"id": "R1", "groups": ids[:2]}, {"id": "R9", "groups": [f"g{n}" for n in range(1, 13)]}]}
         if self.coin(.6):
             plan["overview_marks"] = self.ids(groups)
+        if self.post and self.post.random() < .5:
+            # W 的定位图（2026-12-16）：读图（ranges 里的）不标号、消息里另有定位图一行；切出来的块叫「… 第 N 块」。
+            # 只用 self.post 造，别的输入和 post=False 时一样
+            q = self.post
+            reads = [t["file"] for t in tiles if t["file"] != "window.png"]
+            for t in tiles:
+                if t["file"] != "window.png" and q.random() < .4:
+                    t["cut"] = {"of": t["file"], "part": q.randint(1, 3), "parts": q.choice([1, 2, 3])}
+            x, y = q.randint(0, 900), q.randint(-300, 2000)
+            pool = [g["id"] for g in groups] or ["g1"]
+            plan["locator"] = {"file": "locator.png", "clip": [x, y, x + q.choice((40, 900)), y + q.choice((30, 700))],
+                               "scale": q.choice((0.25, 0.736)), "groups": q.sample(pool, q.randint(0, len(pool))),
+                               "label_missing": q.sample(pool, q.randint(0, min(2, len(pool)))),
+                               "ranges": q.choice([reads, reads[:1], [], ["gone.png"]])}
         return plan
 
     def message(self):
@@ -375,6 +394,11 @@ class Draw:
         kw = {"origin": self.r.choice(["claude", "tablet"]), "only_new": self.coin(), "skipped_old": self.r.choice((0, 2)),
               "truncated": self.r.choice((0, 4)), "owed": self.owed(), "size": self.r.choice([None, "brief", "full", "clear"]),
               "memory": self.r.choice([None, {"corrections": [{"guess": self.w(), "text": self.w()}], "vocab": [self.w()]}])}
+        if self.post:
+            for p in infos:
+                if self.post.random() < .4:
+                    p["here"] = True
+            kw["dropped"] = self.post.choice([None, [], [40], [2, 3], [3, 40, 41, 42, 45]])
         return (self.w(), infos, "S9"), kw
 
     def confirm(self):
@@ -557,10 +581,35 @@ class ChineseUnchanged(unittest.TestCase):
                 if isinstance(v, (str, dict, tuple)) and CJK.search(repr(v)) and name not in UNTRANSLATED:
                     self.assertEqual(prompt.text(name, "zh"), v)
 
+    def old_call(self, name, args, kw):
+        """旧代码拼一遍。只放过用户 2026-12-17 定的一处（〔2026-12-17-1〕）：没核过的读法（没有 P 号的行）不写进段落表，
+        所以旧代码那边也只喂核过的行；表头换成去掉讲「未核」那半句的（这半句单独对，见 test_table_head）。别的一个字不放过。"""
+        checked = lambda rows: [r for r in rows if r["pid"]]  # noqa: E731
+        args = deepcopy(args)
+        if name == "paragraph_table":
+            if not checked(args[0]):
+                return ""  # 一行也不剩：整张表连标题不出
+            args = (checked(args[0]), *args[1:])
+        for a in args:
+            for m in [a] if isinstance(a, dict) else a if isinstance(a, list) else []:
+                if isinstance(m, dict) and isinstance(m.get("paragraphs"), list):
+                    m["paragraphs"] = checked(m["paragraphs"])
+        old = call(legacy, name, args, kw)
+        return old.replace(prompt.PARA_NOTE, prompt.PARA_NOTE_CHECKED) if isinstance(old, str) else old
+
+    def test_table_head(self):
+        """新表头 = 旧表头去掉讲「AI 读·未核」的那半句，中英文都是。"""
+        for lang, half, left in (("zh", "；标「AI 读·未核」的是以前 AI 交的读法，用户没核过，照图重读。", "。"),
+                                 ("en", '; rows marked "AI read, unchecked" are readings an AI sent before that the user has not checked: '
+                                        "read them again from the image.", ".")):
+            old = prompt.text("PARA_NOTE", lang)
+            self.assertEqual(old.count(half), 1)
+            self.assertEqual(prompt.text("PARA_NOTE_CHECKED", lang), old.replace(half, left))
+
     def test_random_inputs(self):
         for seed in seeds(610000):
             for name, args, kw in Draw(seed).calls():
-                old = call(legacy, name, args, kw)
+                old = self.old_call(name, args, kw)
                 new = call(prompt, name, args, kw)
                 self.assertEqual(new, old, f"seed={seed} {name}")
                 if name in PUBLIC:
@@ -592,9 +641,9 @@ class ChineseUnchanged(unittest.TestCase):
             for lang in ("zh", "en"):
                 call(prompt, name, args, kw, lang=lang)
             for seed in seeds(610000):
-                for name, args, kw in Draw(seed).calls():
+                for name, args, kw in Draw(seed, post=True).calls():
                     call(prompt, name, args, kw)
-                for name, args, kw in Draw(seed, ascii_only=True).calls():
+                for name, args, kw in Draw(seed, ascii_only=True, post=True).calls():
                     call(prompt, name, args, kw, **({"lang": "en"} if name in PUBLIC else {}))
         missed = {name: sorted(lines - t.hit) for name, lines in module_lines(prompt).items()
                   if name not in COVERAGE_SKIP and lines - t.hit}
@@ -659,7 +708,7 @@ class EnglishMessages(unittest.TestCase):
 
     def test_random_inputs(self):
         for seed in seeds(620000):
-            for name, args, kw in Draw(seed, ascii_only=True).calls():
+            for name, args, kw in Draw(seed, ascii_only=True, post=True).calls():
                 if name not in PUBLIC:
                     continue
                 out = call(prompt, name, args, kw, lang="en")

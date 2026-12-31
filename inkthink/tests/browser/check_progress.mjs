@@ -87,7 +87,7 @@ T.ok('进行中的样子：浅蓝底深蓝字、蓝框，和平时的蓝底分�
   && contrast(L.bg, 'rgb(255, 253, 248)') < 1.5, [L.bg, L.fg, L.border, contrast(L.bg, L.fg)]);
 let P = await paperNote();
 T.ok('交上去以后纸上不出现「已发给……」那一块（进度只写在按钮上）', noPaperNote(P), P);
-T.ok('屏幕上方照旧有一句「已发给「idea」」', await T.waitFor(`document.querySelector('#toast').textContent === '已发给「idea」。回答通常要一两分钟，这期间可以接着写'`, 2000), await T.text('#toast'));
+T.ok('屏幕上方照旧有一句「已发给「Claude idea」」', await T.waitFor(`document.querySelector('#toast').textContent === '已发给「Claude idea」。回答通常要一两分钟，这期间可以接着写'`, 2000), await T.text('#toast'));
 await note();
 await shotTools('2-sent.png');
 

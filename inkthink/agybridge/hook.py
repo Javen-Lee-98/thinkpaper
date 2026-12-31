@@ -76,15 +76,17 @@ def pre_invocation(sid, data, action):
     def begin(record):
         nonlocal sub, wake, slash, active, ai_changed
         # 与后台写 sent 使用同一把会话锁；认领与标忙之间没有可送下一页的空隙。
-        try:
-            os.replace(sent, claimed)
-        except FileNotFoundError:
-            pass
-        else:
+        # 用户说的是断开（/ink off）：等着的页不认领，照断开办（connect_action 撤掉 sent，页留在服务的队列里）
+        if action != "off":
             try:
-                sub = common.read_json(claimed)["sub"]
-            finally:
-                claimed.unlink(missing_ok=True)
+                os.replace(sent, claimed)
+            except FileNotFoundError:
+                pass
+            else:
+                try:
+                    sub = common.read_json(claimed)["sub"]
+                finally:
+                    claimed.unlink(missing_ok=True)
         prev_ai = record.get("ai")
         ai = common.resolve_ai_name(model_name, record)
         ai_changed = bool(record.get("ink") and prev_ai and prev_ai != ai)

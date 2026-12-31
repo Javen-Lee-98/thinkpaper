@@ -55,7 +55,7 @@ await T.tap('button.tp-sess[data-sid=B]', 600);
 T.ok('点整行记住 notes', (await info()).target.sid === 'B');
 await T.tap('#targetBtn');
 await T.tap('button.tp-sess[data-sid=A]', 600);
-T.ok('平时发给 paper，两个入口一致', (await T.text('#targetBtn .target-name')) === 'paper' && (await label()).includes('paper') && (await T.text('#actTarget')).includes('paper'));
+T.ok('平时发给 paper，两个入口一致（钮上不标 Claude，抽屉那一行标）', (await T.text('#targetBtn .target-name')) === 'paper' && (await label()).includes('paper') && (await T.text('#actTarget')) === '这本发往：Claude paper ▾');
 await write();
 await T.tap('#check');
 const a = await got('A');
@@ -74,7 +74,7 @@ await js('window.__ink.closeCard()');
 await write();
 await T.tap('#check');
 const b = await got('B');
-T.ok('回执写这次真正交给的对话', (await T.text('#toast')).includes('已发给「notes」'));
+T.ok('回执写这次真正交给的对话', (await T.text('#toast')).includes('已发给「Claude notes」'));
 T.ok('实际收件对话收到作者说明', b.text.includes('不是这个对话写的'));
 T.ok('交完恢复', !(await label()).includes('这一次') && (await label()).includes('paper') && (await info()).target.sid === 'A');
 await write();
@@ -112,7 +112,7 @@ await write();
 await once('B');
 await T.tap('#check');
 const batch = await got('B');
-T.ok('两页一起交给 notes，平时的去向保留', (await T.text('#toast')).includes('已把 2 页发给「notes」')
+T.ok('两页一起交给 notes，平时的去向保留', (await T.text('#toast')).includes('已把 2 页发给「Claude notes」')
   && (await info()).target.sid === 'A' && !(await label()).includes('这一次') && Boolean(batch));
 
 const img = join(T.ROOT, 'push.png');
@@ -150,6 +150,12 @@ for (const [name, width, height, en] of [['landscape', 1194, 834], ['portrait', 
   }
   await T.sleep(500);
   await layout(name);
+  // 钮上的对话名整个放得下，不被省略号吃掉（2026-12-15 起 Claude 的对话在单子里、抽屉那一行、提示里标「Claude」，钮上照旧不标：
+  // 钮是定宽的，加了「Claude 」竖屏就只剩「Claude …」，看不到是哪个文件夹）。窄屏钮上只有箭头，不查
+  if (width > 760) {
+    const fit = await js(`(() => { const e = document.querySelector('#tools .target-name'); return { text: e.textContent, whole: e.scrollWidth <= e.clientWidth + 1 }; })()`);
+    T.ok(name + '：钮上的对话名 paper 整个放得下', fit.text === 'paper' && fit.whole, fit);
+  }
   await T.tap('#toolsBars', 700);
   await layout(name + '-bar', '#bar');
   await T.tap('#barTarget');

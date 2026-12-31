@@ -8,7 +8,8 @@
 // 5. 交出去失败：断开（浏览器拦下平板的请求）时在那一本的第 2 页上点「AI」、再到草稿本第 1 页写字点「AI」；电脑上删掉那一本的第 2 页；
 //    连上后顶上说「《那一本》第 2 页没交成：这一页已经删了」，那一项还在，后面那页也没交；点那一项的「不交了」，接着把草稿本那页交了。
 // 6. 排着的不是眼前这一页：不翻过去，由电脑画那一本里新写的页交出去。
-// 7. 同一本里排着 X、Y，X「不交了」：Y 交出去时 X 也跟着交——现在的规矩，和在线点「AI」一样（带队暂定不改）。
+// 7. 同一本里排着 X、Y，X「不发了」：Y 交出去时 X 不跟着交（2026-12-16 用户定「点了『不发了』的页，下次自动一起发时排除」；
+//    以前带队暂定的是 X 跟着交）。之后在线时在 Y 点「AI」，X 也不带；回到 X 点「AI」，X 交出去，不再算「先不带的页」。
 // 只在 Chromium（Edge）上跑过，iPad 上的 Safari 没试。没装 cryptography 时跳过。
 // 跑法：node tests/run_browser.mjs <临时目录> --only offline_send；有一项不对退出码 1。
 import { boot, sleep } from '../browser_lib.mjs';
@@ -24,6 +25,7 @@ const queued = () => js(`window.__ink.SENDQ.list.length`);
 const ai = async () => { await T.tap('#check', 900); };
 const addPage = () => js(`(() => { const b = [...document.querySelectorAll('#barAdd, #chipAdd')].find((x) => !x.hidden && x.getClientRects().length); b.click(); return b.id; })()`);
 const subs = async () => { const out = []; for (;;) { const s = await T.poll('S1'); if (!s) return out; out.push(s); } };
+const keysOf = (s) => { const m = T.metaOf(s); return m.kind === 'scan' ? Object.values(m.pages || {}).map((p) => p.key) : [m.page_key]; };
 
 const other = (await T.apiJson('/api/notebook/new', { method: 'POST', body: JSON.stringify({ title: '另一本' }) })).id;
 await T.api('/api/page/insert', { method: 'POST', body: JSON.stringify({ nb: other, after: 0 }) });
@@ -127,9 +129,7 @@ T.ok('连上后交了那一本，眼前还是草稿本第 1 页', await T.waitFo
 const s6 = await T.waitSub('S1'), m6 = s6 && T.metaOf(s6);
 T.ok('交到了：是那一本的第 1 页，交的是新写的那两笔', Boolean(m6) && m6.nb === other && Object.values(m6.pages || {}).some((p) => p.key === 'p0000' && (p.live || []).length === 2),
   m6 && [m6.nb, Object.values(m6.pages || {}).map((p) => [p.key, (p.live || []).length])]);
-// ================= 7. 同一本里排着 X、Y，X 点了「不交了」：Y 交出去时 X 也跟着交了。
-// 这是现在的规矩（带队 2026-12-13 暂定不改）：交排着的页走的是点「AI」那条路，和在线时一样，把这本里新写的页一起交；
-// 「不交了」只是不再单独为它交一次
+// ================= 7. 同一本里排着 X、Y，X 点了「不发了」：Y 交出去时 X 不跟着交（2026-12-16 用户定的；以前带队暂定 X 跟着交）
 await T.openNotebook('scratch', 0);
 blocking = true;
 T.ok('（再断开）', await T.waitFor('!window.__ink.S.online', 40000), null);
@@ -146,7 +146,20 @@ await js(`[...document.querySelectorAll('#sendQList li')].find((li) => li.textCo
 T.ok('X「不交了」：剩 Y', await T.waitFor(`window.__ink.SENDQ.list.length === 1 && window.__ink.SENDQ.list[0].key === ${JSON.stringify(yKey)}`, 4000), await rows());
 blocking = false;
 T.ok('连上后 Y 交出去了', await T.waitFor(`window.__ink.SENDQ.list.length === 0`, 40000), await bar());
-const s7 = await T.waitSub('S1'), k7 = s7 ? Object.values(T.metaOf(s7).pages || {}).map((p) => p.key) : [];
-T.ok('现在的规矩：X 也跟着交了（这本里新写的页一起交，和在线点「AI」一样）', k7.includes(yKey) && k7.includes(xKey), [k7, xKey, yKey]);
+const s7 = await T.waitSub('S1'), k7 = s7 ? keysOf(s7) : [];
+T.ok('X 没跟着交：只交了 Y', k7.includes(yKey) && !k7.includes(xKey), [k7, xKey, yKey]);
+const skipped = () => js(`JSON.parse(localStorage.getItem('inkthink.sendSkip') || '[]').map((x) => x.key)`);
+T.ok('X 记成了「先不带的页」', (await skipped()).includes(xKey), await skipped());
+// 在线时在 Y 再写一笔、点「AI」：X 也不带
+await T.pen(T.line(120, 650, 200));
+await ai();
+const s7b = await T.waitSub('S1'), k7b = s7b ? keysOf(s7b) : [];
+T.ok('在线时在 Y 点「AI」：只交 Y，X 也不带', JSON.stringify(k7b) === JSON.stringify([yKey]), [k7b, xKey, yKey]);
+// 回到 X 点「AI」：X 交出去，不再是「先不带的页」
+await T.openPage(0);
+await ai();
+const s7c = await T.waitSub('S1'), k7c = s7c ? keysOf(s7c) : [];
+T.ok('回 X 点「AI」：X 交出去了', k7c.includes(xKey), [k7c, xKey]);
+T.ok('X 不再是「先不带的页」', !(await skipped()).includes(xKey), await skipped());
 T.ok('页面里没有没接住的错', T.errors.length === 0, T.errors);
 await T.finish();

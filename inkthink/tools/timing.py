@@ -1,4 +1,4 @@
-"""阶段 0 的计时脚本：每次投递从「平板发出」到「第一笔蓝字写回」用了多久，一轮多长，投递有多胖。
+"""阶段 0 的计时脚本：每次投递从「平板发出」到「第一次写回」用了多久，一轮多长，投递有多胖。
 
 数据来源（只读）：
 - data/submissions/<投递编号>/：message.txt 的字数、图片的像素；编号里带着平板发出的本地时间；
@@ -18,6 +18,16 @@ token 是估计：文字按每字约 1 个 token；图片按每 28×28 像素 1 
     对应的项目文件夹名在运行时由这个路径算出来，见 sandbox_globs()）；
     给了 --project-glob 就只算合式子的文件夹，不再默认排除。日期按本机时区的日子算，含头含尾。
 
+第一次写回成功（--first-ok，B-3）：只读对话记录、不读 data/，切轮和筛法同 --segments，交稿连英文「[ThinkPaper]」开头的也认：
+    .venv\\Scripts\\python.exe tools\\timing.py --first-ok [--projects 目录 ...] [--since 日期] [--until 日期] [--today 日期]
+        [--project-glob 式子 ...] [--exclude-project-glob 式子 ...]
+    只出秒数、轮数，不出项目文件夹名。
+
+交页准备（--prep，2026-12-15 分段计时）：只读服务记的 data/metrics/prep.jsonl（server.py、preptime.py 写的），
+按主线程各段、线程池里的几段、等锁、哪一家接的、平板量的两段列次数、中位、90 分位、最长：
+    .venv\\Scripts\\python.exe tools\\timing.py --prep [--data data] [--since 2026-12-16]
+    只出次数和秒数，不出投递编号、对话编号。
+
 只输出编号和数字，不输出投递内容。
 """
 import argparse
@@ -25,12 +35,13 @@ import csv
 import fnmatch
 import functools
 import json
+import math
 import re
 import statistics
 import subprocess
 import sys
 from collections import Counter
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from PIL import Image
@@ -182,19 +193,20 @@ def is_plain_user(row):
     return row.get("type") == "user" and not any(b.get("type") == "tool_result" for b in blocks(row))
 
 
-def cuts_turn(row):
+def cuts_turn(row, marks=(MARK,)):
     """截断上一轮的用户行：不是工具结果，也不是 Claude Code 自己插进来的提示（isMeta，比如一次读了几张图以后插的那一行）；
-    插进来的那种只有以「【草稿纸】」开头时才算（2026-12-07 S1 实验里查出：读图后的 isMeta 行把一轮截断，调过 ink_reply 的轮记成没写回）。"""
-    return is_plain_user(row) and (not row.get("isMeta") or first_text(row).lstrip().startswith(MARK))
+    插进来的那种只有以「【草稿纸】」开头时才算（2026-12-07 S1 实验里查出：读图后的 isMeta 行把一轮截断，调过 ink_reply 的轮记成没写回）。
+    marks：交稿开头的标记，缺省只认中文的（--segments 一直这样）；--first-ok 连英文的「[ThinkPaper]」一起认。"""
+    return is_plain_user(row) and (not row.get("isMeta") or first_text(row).lstrip().startswith(tuple(marks)))
 
 
-def read_rows(path):
-    """一份对话记录的行（dict），按文件里的先后；没有「【草稿纸】」的文件直接跳过。"""
+def read_rows(path, marks=(MARK,)):
+    """一份对话记录的行（dict），按文件里的先后；没有交稿标记（缺省「【草稿纸】」）的文件直接跳过。"""
     try:
         text = Path(path).read_text("utf-8", errors="replace")
     except OSError:
         return []
-    if MARK not in text:
+    if not any(m in text for m in marks):
         return []
     rows = []
     for line in text.split("\n"):  # 不用 splitlines：行里的 U+2028 不是换行
@@ -253,7 +265,7 @@ def measure_turn(start, t0, body, tz=None):
     m = ID_RE.search(c if isinstance(c, str) else "".join(str(b.get("text", "")) for b in blocks(start) if b.get("type") == "text"))
     status = "no_reply" if reply is None else ("no_request" if last_req is None else "ok")
     ok = status == "ok"
-    return {
+    out = {
         "submission": m.group(1) if m else "",
         "date": t0.astimezone(tz).date().isoformat(),
         "arrived": t0.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
@@ -270,11 +282,14 @@ def measure_turn(start, t0, body, tz=None):
         "requests": reqs,
         "kind": "+".join(kinds) if ok and mark is not None else "none",
     }
+    out.update(first_ok(t0, reply_calls(body)))  # --first-ok 用的几项（B-3）；--segments 的输出不看它们
+    return out
 
 
-def split_turns(rows, tz=None):
+def split_turns(rows, tz=None, marks=(MARK,)):
     """对话记录的行 → 每一次以「【草稿纸】」开头的单页交稿一轮（包括没写回的，status 标出来）。
-    跳过没有时刻的行和 isSidechain 的行；一轮到下一条不是工具结果的用户行为止（Claude Code 插进来的 isMeta 行不算，见 cuts_turn）。"""
+    跳过没有时刻的行和 isSidechain 的行；一轮到下一条不是工具结果的用户行为止（Claude Code 插进来的 isMeta 行不算，见 cuts_turn）。
+    marks 见 cuts_turn。"""
     timed = []
     for r in rows:
         if not isinstance(r, dict) or not r.get("timestamp") or r.get("isSidechain"):
@@ -286,11 +301,11 @@ def split_turns(rows, tz=None):
     turns, i = [], 0
     while i < len(timed):
         r, t0 = timed[i]
-        if not (is_plain_user(r) and first_text(r).lstrip().startswith(MARK)):
+        if not (is_plain_user(r) and first_text(r).lstrip().startswith(tuple(marks))):
             i += 1
             continue
         j = i + 1
-        while j < len(timed) and not cuts_turn(timed[j][0]):
+        while j < len(timed) and not cuts_turn(timed[j][0], marks):
             j += 1
         turns.append(measure_turn(r, t0, timed[i + 1:j], tz))
         i = j
@@ -352,7 +367,7 @@ def in_days(turn, since=None, until=None):
     return (not since or turn["date"] >= since) and (not until or turn["date"] <= until)
 
 
-def scan_projects(roots, include=(), exclude=(), since=None, until=None, tz=None):
+def scan_projects(roots, include=(), exclude=(), since=None, until=None, tz=None, marks=(MARK,)):
     """{turns: 算进来的轮, skipped: {没算进来的项目文件夹: 其中有写回的轮数}, folders: 扫了几个项目文件夹}"""
     turns, skipped, folders = [], {}, 0
     for root in roots:
@@ -367,7 +382,7 @@ def scan_projects(roots, include=(), exclude=(), since=None, until=None, tz=None
             if not take:
                 skipped.setdefault(d.name, 0)
             for f in files:
-                for t in split_turns(read_rows(f), tz):
+                for t in split_turns(read_rows(f, marks), tz, marks):
                     if not in_days(t, since, until):
                         continue
                     t["project"], t["session"] = d.name, f.stem
@@ -483,12 +498,352 @@ def write_turns(turns, path):
             w.writerow({k: "" if v is None else v for k, v in r.items()})
 
 
+# ---------- 第一次写回成功（--first-ok，B-3，2026-12-15 加）：只读对话记录、不读 data/ ----------
+# 每次单页交稿（以「【草稿纸】」或英文「[ThinkPaper]」开头的用户消息），从进对话起算两个数：
+#   to_ok      进对话 → 第一次写回成功的 ink_reply 拿到结果的那一行
+#   to_visible 进对话 → 第一次写回了纸上看得见的东西（items 里有 read 以外的、没被服务退回的）的 ink_reply 拿到结果的那一行
+# 另记第一次调 ink_reply 是不是只交了读法（items 全是 read）、是不是失败了：12-05 那套「进对话 → 第一次调 ink_reply」受没受影响。
+# 「写完红笔」那一刻在交稿的 meta 里（红笔组的 t1），这里不读笔记，所以只从进对话起算。
+EN_MARK = "[ThinkPaper]"
+FIRST_OK_MARKS = (MARK, EN_MARK)
+# 写回成功的固定开头：插件和 Codex 的 MCP（mcp_server.py）是「已写到草稿纸」，Antigravity 的桥（agybridge/mcp.py）是「已写回」；中英各一份
+REPLY_OK_HEADS = ("已写到草稿纸", "Written to ThinkPaper", "已写回 ", "Wrote ")
+# 说「没办成」的固定开头（插件 register.tsx、mcp_server.py、agybridge/mcp.py 和 common.py 的中英两份，加上宿主自己拦下时的壳）。
+# 宿主多数时候另有出错标记（Claude 的 is_error、Codex 的 isError 或 status failed、Antigravity 的 ERROR）；
+# 等回答的长轮询失败（「没等到回答：…」）这类是当成正常结果回的，只能认开头。
+FAIL_HEADS = (
+    "<tool_use_error>", "inkpad registered the tool",
+    "没写成：", "没推送成：", "没导入成：", "没取到：", "没问成：", "没发成：", "没办成：", "没处理成：",
+    "Not written: ", "Not pushed: ", "Not imported: ", "Could not get it: ", "Could not ask: ", "Not sent: ", "Not done: ",
+    "没等到回答", "没等到用户选", "没等到确认回答", "No answer received", "No answer came", "No choice received",
+    "The user's choice did not come", "No confirmation answer came",
+    "inkpad 插件出错", "The inkpad plugin hit an error", "连不上草稿纸服务", "连不上 Windows 上的草稿纸服务",
+    "Cannot connect to the ThinkPaper server", "草稿纸服务没有运行", "The ThinkPaper server is not running",
+    "草稿纸的 MCP 服务器出错", "The ThinkPaper MCP server hit an error", "这个草稿纸连接已属于另一个",
+    "This ThinkPaper connection already belongs", "没能查到草稿纸的连接状态", "Could not get the ThinkPaper connection status",
+    "缺少 ", "path is missing", "questions is missing", "mode 只能是", "mode can only", "options 最多", "options can have at most",
+    "question 和 result", "要给 question", "Give question", "Give only one", "arguments 要是一个对象", "arguments must be",
+    "language 只能是", "language must be",
+    "错误：", "Error: ", "写回草稿纸失败：", "Writing back to ThinkPaper failed", "没取到快照：", "Could not get the snapshot",
+    "没取到整本检测结果：", "Could not get the whole-notebook check", "没发出确认卡片：", "The confirmation card was not sent",
+    "没发成卡片：", "The card was not sent", "没等到用户选择", "认不出这是哪个对话", "Cannot tell which session",
+    "草稿纸 MCP 服务器处理失败", "The ThinkPaper MCP server failed", "未知工具：", "Unknown tool: ",
+)
+# 写回成功、但有几条被服务退回：「第 k 条…没写上」「第 k 条 result…没记上」，英文「Item k…was not written / recorded」。k 从 1 数，对着交上来的 items
+REJECT_RE = re.compile(r"第 ?(\d+) ?条[^\n]{0,200}?没(?:写上|记上)|Item (\d+)\b[^\n]{0,300}?was not (?:written|recorded)")
+
+
+def result_text(content):
+    """Claude 工具结果的文字：字符串，或 text 块拼起来。"""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(str(b.get("text", "")) for b in content if isinstance(b, dict) and b.get("type") == "text")
+    return ""
+
+
+def result_failed(text, flagged=False):
+    """一次工具调用没办成：宿主标了出错，或者结果以 FAIL_HEADS 里的话开头。"""
+    return bool(flagged) or str(text or "").lstrip().startswith(FAIL_HEADS)
+
+
+def reply_ok(text, flagged=False):
+    """一次 ink_reply 写回成功：没办成的不算，还要以「已写到草稿纸」这类成功的话开头（认不出的也不算成功）。"""
+    return not result_failed(text, flagged) and str(text or "").lstrip().startswith(REPLY_OK_HEADS)
+
+
+def reply_items(raw):
+    """ink_reply 的 items：列表，或写成 JSON 字符串的列表；都不是给 None。"""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return None
+    return raw if isinstance(raw, list) else None
+
+
+def rejected_items(text):
+    """结果里被服务退回的是第几条（从 1 数）。"""
+    return {int(a or b) for a, b in REJECT_RE.findall(str(text or ""))}
+
+
+def reply_visible(items, text):
+    """这次写回有没有纸上看得见的：items 里 read 以外的、没被退回的（和服务的 shown_items 一个判法，再去掉退回的几条）。"""
+    if not isinstance(items, list):
+        return False
+    gone = rejected_items(text)
+    return any(isinstance(it, dict) and it.get("type") != "read" and k not in gone for k, it in enumerate(items, 1))
+
+
+def read_only(items):
+    """items 全是 read（只交了读法）。"""
+    return bool(items) and all(isinstance(it, dict) and it.get("type") == "read" for it in items)
+
+
+def reply_calls(body):
+    """一轮里每次调 ink_reply（按先后）：{called, landed, ok, visible, read_only}。没有结果的算没成功。"""
+    results = {}
+    for x, tx in body:
+        if x.get("type") == "user":
+            for b in blocks(x):
+                if b.get("type") == "tool_result" and b.get("tool_use_id") not in results:
+                    results[b.get("tool_use_id")] = (tx, result_text(b.get("content")), bool(b.get("is_error")))
+    out = []
+    for x, tx in body:
+        if x.get("type") != "assistant":
+            continue
+        for b in blocks(x):
+            if b.get("type") != "tool_use" or not str(b.get("name", "")).endswith("ink_reply"):
+                continue
+            landed, text, err = results.get(b.get("id"), (None, "", True))
+            items = reply_items((b.get("input") or {}).get("items"))
+            ok = landed is not None and reply_ok(text, err)
+            out.append({"called": tx, "landed": landed, "ok": ok, "visible": ok and reply_visible(items, text),
+                        "read_only": read_only(items)})
+    return out
+
+
+def first_ok(t0, calls):
+    """{to_ok, to_visible: 秒或 None；first_read_only, first_failed: 第一次调 ink_reply 只交了读法、失败了（没调过给 None）}"""
+    ok = next((c for c in calls if c["ok"]), None)
+    vis = next((c for c in calls if c["visible"]), None)
+    first = calls[0] if calls else None
+    return {"to_ok": _seconds(ok["landed"], t0) if ok else None,
+            "to_visible": _seconds(vis["landed"], t0) if vis else None,
+            "first_read_only": first["read_only"] if first else None,
+            "first_failed": (not first["ok"]) if first else None}
+
+
+def rank_quantile(vals, p):
+    """最近秩的分位数：排好序后第 ⌈p·n⌉ 个；空的给 None。"""
+    vals = sorted(v for v in vals if v is not None)
+    if not vals:
+        return None
+    return vals[max(0, math.ceil(p * len(vals)) - 1)]
+
+
+def spread(vals):
+    """(个数, 中位, 90 分位（最近秩）, 最大)；中位是平常的中位数（偶数个取中间两个的平均）。"""
+    vals = [v for v in vals if v is not None]
+    if not vals:
+        return 0, None, None, None
+    return len(vals), statistics.median(vals), rank_quantile(vals, .9), max(vals)
+
+
+def window(today, days=30):
+    """最近 days 天：today 往前 days-1 天到 today（含头含尾），返回两个 ISO 日期。"""
+    d = date.fromisoformat(today)
+    return (d - timedelta(days=days - 1)).isoformat(), d.isoformat()
+
+
+def cells(vals, unit=""):
+    n, med, p90, mx = spread(vals)
+    if not n:
+        return "0 | — | — | —"
+    return f"{n} | {med:.1f}{unit} | {p90:.1f}{unit} | {mx:.1f}{unit}"
+
+
+def report_first_ok(scan, today, since=None, until=None):
+    turns = scan["turns"]
+    lo, hi = window(today)
+    recent = [t for t in turns if lo <= t["date"] <= hi]
+    print("## B-3 进对话 → 第一次写回成功（Claude，只读对话记录）\n")
+    print(f"扫了 {scan['folders']} 个项目文件夹，没算的（实验沙盒等）{len(scan['skipped'])} 个。日期 {since or '最早'} 到 {until or '最近'}"
+          f"（本机时区）；最近 30 天是 {lo} 到 {hi}。")
+    print("单页交稿：以「【草稿纸】」或「[ThinkPaper]」开头的用户消息；一轮到下一条不是工具结果的用户消息为止（和 --segments 同一套切法，没去重）。")
+    print("写回成功：ink_reply 的结果没被标成出错，并以「已写到草稿纸」这类成功的话开头；看得见：items 里有 read 以外的、没被服务退回的。")
+    print("时刻都取那次调用拿到结果的那一行；「总」是 12-05 那套的「进对话 → 第一次调 ink_reply」，取调用那一行。")
+    print("从「写完红笔」起算要接上交稿 meta 里红笔组的 t1，这里不读笔记，没算。\n")
+    print("| 量 | 全部：轮数 | 中位 | 90 分位 | 最大 | 最近 30 天：轮数 | 中位 | 90 分位 | 最大 |\n|---|---|---|---|---|---|---|---|---|")
+    for label, key in (("总：进对话 → 第一次调 ink_reply（秒）", "total"), ("进对话 → 第一次写回成功（秒）", "to_ok"),
+                       ("进对话 → 第一次写回了看得见的（秒）", "to_visible")):
+        print(f"| {label} | {cells([t[key] for t in turns])} | {cells([t[key] for t in recent])} |")
+    print("\n| 第一次调 ink_reply | 全部 | 最近 30 天 |\n|---|---|---|")
+    for label, pick in (("调过 ink_reply 的轮", lambda t: t["first_failed"] is not None),
+                        ("其中第一次只交了读法（items 全是 read）", lambda t: t["first_read_only"]),
+                        ("其中第一次失败了", lambda t: t["first_failed"]),
+                        ("其中第一次只交了读法、又失败了", lambda t: t["first_read_only"] and t["first_failed"]),
+                        ("调过、但这一轮一次也没写回成功", lambda t: t["first_failed"] is not None and t["to_ok"] is None),
+                        ("写回成功过、但这一轮没写回看得见的", lambda t: t["to_ok"] is not None and t["to_visible"] is None),
+                        ("按 --segments 的拆法能拆的轮（含「[ThinkPaper]」开头的，--segments 自己不算这种）", lambda t: t["status"] == "ok"),
+                        ("其中第一次只交了读法", lambda t: t["status"] == "ok" and t["first_read_only"]),
+                        ("其中第一次失败了", lambda t: t["status"] == "ok" and t["first_failed"])):
+        print(f"| {label} | {sum(1 for t in turns if pick(t))} | {sum(1 for t in recent if pick(t))} |")
+    dup = len(turns) - len({t["arrived"] for t in turns})
+    print(f"\n单页交稿 {len(turns)} 轮（最近 30 天 {len(recent)} 轮）；其中交稿时刻和别的轮完全一样的 {dup} 轮（没去重）。")
+    print("服务记的 replied（data/metrics/rounds.jsonl，server.py 写回那里 app.progress(…, \"replied\")）在写回成功时就记，"
+          "只交读法也记；本脚本缺省输出里的「发出 → 第一次写回」用的就是它（12-15 以前叫「第一笔蓝字」），所以它是「第一次写回成功」，"
+          "不一定是看得见的蓝字；看得见的那一刻见 --prep。")
+
+
+def main_first_ok(a):
+    scan = scan_projects(a.projects, a.project_glob, a.exclude_project_glob, a.since, a.until, marks=FIRST_OK_MARKS)
+    report_first_ok(scan, a.today or date.today().isoformat(), a.since, a.until)
+    return 0
+
+
 def main_segments(a):
     scan = scan_projects(a.projects, a.project_glob, a.exclude_project_glob, a.since, a.until)
     report_segments(scan, a.since, a.until)
     if a.turns:
         write_turns(scan["turns"], a.turns)
         print(f"\n逐轮结果：{a.turns}")
+    return 0
+
+
+# ---------- 交页准备（--prep）：读服务记的 data/metrics/prep.jsonl（2026-12-15 分段计时） ----------
+# 一次交页最多三种行，同一个投递编号：src=server（服务记的：每段用时、等锁、哪一家接的）、src=tablet（平板量的两段：
+# resp_ms 点「AI」→ 拿到回话，blue_ms 点「AI」→ 第一笔看得见的蓝字，或 blue=not_open 那一页没开着）、
+# src=shown（服务记的这一轮第一次看得见的写回；服务重启后可能再记一行，取最早的）。
+# steps 是主线程首尾相接的几段（加起来就是 total_ms）；pool 是线程池里和主线程同时跑的几段，不和 steps 相加。
+# fitz_wait_ms 是这一次交页几个线程等渲染锁的合计：主线程和池里的线程互相等时可以超过墙上时间。
+PREP_KINDS = (("send", "单页交"), ("send_all", "几页一起交"), ("snapshot", "快照"))
+PREP_STEPS = (("body", "收请求体"), ("check", "查本子、找页"), ("send_lock", "等 send_lock"), ("target", "找发往的对话"),
+              ("load", "读页、存截图"), ("groups", "分组对照、证据"), ("plan", "段落表、拼接计划"), ("printed", "印刷字遮罩"),
+              ("page_base", "取底图、交出画图的活"), ("main_image", "主图"), ("sheet", "字帖"), ("wait_reco", "等 Windows 识别"),
+              ("lines", "列读法、分行"), ("wait_drawings", "等窗口图、放大图、拼接图"), ("strips", "对号条"), ("cards", "卡片图"),
+              ("relations", "位置说法、别的对话的蓝字"), ("memory", "读法更正、词表、欠的回报"), ("message", "拼消息"),
+              ("write", "写交稿记录"), ("enqueue", "排进队、撤旧单"),
+              # 几页一起交（scan）另有的几段
+              ("pick", "挑页"), ("page_setup", "每页：取底图、算范围"), ("page_image", "每页：画整页图"), ("reco", "Windows 识别"),
+              ("window", "窗口图"), ("page_rest", "每页：剩下的"))
+PREP_POOL = (("reco", "Windows 识别"), ("stitch", "拼接总览"), ("window", "窗口图"), ("zoom", "放大图"))
+# 等渲染锁时锁被谁拿着：服务记的是拿锁那个请求的函数名（server.py 里 api_、bridge_ 开头的），这里给常见的几个配上说法
+PREP_HOLDERS = {"本次交页": "这次交页自己的另一个线程", "别的交页": "另一次交页", "不知道": "没记上是谁",
+                "api_book_page": "书页图", "api_thumb": "缩略图", "api_notebook": "页面信息", "api_page": "读页",
+                "api_send": "单页交", "api_send_all": "几页一起交", "api_snapshot": "快照", "bridge_scan": "AI 取的整本检测",
+                "bridge_reply": "AI 写回", "bridge_show": "AI 推页"}
+
+
+def load_prep(data, since=None):
+    """读 prep.jsonl：交回 ({编号: 服务记的那一行}, {编号: [平板的行]}, {编号: 最早的 shown 时刻}, 认不出的行数)。
+    since（YYYY-MM-DD）按投递编号里的日子筛，含当天。没有这个文件交回 None。"""
+    f = data / "metrics" / "prep.jsonl"
+    if not f.is_file():
+        return None
+    day = since.replace("-", "") if since else None
+    server, tablet, shown, bad = {}, {}, {}, 0
+    for line in f.read_text("utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            r = json.loads(line)
+        except ValueError:
+            bad += 1
+            continue
+        if not isinstance(r, dict) or not isinstance(r.get("id"), str):
+            bad += 1
+            continue
+        if day and r["id"][:8] < day:
+            continue
+        src = r.get("src")
+        if src == "server":
+            server.setdefault(r["id"], r)
+        elif src == "tablet":
+            tablet.setdefault(r["id"], []).append(r)
+        elif src == "shown" and isinstance(r.get("t"), (int, float)):
+            shown[r["id"]] = min(shown.get(r["id"], r["t"]), r["t"])
+        else:
+            bad += 1
+    return server, tablet, shown, bad
+
+
+def _secs(vals):
+    """毫秒 → 秒，只留数。"""
+    return [v / 1000 for v in vals if isinstance(v, (int, float)) and not isinstance(v, bool)]
+
+
+def _row(label, vals_ms, extra=""):
+    n, med, p90, mx = spread(_secs(vals_ms))
+    if not n:
+        return f"| {label} | 0 | — | — | — |{extra}"
+    return f"| {label} | {n} | {med:.2f} | {p90:.2f} | {mx:.2f} |{extra}"
+
+
+def report_prep(loaded):
+    server, tablet, shown, bad = loaded
+    rows = list(server.values())
+    kinds = Counter(r.get("kind") for r in rows)
+    trows = [t for ts in tablet.values() for t in ts]
+    print("## 交页准备（data/metrics/prep.jsonl）\n")
+    print(f"服务记的 {len(rows)} 次（" + "、".join(f"{name} {kinds.get(k, 0)}" for k, name in PREP_KINDS)
+          + f"）；平板发来的 {len(trows)} 行；第一次看得见的写回 {len(shown)} 次。" + (f"认不出的行 {bad} 行，没算。" if bad else ""))
+    print("秒数都是「次数 | 中位 | 90 分位（最近秩）| 最长」。\n")
+
+    print("### 准备一共多久（服务收到请求 → 交出去，秒）\n\n| 交法 | 次数 | 中位 | 90 分位 | 最长 |\n|---|---|---|---|---|")
+    for k, name in PREP_KINDS:
+        print(_row(name, [r.get("total_ms") for r in rows if r.get("kind") == k]))
+
+    total = sum(r["total_ms"] for r in rows if isinstance(r.get("total_ms"), (int, float)))
+    names = [k for k, _ in PREP_STEPS]
+    seen = {k for r in rows for k in (r.get("steps") or {})}
+    label = dict(PREP_STEPS)
+    print("\n### 主线程各段（首尾相接，加起来就是一共多久；秒）\n\n| 段 | 次数 | 中位 | 90 分位 | 最长 | 合计占比 |\n|---|---|---|---|---|---|")
+    for k in [k for k in names if k in seen] + sorted(seen - set(names)):
+        vals = [(r.get("steps") or {}).get(k) for r in rows]
+        vals = [v for v in vals if isinstance(v, (int, float))]
+        share = f" {100 * sum(vals) / total:.1f}% |" if total > 0 else " — |"
+        print(_row(f"{k} {label.get(k, '')}".rstrip(), vals, share))
+
+    pool_seen = {k for r in rows for k in (r.get("pool") or {})}
+    if pool_seen:
+        plabel = dict(PREP_POOL)
+        print("\n### 线程池里同时跑的（和主线程同时，不和上面相加；秒）\n\n| 段 | 次数 | 中位 | 90 分位 | 最长 |\n|---|---|---|---|---|")
+        for k in [k for k, _ in PREP_POOL if k in pool_seen] + sorted(pool_seen - set(plabel)):
+            print(_row(f"{k} {plabel.get(k, '')}".rstrip(), [(r.get("pool") or {}).get(k) for r in rows]))
+
+    print("\n### 等锁（只算等过的那几次，秒）\n\n| 锁 | 次数 | 中位 | 90 分位 | 最长 |\n|---|---|---|---|---|")
+    print(_row("等 send_lock（另一次交页、换发往正拿着）", [r.get("send_lock_ms") for r in rows if (r.get("send_lock_ms") or 0) > 0]))
+    print(_row("等渲染锁（FITZ_LOCK，几个线程合计）", [r.get("fitz_wait_ms") for r in rows if (r.get("fitz_wait_ms") or 0) > 0]))
+    holders = {}
+    for r in rows:
+        for who, v in (r.get("fitz_holders") or {}).items():
+            if isinstance(v, dict):
+                h = holders.setdefault(who, [0, 0.0])
+                h[0] += v.get("n") or 0
+                h[1] += v.get("ms") or 0
+    if holders:
+        print("\n等渲染锁时锁被谁拿着（合计）：\n\n| 谁拿着 | 次数 | 合计秒 |\n|---|---|---|")
+        for who, (n, ms) in sorted(holders.items(), key=lambda x: -x[1][1]):
+            name = f"{who}（{PREP_HOLDERS[who]}）" if who in PREP_HOLDERS else who
+            print(f"| {name} | {n} | {ms / 1000:.2f} |")
+        print("\n主线程和线程池里的线程互相等时，几个线程等的合计可以超过墙上时间。")
+
+    print("\n### 按哪一家接的（准备一共多久，秒）\n\n| 哪一家 | 次数 | 中位 | 90 分位 | 最长 |\n|---|---|---|---|---|")
+    for ai in sorted({str(r.get("ai") or "不知道") for r in rows}, key=lambda a: (a == "不知道", a)):
+        print(_row(ai, [r.get("total_ms") for r in rows if str(r.get("ai") or "不知道") == ai]))
+
+    # 平板：排着队的看 resp 那一行的 queued（blue 那一行不带）；中间进过后台的那一行不算（iPad 上后台时钟可能停走）
+    queued = {i for i, ts in tablet.items() if any(t.get("queued") is True for t in ts)}
+    hidden = sum(1 for t in trows if t.get("hidden") is True)
+    keep = [t for t in trows if t.get("hidden") is not True]
+    print("\n### 平板量的（用平板自己的钟，秒）\n\n| 量 | 次数 | 中位 | 90 分位 | 最长 |\n|---|---|---|---|---|")
+    for pre, pick in (("", lambda t: t["id"] not in queued), ("排着队后来才发的：", lambda t: t["id"] in queued)):
+        print(_row(f"{pre}点「AI」→ 拿到回话", [t.get("resp_ms") for t in keep if pick(t) and "resp_ms" in t]))
+        print(_row(f"{pre}点「AI」→ 第一笔看得见的蓝字", [t.get("blue_ms") for t in keep if pick(t) and "blue_ms" in t]))
+    by_ai = {}
+    for t in keep:
+        if "blue_ms" in t and t["id"] not in queued:
+            by_ai.setdefault(str((server.get(t["id"]) or {}).get("ai") or "不知道"), []).append(t["blue_ms"])
+    if by_ai:
+        print("\n| 点「AI」→ 第一笔看得见的蓝字，按哪一家 | 次数 | 中位 | 90 分位 | 最长 |\n|---|---|---|---|---|")
+        for ai in sorted(by_ai, key=lambda a: (a == "不知道", a)):
+            print(_row(ai, by_ai[ai]))
+    not_open = sum(1 for t in trows if t.get("blue") == "not_open")
+    print(f"\n蓝字到时那一页没开着 {not_open} 次（没算时长）；中间进过后台的 {hidden} 行没算进上面；排着队的单列。")
+
+    gaps = [shown[i] - r["t"] for i, r in server.items() if i in shown and isinstance(r.get("t"), (int, float))]
+    print("\n| 服务记的 | 次数 | 中位 | 90 分位 | 最长 |\n|---|---|---|---|---|")
+    print(_row("收到请求 → 第一次看得见的写回（服务的钟）", gaps))
+    print("\n只出次数和秒数，不出投递编号、对话编号。")
+
+
+def main_prep(a):
+    loaded = load_prep(Path(a.data), a.since)
+    if loaded is None:
+        print("还没有 data/metrics/prep.jsonl：分段计时上线以后交过页才有。")
+        return 0
+    report_prep(loaded)
     return 0
 
 
@@ -512,16 +867,40 @@ def main(argv=None):
     ap.add_argument("--exclude-project-glob", action="append", default=[],
                     help="（分段用）不算名字合这个式子的项目文件夹，可给几次")
     ap.add_argument("--turns", help="（分段用）逐轮写到这个文件：.json 写 JSON，别的写 CSV")
+    ap.add_argument("--first-ok", action="store_true",
+                    help="第一次写回成功（B-3）：只读对话记录，从进对话起算到第一次写回成功、第一次写回看得见的；"
+                         "日期和项目文件夹的筛法同 --segments")
+    ap.add_argument("--today", type=_day, help="（--first-ok 用）「最近 30 天」算到哪一天，缺省今天")
+    ap.add_argument("--prep", action="store_true",
+                    help="交页准备的分段计时（2026-12-15）：读 data/metrics/prep.jsonl，按段、等锁、哪一家、平板两段列中位和 90 分位；"
+                         "可配 --data、--since")
     a = ap.parse_args(argv)
-    if a.segments:
+    if a.prep:
+        if a.segments or a.first_ok or a.until or a.project_glob or a.exclude_project_glob or a.turns or a.today or a.csv:
+            ap.error("--prep 只配 --data、--since")
         if a.since:
             try:
                 a.since = _day(a.since)
             except argparse.ArgumentTypeError as e:
                 ap.error(str(e))
+        return main_prep(a)
+    if a.segments and a.first_ok:
+        ap.error("--segments 和 --first-ok 分开跑")
+    if a.segments or a.first_ok:
+        if a.since:
+            try:
+                a.since = _day(a.since)
+            except argparse.ArgumentTypeError as e:
+                ap.error(str(e))
+        if a.first_ok:
+            if a.turns:
+                ap.error("--turns 只用在 --segments")
+            return main_first_ok(a)
+        if a.today:
+            ap.error("--today 只用在 --first-ok")
         return main_segments(a)
-    if a.until or a.project_glob or a.exclude_project_glob or a.turns:
-        ap.error("--until、--project-glob、--exclude-project-glob、--turns 只用在 --segments")
+    if a.until or a.project_glob or a.exclude_project_glob or a.turns or a.today:
+        ap.error("--until、--project-glob、--exclude-project-glob、--turns 只用在 --segments（--today 只用在 --first-ok）")
 
     subs = load_submissions(Path(a.data))
     if a.since:
@@ -550,7 +929,7 @@ def main(argv=None):
     print(f"投递 {len(rows)} 条；在对话记录里找到且有写回的 {len(matched)} 条。\n")
     print("| 指标 | 中位数 | 范围 | 平均 | 条数 |\n|---|---|---|---|---|")
     print(summary("发出 → 进入对话", [r["to_conversation_s"] for r in matched], "秒"))
-    print(summary("发出 → 第一笔蓝字", [r["first_reply_s"] for r in matched], "秒"))
+    print(summary("发出 → 第一次写回", [r["first_reply_s"] for r in matched], "秒"))  # 第一次调 ink_reply；12-15 以前叫「第一笔蓝字」
     print(summary("发出 → 这一轮结束", [r["turn_s"] for r in matched], "秒"))
     pages = [r for r in rows if r["images"]]  # 带图的才是草稿纸投递（不含平板上回的纯文字）
     print(summary("每次投递 token（估计，带图的）", [r["tokens"] for r in pages], ""))
@@ -566,7 +945,9 @@ def main(argv=None):
         print("| 指标 | 中位数 | 范围 | 平均 | 条数 |\n|---|---|---|---|---|")
         print(summary("发出 → 进入对话", [gap(r, "delivered") for r in timed], "秒"))
         print(summary("发出 → Claude 读图", [gap(r, "reading") for r in timed], "秒"))
-        print(summary("发出 → 第一笔蓝字", [gap(r, "replied") for r in timed], "秒"))
+        # replied 在写回成功时就记，只交读法也记，不一定是看得见的蓝字：12-15 起叫「第一次写回」（以前叫「第一笔蓝字」，量法没动）；
+        # 看得见的那一刻见 --prep 的「第一次看得见的写回」、平板量的「第一笔看得见的蓝字」
+        print(summary("发出 → 第一次写回", [gap(r, "replied") for r in timed], "秒"))
         print(summary("发出 → 这一轮结束", [gap(r, "done") for r in timed], "秒"))
         print(f"其中对话正忙、排了队的 {sum(1 for r in timed if 'queued' in r)} 次，改了文件的 {sum(1 for r in timed if 'working' in r)} 次。")
     if a.csv:

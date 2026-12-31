@@ -70,8 +70,8 @@ await openPanel();
 const tab = await js(`[...document.querySelectorAll('#importSheet .is-tabs button.on')].map((b) => b.dataset.tab)`);
 T.ok('点「导入文档…」打开面板，抽屉收起，停在「电脑文件夹」一栏', (await T.visible('#importSheet')) && !(await T.visible('#drawer')) && same(tab, ['folder']) && (await T.visible('#isFolder')) && !(await T.visible('#isZotero')), tab);
 const sess = await js(`document.querySelector('#isSession').selectedOptions[0].textContent`);
-// 和「这本发往」同一套叫法：这个文件夹只有一个对话，只写文件夹名（2026-11-14 以前还带着完整路径）
-T.ok('写着是哪个对话的文件夹', sess === 'MY_PAPER' && (await crumbs()) === 'proj', [sess, await crumbs()]);
+// 和「这本发往」同一套叫法：这个文件夹只有一个对话，写 AI 的名字和文件夹名（2026-11-14 以前还带着完整路径；2026-12-15 起 Claude 也标）
+T.ok('写着是哪个对话的文件夹', sess === 'Claude MY_PAPER' && (await crumbs()) === 'proj', [sess, await crumbs()]);
 const r1 = await rows(), cut = r1.indexOf('— 文件夹里');
 T.ok('列出子文件夹和能导入的文件，不能导入的（run.py）不列', cut > 0 && same(r1.slice(cut + 1), ['figs', 'notes', '例会汇报_v1.pdf']) && !r1.some((x) => x.includes('run.py')), r1);
 T.ok('上面有一段「最近改过的」，子文件夹里的也在', r1[0] === '— 最近改过的' && same(r1.slice(1, cut).slice().sort(), ['figs/chart.png', 'notes/对照.md', '例会汇报_v1.pdf'].sort()), r1);

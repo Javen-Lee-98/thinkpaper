@@ -3392,6 +3392,95 @@ class HttpTest(unittest.TestCase):
         self.assertTrue(sub["text"].startswith("【草稿纸·确认】"))
         self.assertIn("对，是「x」", sub["text"])
 
+    def test_confirm_answer_is_never_lost_or_given_twice(self):
+        """等回答的请求断了，对方补问一次（recover）：断的那阵答的当场拿到；补问记了「不等了」以后才答的作为新消息送来；
+        已经作为新消息送出去的，补问时不再给一遍（问话卡片同样）。"""
+        self.j("POST", "/bridge/hello", {"sid": "B", "label": "idea", "cwd": "E:\\x"})
+        self.j("GET", "/api/events?since=0&wait=0")
+        self.put_page(0, [stroke("a", 1_700_000_000_000, 100, 100)])
+        scan = self.j("POST", "/bridge/scan", {"sid": "B"})[1]
+        ask = lambda: self.j("POST", "/bridge/confirm", {"sid": "B", "submission": scan["id"], "questions": [{"anchor": "g1", "guess": "x"}]})[1]["id"]
+        back = lambda cid, kind="confirm": self.j("POST", f"/bridge/{kind}-wait", {"id": cid, "wait": 0, "last": True, "recover": True})[1]
+        answer = lambda cid: self.j("POST", "/api/confirm-answer", {"id": cid, "answers": [{"text": "x"}]})
+        poll = lambda: self.j("GET", "/bridge/poll?sid=B")[1].get("submission")
+        c = ask()  # 断着的时候答了
+        answer(c)
+        self.assertIn("对，是「x」", back(c)["text"])
+        self.assertIsNone(poll())
+        c = ask()  # 补问以后才答
+        self.assertTrue(back(c)["pending"])
+        answer(c)
+        self.assertIn("对，是「x」", poll()["text"])
+        self.assertTrue(back(c)["pending"])
+        # 记了「不等了」以后换版把卡片撤下：已经发过一条消息告诉它，补问时不再给一遍；没记过的照旧当场说撤下了
+        for late in (True, False):
+            c = ask()
+            if late:
+                self.assertTrue(back(c)["pending"])
+            card = self.app.bridge.confirms[c]
+            card.update(answers=[{"skip": True}], gone=True)
+            self.app.withdraw_gone_confirms([card])
+            self.assertEqual(bool(poll()), late)
+            self.assertEqual(bool(back(c).get("gone")), not late)
+        q = self.j("POST", "/bridge/ask", {"sid": "B", "question": "哪个", "options": ["甲", "乙"]})[1]["id"]
+        self.assertTrue(back(q, "ask")["pending"])
+        self.j("POST", "/api/ask-answer", {"id": q, "choice": "甲"})
+        self.assertIn("甲", poll()["text"])
+        self.assertTrue(back(q, "ask")["pending"])
+
+    def test_new_sid_takes_over_the_temporary_one(self):
+        """对话换了编号（hello 带 was）：选过旧编号的本子、推送页、缺省对话、没取走的投递都跟过去；选了别的对话的不动。"""
+        for sid in ("tmp", "C"):
+            self.j("POST", "/bridge/hello", {"sid": sid, "label": sid, "cwd": "E:\\x"})
+        other = self.j("POST", "/api/notebook/new", {"title": "别的"})[1]["id"]
+        self.app.bind_target("scratch", "tmp")
+        self.app.bind_target(other, "C")
+        b = self.app.bridge
+        b.set_preferred("tmp")
+        b.enqueue("tmp", "s-left")
+        b.enqueue("tmp", "s-taken")
+        b.leases["s-taken"] = time.time()
+        self.j("POST", "/bridge/bye", {"sid": "tmp"})
+        self.j("POST", "/bridge/hello", {"sid": "real", "label": "real", "cwd": "E:\\x", "was": "tmp"})
+        self.assertEqual(self.app.nb_target("scratch"), {"sid": "real", "label": "real", "cwd": "E:\\x"})
+        self.assertEqual(self.app.target_of("scratch"), "real")
+        self.assertEqual(self.app.target_of(other), "C")
+        self.assertEqual((b.preferred, b.queues["real"], b.queues.get("tmp", [])), ("real", ["s-left", "s-taken"], []))
+        # 取走了、回话却断在路上的：租约到期后，新编号来取就给它；换号办完才进旧队列的也一样
+        self.assertEqual(b.pop("real"), "s-left")
+        self.assertIsNone(b.pop("real"), "租约没到期：对方多半拿着，先不给第二遍")
+        b.leases["s-taken"] = time.time() - server.LEASE_S - 1
+        self.assertEqual(b.poll_queues(["real"], lease=True)[1], "s-taken")
+        self.assertEqual(b.recent_withdrawn(["tmp"]), {}, "转给同一个对话不算收回")
+        self.assertTrue(b.ack("tmp", "s-taken"), "它手里那份是用旧编号取的，用旧编号确认也认")
+        b.enqueue("tmp", "s-late")
+        self.assertEqual(b.pop("real", lease=True), "s-late")
+        self.assertTrue(b.withdraw("real", "s-late", force=True))
+        self.assertEqual(b.recent_withdrawn(["tmp"]), {"tmp": ["s-late"]}, "真收回的，照旧编号来问也说得出")
+
+    def test_new_sid_does_not_undo_a_fresh_choice(self):
+        """换编号办到一半，用户把这本改发到别的对话：不盖掉他选的，交给那个对话的页也不转走。"""
+        for sid in ("tmp", "real", "C"):
+            self.j("POST", "/bridge/hello", {"sid": sid, "label": sid, "cwd": "E:\\x"})
+        self.app.bind_target("scratch", "tmp")
+        bind, order = self.app.bind_target, []
+
+        def slow(nb, sid, *a, **kw):
+            if sid == "real":  # 看过「还绑着临时编号」、正要改：用户这时选了 C
+                t = threading.Thread(target=lambda: (bind("scratch", "C"), order.append("C")))
+                t.start()
+                t.join(0.5)
+                got = bind(nb, sid, *a, **kw)
+                order.append("real")
+                self.later = t
+                return got
+            return bind(nb, sid, *a, **kw)
+        with mock.patch.object(self.app, "bind_target", slow):
+            self.app.adopt_sid("tmp", "real")
+        self.later.join(5)
+        self.assertEqual(order, ["real", "C"], "用户的选择排在换号后面，不被盖掉")
+        self.assertEqual(self.app.nb_target("scratch")["sid"], "C")
+
     def test_confirm_wait_zero_does_not_wait_and_snippet_size_is_given(self):
         """确认卡片：wait 给 0 就是不等（以前被当成没给、白等 25 秒）；截图带像素大小（平板先留好位置）、带问的时刻（和问话卡片排一个队）。"""
         self.j("POST", "/bridge/hello", {"sid": "B", "label": "idea", "cwd": "E:\\x"})

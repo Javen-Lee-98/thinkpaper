@@ -65,8 +65,13 @@ class ParagraphTest(unittest.TestCase):
         ai = read(self.b, r"\rho  原样")
         rows = self.table([ai, plain])
         self.assertEqual([r["keep"] for r in rows], [False, True])
-        self.assertEqual(prompt.paragraph_table(rows).splitlines()[-2:],
-                         ["P2 [g1｜黑｜已更正]   原文  ", r"— [g2｜红｜AI 读·未核] \rho  原样"])
+        # 没核过的那一行还在 rows 里（「还没有读法的组」靠它），写给 AI 的表里没有（用户 2026-12-17 定）
+        self.assertEqual([(r["group"], r["status"], r["text"]) for r in rows],
+                         [("g1", "已更正", "  原文  "), ("g2", "AI 读·未核", r"\rho  原样")])
+        self.assertEqual(prompt.paragraph_table(rows).splitlines(),
+                         ["已读段落表", prompt.PARA_NOTE_CHECKED, "P2 [g1｜黑｜已更正]   原文  "])
+        for lang in prompt.LANGS:  # 一行核过的都没有：整张表连标题不出
+            self.assertEqual(prompt.paragraph_table(rows[1:], lang), "")
         self.assertIn("图上和表不符时以图为准，并用 ink_confirm 问", prompt.paragraph_table(rows))
         self.assertEqual([r["pid"] for r in self.table([ai, plain], scope=dict(self.crop, x1=200))], ["P2"])
         self.assertEqual(self.table([dict(plain, apart=True)]), [])
@@ -140,10 +145,9 @@ g2｜00:00 开始，写了 不到 1 秒，紧接上一组｜x 495–525，y 148�
         msg, ai, files = send([read(self.a, "原样")])
         self.assertEqual(files, images)
         self.assertEqual(ai["sheets"], meta["sheets"])
-        # 有了读法：多出段落表，g1 也不再列在「还没有读法的组」里（2026-11-27 黑字也交读法）
-        self.assertEqual(msg.replace("\n\n" + prompt.paragraph_table(ai["paragraphs"]), ""),
-                         original.replace("\n\n还没有读法的组：g1。这次把它们的读法也各交一条 read（照写的原样转写）。", ""))
-        self.assertIn("— [g1｜黑｜AI 读·未核] 原样", msg)
+        # 有了读法（用户没核过）：读法不写给 AI（2026-12-17 用户定），但 g1 不再列在「还没有读法的组」里（2026-11-27 黑字也交读法）
+        self.assertEqual([(r["group"], r["pid"], r["text"]) for r in ai["paragraphs"]], [("g1", None, "原样")])
+        self.assertEqual(msg, original.replace("\n\n还没有读法的组：g1。这次把它们的读法也各交一条 read（照写的原样转写）。", ""))
         # 平板交来的原画面里放一块独有的底色，避免服务重画了笔迹却也通过放号检查。
         base = Image.new("RGB", (1000, 640), "white")
         base.paste("#333333", (800, 400, 900, 500))
@@ -221,9 +225,24 @@ g2｜00:00 开始，写了 不到 1 秒，紧接上一组｜x 495–525，y 148�
         self.assertNotIn("pid", json.loads(app.load_page("scratch", 0))["reads"][0])
         sub, text, _ = app.scan("scratch", page_nos=[1], origin="tablet")
         self.assertIn("P1 [g1｜黑｜已更正] 旧正文", text)
-        self.assertIn("— [g2｜红｜AI 读·未核] 问题", text)
+        self.assertNotIn("[g2｜", text)  # 没核过的不写给 AI
+        self.assertEqual([(r["group"], r["status"]) for r in app.load_submission(sub)["pages"]["1"]["paragraphs"]],
+                         [("g1", "已更正"), ("g2", "AI 读·未核")])
         self.assertEqual(json.loads(app.load_page("scratch", 0))["reads"][0]["pid"], "P1")
         self.assertEqual(app.load_submission(sub)["pages"]["1"]["paragraphs"][0]["group"], "g1")
+
+    def test_multi_page_with_only_unchecked_reads_has_no_table(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        app = ts.make_app(tmp)
+        self.enterContext(patch.object(ts.server.recognize, "AVAILABLE", False))
+        page, _, _ = fixture([self.a, glyph("k", 9000, 600, 400, 30)])
+        app.save_page("scratch", 0, json.dumps(dict(page, reads=[read(self.a, "独有的旧读法")])))
+        sub, text, _ = app.scan("scratch", page_nos=[1], origin="tablet")
+        info = app.load_submission(sub)["pages"]["1"]
+        self.assertEqual([(r["group"], r["pid"], r["text"]) for r in info["paragraphs"]], [("g1", None, "独有的旧读法")])
+        self.assertNotIn(prompt.PARA_HEAD, text)  # 连标题都不出
+        self.assertNotIn("独有的旧读法", text)
+        self.assertIn("还没有读法的组：g2。", text)  # 读过的 g1 不被要求重读
 
     def test_actual_overview_and_full_page_protect_ink(self):
         page, groups, mine = fixture([self.a])
@@ -280,6 +299,8 @@ class SentenceTest(unittest.TestCase):
         return paragraphs.table(dict(page, reads=reads), groups, mine, self.crop, False, 0), groups
 
     def body(self, rows):
+        """没核过的行不写给 AI；这里查的是合行的样子，所以把它们当成确认过的（P 号照组号）再出表。"""
+        rows = [r if r["pid"] else dict(r, pid="P" + r["group"][1:], status="已确认") for r in rows]
         return prompt.paragraph_table(rows).splitlines()[2:]
 
     def pair(self, pause=2000, dx=60, dy=0, red=False):
@@ -293,7 +314,8 @@ class SentenceTest(unittest.TestCase):
         self.assertEqual([r["group"] for r in rows], ["g1", "g2"])  # 存着的还是一组一行
         self.assertEqual([r.get("table_lines") for r in rows], [[dict(refs=["g1", "g2"], seps=["", ""])]] * 2)
         self.assertTrue(all("sentence" not in r and "sep" not in r for r in rows))
-        self.assertEqual(self.body(rows), [self.NOTE, "— [g1、g2｜黑｜AI 读·未核] 边界条件"])
+        self.assertEqual(self.body(rows), [self.NOTE, "P1、P2 [g1、g2｜黑｜已确认] 边界条件"])
+        self.assertEqual(prompt.paragraph_table(rows), "")  # 没核过：合了行也不写给 AI
         # 「一句」黑字、红字共用一条规则；一句红笔（答了一组算整句）只看红的
         self.assertEqual([[g["id"] for g in s] for s in red_runs.sentences(groups)], [["g1", "g2"]])
         self.assertEqual(red_runs.runs(groups), [])
@@ -308,10 +330,10 @@ class SentenceTest(unittest.TestCase):
     def test_red_sentence_next_line_and_letters(self):
         a, b = self.pair(red=True)
         rows, _ = self.table([a, b], [read(a, "max"), read(b, "f(x)")])
-        self.assertEqual(self.body(rows), [self.NOTE, "— [g1、g2｜红｜AI 读·未核] max f(x)"])
+        self.assertEqual(self.body(rows), [self.NOTE, "P1、P2 [g1、g2｜红｜已确认] max f(x)"])
         a, b = self.pair(dx=0, dy=60)  # 下一组写在下一行
         rows, _ = self.table([a, b], [read(a, "  同一本目的  "), read(b, "也会变化")])
-        self.assertEqual(self.body(rows), ["— [g1｜黑｜AI 读·未核]   同一本目的  ", "— [g2｜黑｜AI 读·未核] 也会变化"])
+        self.assertEqual(self.body(rows), ["P1 [g1｜黑｜已确认]   同一本目的  ", "P2 [g2｜黑｜已确认] 也会变化"])
 
     def test_stays_split(self):
         both = lambda a, b: [read(a, "边界"), read(b, "条件")]  # noqa: E731
@@ -330,7 +352,7 @@ class SentenceTest(unittest.TestCase):
                 self.assertTrue(all("、" not in line.split("]")[0] for line in body), body)
         words = self.pair(pause=30000)  # 正好 30 秒还算一句
         rows, _ = self.table(list(words), both(*words))
-        self.assertEqual(self.body(rows)[-1], "— [g1、g2｜黑｜AI 读·未核] 边界条件")
+        self.assertEqual(self.body(rows)[-1], "P1、P2 [g1、g2｜黑｜已确认] 边界条件")
 
     def test_backfill_and_long_pause_use_position(self):
         a, b = self.pair(pause=40000, dx=-60)
@@ -348,8 +370,8 @@ class SentenceTest(unittest.TestCase):
             with self.subTest(xy=xy):
                 c = glyph("c", 5000, *xy, 40)
                 rows, _ = self.table([a+b, c], [read(a+b, "甲乙"), read(c, "丙")])
-                expected = ([self.NOTE, "— [g1、g2｜黑｜AI 读·未核] 甲乙丙"] if join else
-                            ["— [g1｜黑｜AI 读·未核] 甲乙", "— [g2｜黑｜AI 读·未核] 丙"])
+                expected = ([self.NOTE, "P1、P2 [g1、g2｜黑｜已确认] 甲乙丙"] if join else
+                            ["P1 [g1｜黑｜已确认] 甲乙", "P2 [g2｜黑｜已确认] 丙"])
                 self.assertEqual(self.body(rows), expected)
 
     def test_complete_line_reads_split_and_rejoin(self):
@@ -360,11 +382,11 @@ class SentenceTest(unittest.TestCase):
                  for i, (text, ss) in enumerate([(" 上 ", a), (" 下 ", b)], 1)]
         rows, _ = self.table([a+b, c], reads + [read(c, " 右 ")])
         self.assertEqual(rows[0].get("pieces"), ["上", "下"])
-        self.assertEqual(self.body(rows), [self.NOTE, "— [g1:1｜黑｜AI 读·未核] 上", "— [g1:2、g2｜黑｜AI 读·未核] 下右"])
+        self.assertEqual(self.body(rows), [self.NOTE, "P1 [g1:1｜黑｜已确认] 上", "P1、P2 [g1:2、g2｜黑｜已确认] 下右"])
         # 旁边没有别的组可合：按行交齐的照旧整组一行（M7 的写法），不拆成 g1:1、g1:2 两行
         rows, _ = self.table([a+b], reads)
         self.assertFalse(any(r.get("table_lines") for r in rows))
-        self.assertEqual(self.body(rows), ["— [g1｜黑｜AI 读·未核] 上\n下"][0].splitlines())
+        self.assertEqual(self.body(rows), ["P1 [g1｜黑｜已确认] 上\n下"][0].splitlines())
         # 第一行右边加一个没有读法的块，第二行原来能合的也退回。
         d = glyph("d", 8000, 160, 100, 40)
         rows, _ = self.table([a+b, c, d], reads + [read(c, "右")])

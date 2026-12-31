@@ -12,6 +12,7 @@ from PIL import Image
 import inksheet
 import label_room
 import label_strips
+import locator
 import pages
 import prompt
 from tests import py310  # noqa: F401  Python 3.10 的 unittest 没有 enterContext
@@ -189,7 +190,8 @@ class MissingEverywhereTest(unittest.TestCase):
 
 
 class Spied:
-    """交一次稿，记下：每张图要标的组（paint_submission_labels）、每张图上放上了的号（label_room.layout）、
+    """交一次稿，记下：每张图要标的组（paint_submission_labels）、每张图上放上了的号（label_room.layout；
+    W 的定位图上标上的号，locator.draw_locator 返回的 labeled，2026-12-16）、
     消息里列成「没标编号」的组（prompt.missing_labels）。drop(组号, 图的大小) 为真时那张图上不放这一组（造放不下）。"""
 
     def __init__(self, drop=lambda gid, size: False):
@@ -197,6 +199,7 @@ class Spied:
 
     def __enter__(self):
         real_paint, real_layout, real_missing = pages.paint_submission_labels, label_room.layout, prompt.missing_labels
+        real_locator = locator.draw_locator
 
         def paint(image, page, label_groups, crop, *args, **kwargs):
             self.paint.append((image.size, [g["id"] for g in label_groups]))
@@ -210,8 +213,13 @@ class Spied:
         def missing(ids, *args, **kwargs):
             self.listed.update(ids or [])
             return real_missing(ids, *args, **kwargs)
+
+        def draw_locator(*args, **kwargs):
+            info = real_locator(*args, **kwargs)
+            self.placed.update(info["labeled"])
+            return info
         self.stack = [patch.object(pages, "paint_submission_labels", paint), patch.object(label_room, "layout", layout),
-                      patch.object(prompt, "missing_labels", missing)]
+                      patch.object(prompt, "missing_labels", missing), patch.object(locator, "draw_locator", draw_locator)]
         for p in self.stack:
             p.start()
         return self

@@ -1,0 +1,126 @@
+{
+ "v": 1,
+ "start": {
+  "target": "",
+  "nb": "scratch",
+  "page": 0,
+  "level": "ask",
+  "groups": [
+   {
+    "id": "g1",
+    "t0": 1700000000000,
+    "t1": 1700000001060,
+    "bbox": [
+     88,
+     98,
+     211,
+     132
+    ],
+    "n": 8,
+    "erased": 0,
+    "erasedAt": null,
+    "revisit": false,
+    "red": false,
+    "inSel": true,
+    "ids": [
+     "k0a",
+     "k0b",
+     "k1a",
+     "k1b",
+     "k2a",
+     "k2b",
+     "k3a",
+     "k3b"
+    ]
+   },
+   {
+    "id": "g2",
+    "t0": 1700000060000,
+    "t1": 1700000060760,
+    "bbox": [
+     88,
+     298,
+     178,
+     332
+    ],
+    "n": 6,
+    "erased": 0,
+    "erasedAt": null,
+    "revisit": false,
+    "red": true,
+    "inSel": true,
+    "ids": [
+     "q0a",
+     "q0b",
+     "q1a",
+     "q1b",
+     "q2a",
+     "q2b"
+    ]
+   },
+   {
+    "id": "g3",
+    "t0": 1700000090000,
+    "t1": 1700000090460,
+    "bbox": [
+     588,
+     298,
+     645,
+     332
+    ],
+    "n": 4,
+    "erased": 0,
+    "erasedAt": null,
+    "revisit": false,
+    "red": true,
+    "inSel": true,
+    "ids": [
+     "r0a",
+     "r0b",
+     "r1a",
+     "r1b"
+    ]
+   }
+  ],
+  "now": 1700000095460,
+  "sel": {
+   "x0": 0,
+   "y0": 0,
+   "x1": 800,
+   "y1": 500
+  },
+  "crop": {
+   "x0": 0,
+   "y0": 0,
+   "x1": 800,
+   "y1": 500,
+   "scale": 1,
+   "w": 800,
+   "h": 500
+  },
+  "page_size": {
+   "w": 1000,
+   "margin": 380,
+   "h": 1414
+  },
+  "include_process": true,
+  "prev_notes": [
+   "之前的批注"
+  ],
+  "page_key": "p0000",
+  "id": "<SUB>",
+  "snapshot": true,
+  "created": "<CREATED>",
+  "role": {
+   "page": "blank"
+  }
+ },
+ "reader": "A",
+ "lang": "zh",
+ "label": "草稿本第 1 页（空白草稿纸）",
+ "baseline": [
+  0,
+  true
+ ],
+ "book_text": ""
+}

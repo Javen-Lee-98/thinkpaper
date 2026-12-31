@@ -1,0 +1,8 @@
+crop.jpg
+inputs.json
+local-1.png
+locator.png
+message.txt
+meta.json
+overview.png
+sheet.png

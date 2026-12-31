@@ -5,11 +5,10 @@
 // 跑法：node tests/browser/zotero.mjs [临时目录]；有一项不对退出码 1。
 import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { createServer as tcpServer } from 'node:net';
 import { mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { boot, APP, PY, sleep } from '../browser_lib.mjs';
+import { boot, freePort, APP, PY, sleep } from '../browser_lib.mjs';
 
 const T = await boot({ name: 'zotero', open: false });
 const js = T.evalJS, Z = join(T.ROOT, 'z'), DATA = join(Z, 'data'), BOOKS = join(Z, 'books'), LIB = join(Z, 'lib');
@@ -51,11 +50,11 @@ await new Promise((r) => zsrv.listen(0, '127.0.0.1', r));
 const asked = (path) => zseen.filter((x) => x[0] === path).map((x) => x[1]);
 
 // ---- 带配置的测试服务：配置里的 zotero 指向上面的假接口
-const PORT = await new Promise((res) => { const s = tcpServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
+const PORT = await freePort();
 const B = `http://127.0.0.1:${PORT}`;
 writeFileSync(join(Z, 'config.json'), JSON.stringify({ zotero: `http://127.0.0.1:${zsrv.address().port}` }), 'utf8');
 const srv = spawn(PY, ['server.py', '--host', '127.0.0.1', '--port', String(PORT), '--data', DATA, '--books', BOOKS, '--config', join(Z, 'config.json')], { cwd: APP, stdio: 'ignore' });
-process.on('exit', () => { try { execFileSync('taskkill', ['/PID', String(srv.pid), '/T', '/F'], { stdio: 'ignore' }); } catch (e) { /* 已经没了 */ } try { srv.kill(); } catch (e) { /* */ } });
+process.on('exit', () => { if (srv.exitCode !== null || srv.signalCode !== null) return; try { execFileSync('taskkill', ['/PID', String(srv.pid), '/T', '/F'], { stdio: 'ignore' }); } catch (e) { /* 已经没了 */ } try { srv.kill(); } catch (e) { /* */ } });
 for (let k = 0; ; k++) {
   try { if ((await fetch(`${B}/bridge/ping`)).status < 500) break; } catch (e) { /* 还没起来 */ }
   if (k > 100) throw new Error('带 Zotero 配置的测试服务没起来');

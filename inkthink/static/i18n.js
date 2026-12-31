@@ -158,6 +158,14 @@
     '页面信息已过期，请刷新重试': 'Page info is out of date. Refresh and try again.',
     // 书在写的时候原地更新成了新版、这台存页时才知道（2026-11-17）
     '这本在别处更新成了新版：已重新打开': 'This document was updated to a new version elsewhere, so it has been reopened',
+    // 文档换版以后交稿、跟着原来那一页（2026-12-20 C19）；后两句是服务回的（server.py 的 SEND_PAGE_GONE、SEND_BOOK_CHANGED）
+    '这本已更新，这次没发出去': 'This document was updated, so this wasn’t sent',
+    '这本刚更新，这次没发出去。已切到新版这一页，请再发一次': 'This document was just updated, so this wasn’t sent. Switched to this page in the new version—please send again.',
+    '这本刚更新，页面顺序已不同': 'This document was just updated, and its page order has changed',
+    '这本已更新': 'This document was updated',
+    '这本已更新，这页已不在新版里': 'This document was updated, and this page isn’t in the new version',
+    '这本已更新，你手上的这页已不在新版里，这次没发出去。请重新打开这本查看新版': 'This document was updated, and the page you have open isn’t in the new version, so this wasn’t sent. Reopen the document to see the new version.',
+    '发送时这本刚更新，这次没发出去。请重新打开这页再发': 'This document was updated while sending, so this wasn’t sent. Reopen this page and send again.',
     '页面版本已过期，请刷新重试': 'Page version is out of date. Refresh and try again.',
     '改名': 'Rename',
     '名字': 'Name',
@@ -413,6 +421,8 @@
     '更新这本': 'Update notebook',
     '回到新版': 'Back to new version',
     '这一页是更新后新加的': 'This page was added by the update',
+    '这一页是撤回后回来的': 'This page came back when the edit was reverted',
+    '这本刚在别处更新过，请再试一次': 'This notebook was just updated elsewhere. Please try again.',
     '对比旧版': 'Compare old',
     // 电脑上的服务回给页面的话
     '仅支持 PDF、PPT、Word、EPUB、图片、Markdown 和纯文本': 'Supported formats: PDF, PowerPoint, Word, EPUB, images, Markdown, and plain text',
@@ -494,6 +504,10 @@
     '上次发给 AI 以后没写新的：打开这一页再点「AI」': 'Nothing new on this page since it was last sent. Open it and tap AI.',
     '原对话不在了：打开这一页再点「AI」另选一个': 'That conversation is gone. Open the page and tap AI to choose another.',
     '这本还没选对话：打开这一页再点「AI」选一个': 'No conversation chosen for this notebook yet. Open the page and tap AI to choose one.',
+    // 排着只发圈中的、连回时没法照套索交；「只这一次」选的对话断开了（2026-12-16，暂定）
+    '回原页核对后再发': 'Open that page, check it, then tap Send again.',
+    '这一页已换成别的设备上的版本，看过后再发': 'This page was replaced by the version from another device. Check it, then tap Send again.',
+    '「只这一次」选的对话已断开：打开这一页再点「AI」另选一个': 'The “Just once” conversation disconnected. Open the page and tap AI to choose another.',
     '这一页在别处有了新的蓝字，已和你新写的合在一起': 'New blue ink from another device was combined with what you just wrote on this page.',
   };
 
@@ -553,6 +567,8 @@
     [/^(.+) 还没来取这一页。到那个对话里说一句「看草稿纸」$/, '{1} hasn’t picked this page up yet. In that conversation, say “check ThinkPaper”'],
     [/^(.+) 收不到这一页。点「AI」左边的发往按钮切换对话，或在那个对话里发条消息$/, '{1} can’t receive this page. Tap the button left of AI to switch conversations, or send a message there.'],
     [/^还没人接的 (\d+) 页改发到「(.+)」了$/, (m) => `${m[1]} waiting ${m[1] === '1' ? 'page was' : 'pages were'} redirected to “${m[2]}”.`],
+    // 一次最多 40 页，没带上的下次再发（2026-12-16）：放在下面那条前面
+    [/^已把 (\d+) 页发给「(.+)」，还有 (\d+) 页下次再发$/, (m) => `Sent ${m[1]} pages to “${m[2]}”; ${m[3]} more ${m[3] === '1' ? 'page' : 'pages'} will be sent next time`],
     [/^已把 (\d+) 页发给「(.+)」$/, 'Sent {1} pages to “{2}”'],
     [/^这本发往：(.*?)( ▾)?$/, (m, t) => `Send to: ${t(m[1])}${m[2] || ''}`],
     [/^「(.+)」（已断开）$/, '“{1}” (disconnected)'],
@@ -625,6 +641,7 @@
       `Reverted: “${m[1]}” is back to how it was before the ${m[2] === '存回' ? 'PDF save' : 'edit'}`
       + (m[3] ? '; a backup of the later version was kept' : '')
       + (m[4] ? ` (${m[4]} more ${m[4] === '1' ? 'step' : 'steps'} can be reverted)` : ' (no older backups)')],
+    [/^已撤回另存，但这本没能换回《(.*)》；《(.+)》留在电脑上$/, 'Reverted the copy, but this notebook couldn’t be switched back to “{1}”; “{2}” stays on the computer'],
     [/^已撤回另存：这本换回了《(.*)》，《(.+)》留在电脑上$/, 'Reverted the copy: this notebook is back on “{1}”; “{2}” stays on the computer'],
     [/^把这本上的手写和 AI 的批注写进原文件「(.+)」？\n写入前会先备份原文件，存完能撤回；以后再存会替换上次写进去的。$/,
       "Write this notebook’s ink and AI annotations into the original file “{1}”?\nA backup of the original is saved first, so you can revert after saving; saving again replaces what was written last time."],
@@ -684,6 +701,16 @@
         + (m[4] ? `. ${pagesEn(m[4]).replace(/^p/, 'P')} still ${m[4].includes('、') ? 'have' : 'has'} ${m[5]} AI ${m[5] === '1' ? 'reply' : 'replies'}`
           + ` not yet on the page — open ${m[4].includes('、') ? 'those pages' : 'that page'} and save again.` : '');
     }],
+    // 文档换版以后跟着原来那一页，那一页在新版里没了（2026-12-20 C19）：单说，或接在别的话后面（「……。刚才那一页……」）
+    [/^刚才那页已不在新版里，已切到第 (\d+) 页$/, 'The page you were on isn’t in the new version; switched to page {1}'],
+    [/^([\s\S]+)。刚才那页已不在新版里，已切到第 (\d+) 页$/, (m, t) => { const a = t(m[1]); return CJK.test(a) ? null : `${a.replace(/[.。]$/, '')}. The page you were on isn’t in the new version; switched to page ${m[2]}`; }],
+    // 撤回之后接着说：那次修改去掉的页和上面的手写回来了没有（服务端 change_summary 的 ink，用「；」连着；2026-12-30）
+    [/^(已撤回.+?(?:次）|（已无更早备份）|留在电脑上))。([\s\S]+)$/, (m, t) => { const a = t(m[1]), b = t(m[2]); return CJK.test(b) ? null : `${a}. ${b}`; }],
+    [/^第 ([\d、]+) 页和上面的手写都回来了$/, (m) => `${pagesEn(m[1]).replace(/^p/, 'P')} and the handwriting on ${m[1].includes('、') ? 'them' : 'it'} are back`],
+    [/^第 ([\d、]+) 页回来了$/, (m) => `${pagesEn(m[1]).replace(/^p/, 'P')} ${m[1].includes('、') ? 'are' : 'is'} back`],
+    [/^第 ([\d、]+) 页以前另存的手写没有放回，还留在电脑上$/, (m) => `Handwriting saved earlier from ${pagesEn(m[1])} was not put back and is still on the computer`],
+    [/^旧版第 ([\d、]+) 页另存的手写没有放回，还留在电脑上$/, (m) => `Handwriting saved from ${pagesEn(m[1])} of an older version was not put back and is still on the computer`],
+    [/^撤掉的那一版里第 ([\d、]+) 页上的手写另存在电脑上$/, (m) => `Handwriting on ${pagesEn(m[1])} of the reverted version was saved separately on the computer`],
     // 导入的文档换了新版：「已换成新版（a → b）：……」「《某本》已更新：……」，后面是改了哪几页（服务端 change_summary，用「；」连着）
     [/^电脑上的文件已经撤回了，但平板上的这本无法更新（(.+)）：点右上角的「更新这本」再试$/, (m, t) => `The file on the computer was reverted. Couldn’t update the notebook on the tablet (${t(m[1])}). Tap “Update notebook” in the upper right to try again.`],
     [/^已换成新版（(.+) → (.+)）：([\s\S]+)$/, (m, t) => { const s = t(m[3]); return CJK.test(s) ? null : `Switched to the new version (${m[1]} → ${m[2]}): ${s}`; }],

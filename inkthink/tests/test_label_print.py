@@ -152,7 +152,7 @@ class PrintedMaskTest(unittest.TestCase):
             self.assertEqual(pages.render_page(self.page, str(d / "z.png"), H, self.bg, near, 2, clip, zoom=True,
                                                aside=["g1"]), ["g1"])
             tile = dict(clip=clip, scale=2, file="window.png")
-            stitch.render_window(tile, d, self.page, self.groups, H, self.bg, [], False, aside=["g1"])
+            tile = stitch.render_window(tile, d, self.page, self.groups, H, self.bg, [], False, aside=["g1"])
             self.assertEqual(tile["label_missing"], ["g1"])
             # 放大图、整本检测的图（不对齐平板像素的那条路）上 g 号也让开印刷字：g3 在两行之间
             for clip, zoom, want in (([400, 180, 520, 300], True, ["g3"]), ([0, 0, W, H], False, ["g1", "g2", "g3", "g4"])):

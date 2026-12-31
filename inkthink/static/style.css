@@ -269,7 +269,7 @@ body.collapsed #targetPick { top: calc(env(safe-area-inset-top) + 58px); left: c
 .panel .row .tp-l1.none { color: var(--muted); }
 .panel .row .tp-l2 { color: var(--muted); font-size: var(--fs-small); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .panel .row .tp-check { font-size: 15px; flex: none; font-weight: 600; }
-.panel .row .tp-l2 .tp-ai { color: #222; font-weight: 600; } /* 不是 Claude 的对话：小字最前面的 AI 名字（2026-11-17） */
+.panel .row .tp-l2 .tp-ai { color: #222; font-weight: 600; } /* 小字最前面的 AI 名字（2026-11-17 起别家的标；2026-12-15 起 Claude 也标） */
 #targetPick .tp-pair { display: flex; align-items: center; gap: 4px; }
 #targetPick .tp-pair .tp-sess { flex: 1; min-width: 0; min-height: 44px; }
 #targetPick .tp-once { order: 1; flex: none; height: 44px; padding: 0 8px; font-size: var(--fs-body); }

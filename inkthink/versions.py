@@ -34,8 +34,9 @@ def _similar(a, b):
     return difflib.SequenceMatcher(None, a[2:], b[2:], autojunk=False).ratio()
 
 
-def align(old_doc, new_doc):
-    """返回列表 m：m[新页号] = 对应的旧页号（新加的页为 None）。顺序不变：只对齐，不交换页的先后。"""
+def align(old_doc, new_doc, strict=False):
+    """返回列表 m：m[新页号] = 对应的旧页号（新加的页为 None）。顺序不变：只对齐，不交换页的先后。
+    strict（撤回时认不出回到哪一版的）：改过的页也要内容像、而且只像这一页才对上，不按位置配；没有文字的页只认一模一样的。"""
     olds = [page_sig(p) for p in old_doc]
     news = [page_sig(p) for p in new_doc]
     m = [None] * len(news)
@@ -47,7 +48,15 @@ def align(old_doc, new_doc):
         elif op == "replace":
             # 改过的页：同样多就按位置一一对应（改得再多，旧批注也留在原位，方便核对改了没有）；
             # 页数变了（有插页或删页）就找总相似度最高的保序配对，配不上的算新页或删掉的页
-            if i2 - i1 == j2 - j1:
+            if strict:
+                for i, j in _best_pairs(olds[i1:i2], news[j1:j2]):
+                    a, b = olds[i1 + i], news[j1 + j]
+                    s = _similar(a, b)
+                    # 只要还有一页和它一样像（两边都看），就分不清是哪一页，不配
+                    if a[:2] == "t:" and sum(_similar(x, b) >= s for x in olds[i1:i2]) == 1 \
+                            and sum(_similar(a, x) >= s for x in news[j1:j2]) == 1:
+                        m[j1 + j] = i1 + i
+            elif i2 - i1 == j2 - j1:
                 for k in range(j2 - j1):
                     m[j1 + k] = i1 + k
             else:
@@ -117,12 +126,24 @@ def diff_boxes(old_page, new_page):
     return boxes
 
 
-def compare(old_bytes, new_bytes):
-    """返回 (对齐表, {新页号: {"old": 旧页号或 None, "status": same/changed/new, "boxes": [...]}}, 没对上的旧页号)。"""
+def page_mark(page):
+    """一页长什么样的指纹：尺寸、文字、按 DIFF_PX 宽画出来的彩色像素，全都一样才算同一页的内容（撤回认版本用，比 page_sig 严）。
+    同一份 Word、Markdown 重新转换出来字节不同、画出来一样的，指纹一样。"""
+    z = DIFF_PX / max(1, page.rect.width)
+    pix = page.get_pixmap(matrix=fitz.Matrix(z, z), alpha=False)
+    h = hashlib.sha1(f"{page.rect.width:.1f}x{page.rect.height:.1f}|{pix.width}x{pix.height}|".encode())
+    h.update(page.get_text("text").encode("utf-8", "replace"))
+    h.update(pix.samples)
+    return h.hexdigest()
+
+
+def compare(old_bytes, new_bytes, mapping=None, strict=False):
+    """返回 (对齐表, {新页号: {"old": 旧页号或 None, "status": same/changed/new, "boxes": [...]}}, 没对上的旧页号)。
+    mapping：已经知道的对齐表（撤回时照记录反着放的），给了就用它，不再按内容对齐。strict 见 align。"""
     old_doc = fitz.open(stream=old_bytes, filetype="pdf")
     new_doc = fitz.open(stream=new_bytes, filetype="pdf")
     try:
-        m = align(old_doc, new_doc)
+        m = align(old_doc, new_doc, strict) if mapping is None else list(mapping)
         pages = {}
         for j, i in enumerate(m):
             if i is None:

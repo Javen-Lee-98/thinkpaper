@@ -17,6 +17,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageChops
 
 import label_room
+import preptime
 from pathlib import Path
 
 try:
@@ -27,8 +28,9 @@ except ImportError:
     except ImportError:
         fitz = None
 
-# PyMuPDF 不能在几个线程里同时用（会让整个进程崩掉）：服务里所有用到它的地方都先拿这把锁
-FITZ_LOCK = threading.RLock()
+# PyMuPDF 不能在几个线程里同时用（会让整个进程崩掉）：服务里所有用到它的地方都先拿这把锁。
+# 包了一层计时（preptime.TimedLock，用法和 RLock 一样）：交页时等这把锁等了多久、被谁拿着，记进分段计时（2026-12-15）
+FITZ_LOCK = preptime.TimedLock(threading.RLock())
 
 # Claude 批注用的字：平板上是小赖手写体（woff2，PyMuPDF 读不了），这里用本机楷体代替；都没有时用内置宋体
 _FONTS = [Path(r"C:\Windows\Fonts\simkai.ttf"), Path(r"C:\Windows\Fonts\STKAITI.TTF"), Path(r"C:\Windows\Fonts\msyh.ttc")]

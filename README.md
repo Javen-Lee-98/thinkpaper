@@ -60,3 +60,5 @@ cd thinkpaper
 遇到问题，欢迎提 [Issue](https://github.com/Javen-Lee-98/thinkpaper/issues)：带上系统、AI 客户端和版本，以及卡在启动、配对、取页还是回写。不用贴私人笔记或密钥。
 
 [实现设计](DESIGN.md) · [自动化测试](https://github.com/Javen-Lee-98/thinkpaper/actions) · [MIT 许可证](LICENSE)
+
+ThinkPaper 是独立的个人项目，与任何 AI 公司都没有关联，也未获得它们的官方认可。文中提到的产品名和商标归各自的公司所有。

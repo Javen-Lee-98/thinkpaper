@@ -8,7 +8,7 @@ const labels = (label) => T.waitFor(`${buttons}.every(b => b.textContent === ${J
 const width = (selector) => js(`document.querySelector('${selector}').getBoundingClientRect().width`);
 const round = "window.__ink.S.rounds.get('scratch')";
 const selected = '只发选中的';
-const notice = '已把选中的发给「notes」';
+const notice = '已把选中的发给「Claude notes」';
 
 await T.pen(T.line(150, 200, 80), 100);
 await T.pen(T.line(250, 200, 80));
@@ -63,7 +63,7 @@ async function submit(only) {
   await js('window.lassoRequests.length = 0');
   const old = await js(`${round}?.id || ''`);
   await T.tap('#check', 50);
-  const message = only ? notice : '已发给「notes」';
+  const message = only ? notice : '已发给「Claude notes」';
   T.ok('屏幕提示' + message, await T.waitFor(`!document.querySelector('#toast').hidden &&
     document.querySelector('#toast').textContent.startsWith(${JSON.stringify(message)})`));
   T.ok('页面收到了这一笔的新编号', await T.waitFor(`${round}?.id && ${round}.id !== ${JSON.stringify(old)}`));

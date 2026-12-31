@@ -106,8 +106,8 @@ await T.tap('#nbChip');
 const drawer = await T.evalJS(`({ open: !document.querySelector('#drawer').hidden, thumbs: document.querySelectorAll('#thumbs .th').length,
   names: [...document.querySelectorAll('#nbList .nb-item')].map((r) => r.querySelector('.nb-name').textContent + (r.classList.contains('cur') ? '（当前）' : '')),
   target: document.querySelector('#actTarget').textContent })`);
-T.ok('抽屉里有「推送 · proj-a」这本（当前），3 页，这一页发往推它的对话 proj-a', drawer.open && (await T.visible('#nbList .nb-item.cur')) && drawer.names.includes('推送 · proj-a（当前）')
-  && drawer.thumbs === 3 && drawer.target.includes('这一页发往：proj-a'), drawer);
+T.ok('抽屉里有「推送 · proj-a」这本（当前），3 页，这一页发往推它的对话 Claude proj-a', drawer.open && (await T.visible('#nbList .nb-item.cur')) && drawer.names.includes('推送 · proj-a（当前）')
+  && drawer.thumbs === 3 && drawer.target.includes('这一页发往：Claude proj-a'), drawer);
 await T.tap('#nbChip');
 
 // 4. 在推送页上写字，点「AI」交回去

@@ -45,7 +45,8 @@ await T.tap('#toolsUndo');
 const [fourth, undone] = await send();
 T.ok('Undo erasure and confirmation restores the unchecked reading', !(await page()).reads.find(r => r.anchor === 'g1').fix
   && !(await T.text(label)).includes('已确认') && !fourth.text.includes('P1 [')
-  && fourth.text.includes('— [g1｜黑｜AI 读·未核] 边界条件') && sheet(undone).includes('g1'));
+  && !fourth.text.includes('边界条件') && sheet(undone).includes('g1')  // 没核过的不写进消息（〔2026-12-17-1〕），记录里还在
+  && undone.paragraphs.some(r => r.group === 'g1' && !r.pid && r.status === 'AI 读·未核' && r.text === '边界条件'));
 const card = await T.post('/bridge/confirm', { sid, submission: fourth.id,
   questions: [{ anchor: 'g1', guess: '边界条件', question: '是边界条件吗？' }] });
 T.ok('Guess is offered on the confirmation card', await T.waitFor('window.__ink.S.qShown === ' + JSON.stringify(card.id))

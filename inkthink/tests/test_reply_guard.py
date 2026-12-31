@@ -109,7 +109,7 @@ class AnchorAndNumberTest(GuardBase):
     def test_end_anchor_is_cleared(self):
         kept, notes = server.settle_items([{"type": "write", "anchor": "END", "q": "为什么？", "text": "因为……"}])
         self.assertNotIn("anchor", kept[0][1])
-        self.assertEqual(notes, [prompt.REPLY_END_ANCHOR.format(k=1)])
+        self.assertEqual(notes, [prompt.REPLY_END_WRITE.format(k=1)])  # 2026-12-16 起照不照收由 bridge_reply 数还没答的红笔定
         kept, notes = server.settle_items([{"type": "write", "card": 2, "anchor": "end", "text": "接着回"}])   # 回应卡片的不管 anchor
         self.assertEqual(notes, [])
         kept, notes = server.settle_items([{"type": "formula", "anchor": "end", "tex": "a+b"}])                # 图和公式的 end 照旧有用
@@ -141,9 +141,12 @@ class AnchorAndNumberTest(GuardBase):
                                {"type": "number", "anchor": "end", "text": "1"}, {"type": "read", "anchor": "g2", "text": "几点开饭"}])
         self.assertEqual(rep["count"], 2)
         self.assertEqual([(it["type"], it.get("anchor")) for it in self.pending_items()], [("write", None), ("read", "g2")])
-        self.assertEqual(rep["notes"][:2], [prompt.REPLY_END_ANCHOR.format(k=1), prompt.REPLY_NUMBER_DROPPED.format(k=2)])
+        # 这一页只有 g2 一道红笔问题：没指明答哪道的那条算答了它（2026-12-16 起服务判，回话里说一句；见 test_reply_answers）
+        self.assertEqual(rep["notes"][:3], [prompt.REPLY_END_WRITE.format(k=1), prompt.REPLY_NUMBER_DROPPED.format(k=2),
+                                            prompt.REPLY_ONE_RED.format(k=1, type=" write ", g="g2")])
+        self.assertEqual(self.pending_items()[0].get("answersRed"), "g2")
         # 之后只可能是点名缺读法的那一句（黑字也交读法，2026-11-27；本机识别把短横认成记号与否，这台电脑上不一定）
-        self.assertTrue(all(n.startswith("还缺 ") for n in rep["notes"][2:]), rep["notes"])
+        self.assertTrue(all(n.startswith("还缺 ") for n in rep["notes"][3:]), rep["notes"])
 
 
 class RejectedMarksTest(GuardBase):
@@ -210,7 +213,9 @@ class ReadsTest(GuardBase):
         st, sent = self.j("POST", "/api/send", dict(T.send_payload(target="B"), groups=groups))
         self.j("GET", "/bridge/poll?sid=B")
         rep = self.reply(sent["id"], [{"type": "tick", "anchor": "g3"}, {"type": "note", "anchor": "g9", "text": "没有这组"}])
-        self.assertEqual(rep["notes"], [])
+        # 指着不存在的组的那一条不收（2026-12-16 起，见 test_reply_answers），也不为它要读法
+        self.assertEqual(rep["notes"], [prompt.REPLY_NO_GROUP.format(k=2, type=" note ", refs=prompt.REPLY_NO_GROUP_REF.format(field="anchor", ref="g9"),
+                                                                     ids="g1、g2、g3")])
         self.app.bridge.where = {"nb": "scratch", "page": 0}
         st, rep = self.j("POST", "/bridge/reply", {"sid": "B", "items": [{"type": "circle", "box": [0, 0, 50, 50]}]})
         self.assertEqual((st, rep["notes"]), (200, []))
@@ -324,7 +329,7 @@ class UnreadTest(GuardBase):
                  dict(ids=["ba", "bb"], req=sub, t=T0 + 400000, text="乙", anchor="g2")]
         _, msg = self.send_whole(strokes, reads)
         self.assertNotIn("还没有读法的组", msg)
-        self.assertIn("— [g1｜黑｜AI 读·未核] 甲", msg)
+        self.assertNotIn(prompt.PARA_HEAD, msg)  # 没核过的读法不写给 AI（2026-12-17 用户定），也不被要求重读
         more = strokes[:4] + [dict(T.stroke("b2", T0 + 90500, 104, 330), pts=[[104, 330, .5, 0], [110, 336, .5, 30]])] + strokes[4:]
         _, msg = self.send_whole(more, reads)
         self.assertIn("还没有读法的组：g2。", msg)

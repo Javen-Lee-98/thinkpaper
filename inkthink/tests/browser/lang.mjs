@@ -106,9 +106,10 @@ await T.shot('2-en-drawer.png');
 await T.tap('#actTarget');
 left = await leftover(false);
 T.ok('英文：选对话的面板', (await T.visible('#targetPick')) && left.length === 0 && (await T.text('#targetPickList')).includes('MY_PAPER'), [left, await T.text('#targetPickList')]);
-const pickEn = await js(`[...document.querySelectorAll('#targetPickList .tp-l1, #targetPickList .tp-l2')].map((e) => e.textContent)`);
+// 小字那一行是隔开的几段（最前面是 AI 的名字）：各段之间用空格连起来看
+const pickEn = await js(`[...document.querySelectorAll('#targetPickList .tp-l1, #targetPickList .tp-l2')].map((e) => e.classList.contains('tp-l2') ? [...e.children].map((c) => c.textContent).join(' ') : e.textContent)`);
 T.ok('英文：每个对话下面的小字、还没发过消息、只在本地那一项都是英文', pickEn.includes('No messages yet') && pickEn.includes('Don’t send to AI (local only)')
-  && pickEn.some((s) => /^Active (just now|\d+min ago)$/.test(s)), pickEn);
+  && pickEn.some((s) => /^Claude Active (just now|\d+min ago)$/.test(s)), pickEn);
 await T.tap('#targetPickList button[data-sid="S2"]');
 await T.sleep(500);
 T.ok('英文：选了以后那一行跟着变', (await T.text('#actTarget')).includes('MY_PAPER') && (await T.text('#actTarget')).startsWith('Send to:'), await T.text('#actTarget'));
@@ -179,7 +180,7 @@ await T.pen(T.line(120, 260, 300));
 await T.sleep(1100);
 await T.tap('#check');
 const sub = await T.waitSub('S2');
-T.ok('英文：交上去了，提示是英文', Boolean(sub) && /^Sent to “MY_PAPER”\. Replies usually take a minute or two\. You can keep writing\.$/.test(await T.text('#toast')), await T.text('#toast'));
+T.ok('英文：交上去了，提示是英文', Boolean(sub) && /^Sent to “Claude MY_PAPER”\. Replies usually take a minute or two\. You can keep writing\.$/.test(await T.text('#toast')), await T.text('#toast'));
 T.ok('英文：「AI」按钮上的进度是 Sent', (await T.text('#check')) === 'Sent', await T.text('#check'));
 // 2026-12-13 起 AI 读的话跟平板的语言走（第 3 级），12-14 起按交页的这台（请求头 X-Lang）：英文这台交的页是英文
 T.ok('英文这台交给 AI 的消息是英文', Boolean(sub) && sub.text.startsWith('[ThinkPaper]'), sub && sub.text.slice(0, 30));

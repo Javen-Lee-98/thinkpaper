@@ -98,12 +98,12 @@ await T.pen(T.line(140, 220, 120));
 await T.tool('lasso');
 await T.pen([[120,190],[280,190],[280,245],[120,245],[120,190]]);
 T.ok('确实圈中一笔', await js(`${S}.sel?.ids.length === 1`));
-await submit('已把选中的发给「idea」。' + hint, true);
+await submit('已把选中的发给「Claude idea」。' + hint, true);
 await T.tool('pen');
 await T.pen(T.line(160, 370, 100));
 await T.openPage(1);
 await T.pen(T.line(160, 220, 110));
-const multi = await submit('已把 2 页发给「idea」。' + hint);
+const multi = await submit('已把 2 页发给「Claude idea」。' + hint);
 T.ok('两页一起交只产生一笔投递', multi && T.metaOf(multi).kind === 'scan');
 await T.go('&lang=en');
 T.ok('英文页码标签', (await labels()).every(x => x === 'Page 2 of 24'));
@@ -111,9 +111,9 @@ const enDates = await dates();
 T.ok('英文日期不混淆月日，跨年保留年份', same(enDates, ['Nov 5','Nov 5, 2025','Opened Nov 5, 09:10',
   'Opened Nov 5, 2025, 09:10','Yesterday','Yesterday','Dec 31, 2025','','']), enDates);
 await T.pen(T.line(140, 340, 130));
-await submit('Sent to “idea”. ' + enHint);
+await submit('Sent to “Claude idea”. ' + enHint);
 await T.pen(T.line(140, 460, 130));
-await submit('Sent to “idea”');
+await submit('Sent to “Claude idea”');
 await T.go('&lang=zh');
 
 // B2。只在切换按钮处理点击的这一刻设为待存，替身记录原生弹窗，旧实现也能正常结束用例。

@@ -39,7 +39,7 @@ function onePort() {
   });
 }
 
-async function freePort() {
+export async function freePort() {
   for (;;) {
     const p = await onePort();
     if (p >= 1024 && !BAD_PORTS.has(p)) return p;
@@ -97,8 +97,9 @@ export async function boot(opts = {}) {
   }
   const procs = [];
   const run = (c, a, o) => { const p = spawn(c, a, Object.assign({ stdio: 'ignore' }, o)); procs.push(p); return p; };
-  // venv 的 python.exe 会再起一个真正的解释器：停的时候连子进程一起停
-  const killTree = (p) => { try { execFileSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { stdio: 'ignore' }); } catch (e) { /* 已经没了 */ } };
+  // venv 的 python.exe 会再起一个真正的解释器：停的时候连子进程一起停。
+  // 已经退出的不按进程号去停：Windows 会把退掉的进程号分给别的程序，照旧号去停会误停别的测试、甚至用户开着的程序（2026-12-31）
+  const killTree = (p) => { if (p.exitCode !== null || p.signalCode !== null) return; try { execFileSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { stdio: 'ignore' }); } catch (e) { /* 已经没了 */ } };
   const killAll = () => procs.forEach((p) => { killTree(p); try { p.kill(); } catch (e) { /* */ } });
   // 浏览器的一次性配置目录跑完就删：留着不管的话每次几十 MB（浏览器自己往里下载组件），2026-11-13 查出两天攒了 801 个、约 30 GB。
   // 浏览器刚被停掉时文件可能还占着，所以重试几次；数据、截图（data、out）留着给人看
@@ -213,15 +214,30 @@ export async function boot(opts = {}) {
   // 后三个开关：不让浏览器在后台联网、下载组件和自带的应用（配置目录就是被这些撑大的）；测试只连本机
   // 调试端口让浏览器自己挑（=0），挑好后它写在配置目录的 DevToolsActivePort 第一行：不再先要一个空端口、过一会儿才给浏览器用——
   // 几个测试同时跑时，中间那段这个端口可能被别的测试的浏览器占去，这个测试就会连到别人的浏览器上去点，不报错
-  run(exe, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${PROFILE}`, '--no-first-run', '--disable-sync', '--disable-extensions',
+  // Edge 在带 __COMPAT_LAYER 环境变量的窗口里会自己重开一份、原来的进程退出，killAll 按进程号就关不到它：2026-12-29 一次测试
+  // 留下 232 个没退的 Edge，把整台电脑的内存耗光。这个开关让它不重开；别的浏览器不认，不碍事
+  const startBrowser = () => run(exe, ['--headless=new', '--edge-skip-compat-layer-relaunch', '--remote-debugging-port=0', `--user-data-dir=${PROFILE}`, '--no-first-run', '--disable-sync', '--disable-extensions',
     '--disable-component-update', '--disable-background-networking', '--disable-default-apps',
     ...(spki ? [`--ignore-certificate-errors-spki-list=${spki}`] : []), 'about:blank']);
   const DTAP = join(PROFILE, 'DevToolsActivePort');
-  for (const t0 = Date.now(); ;) {
-    try { T.DBG = Number(readFileSync(DTAP, 'utf8').split(/\r?\n/)[0]) || 0; } catch (e) { /* 还没写 */ }
-    if (T.DBG > 0) break;
-    if (Date.now() - t0 > 30000) throw new Error(`浏览器 30 秒没写出调试端口（${DTAP}）`);
-    await sleep(100);
+  // 浏览器自己挑的端口也会落在 BAD_PORTS 里（2026-12-31 一遍整套里碰到 6697 和 6566，两个测试报「等不到 …/json/version」）：
+  // 停掉它、等它退干净，清空配置目录，再起一个（接着用原来的配置目录，新起的浏览器起不来，试出来的）
+  for (let k = 1; ; k++) {
+    const browser = startBrowser();
+    T.DBG = 0;
+    for (const t0 = Date.now(); ;) {
+      try { T.DBG = Number(readFileSync(DTAP, 'utf8').split(/\r?\n/)[0]) || 0; } catch (e) { /* 还没写 */ }
+      if (T.DBG > 0) break;
+      if (Date.now() - t0 > 30000) throw new Error(`浏览器 30 秒没写出调试端口（${DTAP}）`);
+      await sleep(100);
+    }
+    if (!BAD_PORTS.has(T.DBG)) break;
+    if (k >= 5) throw new Error(`浏览器起了 ${k} 次，调试端口都在不许连的名单里（这次是 ${T.DBG}）`);
+    process.stderr.write(`  （浏览器的调试端口 ${T.DBG} 不许连，重新起一个）\n`);
+    killTree(browser);
+    for (let n = 0; n < 100 && browser.exitCode === null && browser.signalCode === null; n++) await sleep(100);
+    rmSync(PROFILE, { recursive: true, force: true, maxRetries: 20, retryDelay: 150 });
+    mkdirSync(PROFILE, { recursive: true });
   }
   const DBG = T.DBG;
   await waitHttp(`http://127.0.0.1:${DBG}/json/version`, 30000);

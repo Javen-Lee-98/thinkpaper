@@ -902,8 +902,35 @@ TILE_DETAIL = "局部图 {regions}"
 WINDOW_LINE = "- 窗口（点「AI」时屏幕上的范围）：{path}（页面坐标 {box}；比例 {scale:.3f}）"
 
 
+TILE_LOCATOR = "定位图"
+CUT_PART = "{name} 第 {part} 块"
+LOCATOR_FILE = "locator.png"  # stitch.LOCATOR：W 的定位图（读图都不标号，号标在它上面）
+
+
+def tile_regions(tile, lang="zh"):
+    """消息里这张局部图叫什么：R 片名连起来；从同一张切出好几块的（W 退回的块，stitch.split_dense 记在 cut 里），
+    后面加「第 N 块」，免得重名（黑字那批实验 variants.display_name）。"""
+    name = _t("LIST_SEP", lang).join(tile["regions"])
+    cut = tile.get("cut") or {}
+    # 只画了连接两片的线的块一片也不带（stitch.own_regions），只剩「第 N 块」
+    return _t("CUT_PART", lang, name=name, part=cut["part"]).strip() if cut.get("parts", 1) > 1 else name
+
+
 def tile_name(tile, lang="zh"):
-    return _t("TILE_WINDOW", lang) if tile.get("file") == "window.png" else _t("TILE_DETAIL", lang, regions=_t("LIST_SEP", lang).join(tile["regions"]))
+    if tile.get("file") == "window.png":
+        return _t("TILE_WINDOW", lang)
+    if tile.get("file") == LOCATOR_FILE:
+        return _t("TILE_LOCATOR", lang)
+    return _t("TILE_DETAIL", lang, regions=tile_regions(tile, lang))
+
+
+def locator_of(plan):
+    """拼接的 plan 里有定位图时返回它（stitch.render_locator 记的 file、clip、scale、groups、label_missing、ranges），
+    没有时 None。ranges 里的图（读图）都不标号；消息里定位图算一张图（W，2026-12-16）。"""
+    loc = plan.get("locator")
+    if not isinstance(loc, dict) or not any(t.get("file") in (loc.get("ranges") or ()) for t in plan.get("tiles") or ()):
+        return None
+    return loc
 
 
 def window_line(tile, folder, lang="zh"):
@@ -954,13 +981,27 @@ def strips_line(paths, ids, aside=False, overflow=False, lang="zh"):
 
 STITCH_FRAMES_P = "R 片的实线框有局部图、虚线框只在总览里；淡灰 P 框对应已读段落表"
 STITCH_FRAMES = "实线框有局部图，虚线框只在总览里"
+# 走 W（有定位图）时换下面这几句（用户 2026-12-17 定改，〔2026-12-17-1〕）：局部图按写字时的窗口切，一片可能只有一部分在图里；
+# 局部图上没有号，定位图名牌上写的是文件名。老话（上面两句、STITCH_TILE、STITCH_TILE_BARE、MSG_SHEET_PENDING*）原样留着：
+# 套索、快照、一张也挑不出来的退路，局部图照旧带号、整片都在图里，老话是对的。
+STITCH_FRAMES_LOC_P = "R 片的实线框有局部图或窗口图（可能只画到其中一部分）、虚线框没有专门的局部图；淡灰 P 框对应已读段落表"
+STITCH_FRAMES_LOC = "实线框的片有局部图或窗口图（可能只画到其中一部分），虚线框的片没有专门的局部图"
 STITCH_OVERVIEW = "- 总览：{path}（{notes}；{frames}；box 的像素坐标按总览图算）"
 STITCH_WRITTEN = "（写 {groups} 时的窗口）"
 STITCH_TILE = "- 局部 {name}：{path}（页面坐标 {box}；比例 {scale:.3f}；{groups}）"
+# W 的读图不标号，另有一张定位图（黑字那批实验 variants.C2_TILE、C2_LOCATOR 原句，2026-12-16）
+STITCH_TILE_BARE = "- 局部 {name}：{path}（这张不标编号，编号看定位图上同名的框里；页面坐标 {box}；比例 {scale:.3f}；{groups}）"
+STITCH_TILE_LOC = "- 局部 {name}：{path}（这张不标编号，编号看定位图上名牌写着 {file} 的框里；页面坐标 {box}；比例 {scale:.3f}；{groups}）"
+STITCH_LOCATOR = ("- 定位图：{path}（各局部图都不标编号，编号标在这张图上：每组一个紫色细框，紫底白字的编号贴在组的左端，压到笔时挪到旁边不压笔的地方；"
+                  "彩色粗框是各局部图的范围，一张一个颜色，框的左上角贴着同色的名牌，写着它的文件名；页面坐标 {box}；比例 {scale:.3f}）")
 STITCH_LINK = "{group} 从 {a} 连到 {b}（只说是同一条线，指向以图为准）。"
 STITCH_QUESTIONS = "未答红笔问题"
 STITCH_MARKS = "红笔记号"
 STITCH_ONLY = "{label}只在总览里：{groups}"
+# 走 W 时的这一句：名单是 stitch.w_tiles 照挑出来的图重算的（没有整组画在哪张局部图、窗口图里的）。有的组定位图、字帖上也没有，
+# 所以先说总览。老话（STITCH_ONLY）照旧给套索、快照、退路用
+STITCH_NO_TILE = "没有局部图的{label}：{groups}"
+STITCH_NO_TILE_END = "（在总览里看；定位图、字帖上有的也看那里）。"
 STITCH_END = "。"
 STITCH_ONLY_OLD = "未答红笔只在总览里：{groups}。"
 STITCH_REGION = "总览虚线框 {id}：{groups}。"
@@ -969,21 +1010,39 @@ STITCH_REGION = "总览虚线框 {id}：{groups}。"
 def stitch_lines(plan, crop, notes, paragraphs=False, skip=frozenset(), lang="zh"):
     """skip：不在「没标编号」里列的组（已经在对号条里的，见 build_message）。"""
     folder = Path(crop).parent
-    frames = _t("STITCH_FRAMES_P" if paragraphs else "STITCH_FRAMES", lang)
+    loc = locator_of(plan)
+    if loc:
+        frames = _t("STITCH_FRAMES_LOC_P" if paragraphs else "STITCH_FRAMES_LOC", lang)
+    else:
+        frames = _t("STITCH_FRAMES_P" if paragraphs else "STITCH_FRAMES", lang)
     images = [_t("STITCH_OVERVIEW", lang, path=folder / 'overview.png', notes=notes, frames=frames)]
+    bare = set(loc["ranges"]) if loc else set()
     selected = set()
+    last = 0
     for tile in plan["tiles"]:
         selected.update(tile["regions"])
         if tile["file"] == "window.png":
             images.append(window_line(tile, folder, lang))
             continue
-        name = _t("LIST_SEP", lang).join(tile["regions"])
+        name = tile_regions(tile, lang)
         if tile.get("written"):
             name += _t("STITCH_WRITTEN", lang, groups=stitch_groups(tile['written'], lang))
-        images.append(_t("STITCH_TILE", lang, name=name, path=folder / tile['file'], box=fmt_box(tile['clip'], lang),
-                         scale=tile['scale'], groups=stitch_groups(tile['groups'], lang)))
-    details = missing_labels(_unlisted(plan.get("label_missing"), skip), _t("IMG_OVERVIEW", lang), plan["tiles"], lang)
-    for tile in plan["tiles"]:
+        images.append(_t("STITCH_TILE_LOC" if tile["file"] in bare else "STITCH_TILE", lang, name=name,
+                         path=folder / tile['file'], file=tile["file"], box=fmt_box(tile['clip'], lang), scale=tile['scale'],
+                         groups=stitch_groups(tile['groups'], lang)))
+        if tile["file"] in bare:
+            last = len(images)
+    tiles = plan["tiles"]
+    if loc:
+        # 定位图那一行接在最后一张读图后面。讲「没标编号」的那几句：读图都不标号，改按定位图说——读图换成一张叫「定位图」的图
+        # （组单 = 定位图要标的组，没标上 = 定位图上放不下号的），它带着各读图的 R 片（总览虚线框那几句不变）
+        images.insert(last, _t("STITCH_LOCATOR", lang, path=folder / loc["file"], box=fmt_box(loc["clip"], lang),
+                               scale=loc["scale"]))
+        regions = list(dict.fromkeys(r for t in tiles if t["file"] in bare for r in t["regions"]))
+        tiles = [t for t in tiles if t["file"] not in bare] + [dict(file=LOCATOR_FILE, regions=regions, groups=loc["groups"],
+                                                                     label_missing=loc["label_missing"])]
+    details = missing_labels(_unlisted(plan.get("label_missing"), skip), _t("IMG_OVERVIEW", lang), tiles, lang)
+    for tile in tiles:
         details += missing_labels(_unlisted(tile.get("label_missing"), skip), tile_name(tile, lang), lang=lang)
     for link in plan["links"]:
         a, b = link["regions"]
@@ -995,8 +1054,9 @@ def stitch_lines(plan, crop, notes, paragraphs=False, skip=frozenset(), lang="zh
             parts = []
             for label, ids in (("STITCH_QUESTIONS", questions), ("STITCH_MARKS", marks)):
                 if ids:
-                    parts.append(_t("STITCH_ONLY", lang, label=_t(label, lang), groups=stitch_groups(ids, lang)))
-            details.append(_t("SEMI", lang).join(parts) + _t("STITCH_END", lang))
+                    parts.append(_t("STITCH_NO_TILE" if loc else "STITCH_ONLY", lang, label=_t(label, lang),
+                                    groups=stitch_groups(ids, lang)))
+            details.append(_t("SEMI", lang).join(parts) + _t("STITCH_NO_TILE_END" if loc else "STITCH_END", lang))
         else:
             # 旧投递没有保存组形状，改发消息时沿用原来的称呼。
             details.append(_t("STITCH_ONLY_OLD", lang, groups=stitch_groups(plan['overview_only'], lang)))
@@ -1012,6 +1072,8 @@ PARA_COLOR = {"red": "红", "black": "黑"}
 PARA_STATUS = {"已确认": "已确认", "已更正": "已更正", "AI 读·未核": "AI 读·未核"}
 PARA_HEAD = "已读段落表"
 PARA_NOTE = "有 P 号的是用户确认或更正过的读法；标「AI 读·未核」的是以前 AI 交的读法，用户没核过，照图重读。图上和表不符时以图为准，并用 ink_confirm 问。"
+# 消息里用的表头（2026-12-22）：没核过的读法不再写进表，讲它的那半句跟着去掉。PARA_NOTE、PARA_STATUS 原样留着，和旧代码对照要用
+PARA_NOTE_CHECKED = "有 P 号的是用户确认或更正过的读法。图上和表不符时以图为准，并用 ink_confirm 问。"
 PARA_LAYOUT = "一行里有几个组号的，是纸上同一行（一条读法跨了几行时，连着那几行）的字，读法按位置从左到右、从上到下接起来；g3:1 这样的是那一组的第 1 行。回写、交读法仍按单个组号（按行交的照旧写 g3:1）。"
 PARA_SENTENCE = "一行里有几个组号的，是同一句话分几组写的，读法按写的先后接起来；回写、交读法仍按单个组号。"
 
@@ -1030,15 +1092,18 @@ def _paragraph_line(line, by, lang="zh"):
         members.append(member)
         words = member["pieces"][int(k) - 1] if k else member["text"]
         texts.append(sep + words.strip())
-    pid, status = "—", "AI 读·未核"
-    if members[0]["pid"]:
-        pid = _t("LIST_SEP", lang).join(dict.fromkeys(m["pid"] for m in members))
-        status = "已确认" if all(m["status"] == "已确认" for m in members) else "已更正"
+    pid = _t("LIST_SEP", lang).join(dict.fromkeys(m["pid"] for m in members))
+    status = "已确认" if all(m["status"] == "已确认" for m in members) else "已更正"
     return _para_row(pid, _t("LIST_SEP", lang).join(refs), members[0]['red'], status, ''.join(texts), lang)
 
 
 def paragraph_table(rows, lang="zh"):
-    """按组存的读法在这里按版面出表；旧交稿按当时记录的 sentence 和 sep 重放。"""
+    """按组存的读法在这里按版面出表；旧交稿按当时记录的 sentence 和 sep 重放。
+    只写用户核过的（有 P 号的）：AI 以前交、用户没核过的读法不再给 AI 看（用户 2026-12-17 定，〔2026-12-17-1〕）；一行也不剩时交回空串。
+    只在这里滤，传进来的 rows（meta["paragraphs"]）照旧是全的：「还没有读法的组」（server.unread_groups）靠它判断哪些组读过。"""
+    rows = [row for row in rows if row["pid"]]
+    if not rows:
+        return ""
     by = {row["group"]: row for row in rows}
     out, done, layout_done = [], set(), set()
     for row in rows:
@@ -1052,19 +1117,16 @@ def paragraph_table(rows, lang="zh"):
         ids = row.get("sentence") or []
         members = [by.get(g) for g in ids]
         if len(ids) < 2 or not all(members):
-            out.append(_para_row(row['pid'] or '—', row['group'], row['red'], row['status'], row['text'], lang))
+            out.append(_para_row(row['pid'], row['group'], row['red'], row['status'], row['text'], lang))
             continue
         if ids[0] in done:
             continue
         done.add(ids[0])
-        if row["pid"]:
-            pid = _t("LIST_SEP", lang).join(m["pid"] for m in members)
-            status = "已确认" if all(m["status"] == "已确认" for m in members) else "已更正"
-        else:
-            pid, status = "—", row["status"]
+        pid = _t("LIST_SEP", lang).join(m["pid"] for m in members)
+        status = "已确认" if all(m["status"] == "已确认" for m in members) else "已更正"
         words = "".join((m.get("sep") or "") + m["text"].strip() for m in members)
         out.append(_para_row(pid, _t("LIST_SEP", lang).join(ids), row['red'], status, words, lang))
-    lines = [_t("PARA_HEAD", lang), _t("PARA_NOTE", lang)]
+    lines = [_t("PARA_HEAD", lang), _t("PARA_NOTE_CHECKED", lang)]
     if layout_done:
         lines.append(_t("PARA_LAYOUT", lang))
     elif done:
@@ -1125,8 +1187,9 @@ def build_message(meta, paths, page_label, book_text, sub_id, snapshot=False, sr
     sheets = paths.get("sheets") or ([paths["sheet"]] if paths.get("sheet") else [])
     hint = sheet_line(sheets, meta.get("sheet_omitted"), lang)
     if plan and meta.get("sheet_omitted"):
-        hint = (_t("MSG_SHEET_PENDING", lang, paths=_t("LIST_SEP", lang).join(sheets))
-                if sheets else _t("MSG_SHEET_PENDING_NONE", lang))
+        loc = "_LOC" if locator_of(plan) else ""
+        hint = (_t("MSG_SHEET_PENDING" + loc, lang, paths=_t("LIST_SEP", lang).join(sheets))
+                if sheets else _t("MSG_SHEET_PENDING_NONE" + loc, lang))
     if not plan:
         details += missing_labels(_unlisted(meta.get("label_missing"), skip), lang=lang)
         if meta.get("window"):
@@ -1146,13 +1209,14 @@ def build_message(meta, paths, page_label, book_text, sub_id, snapshot=False, sr
     for c in cards:  # 长回答卡片上（或纸上的短批注上）我写了红字：每张卡片一张图
         imgs.append(card_image_line(c, lang))
     count = (1 + len(sheets) + len(zooms) + len(cards) + len(strips)
-             + (len(plan["tiles"]) if plan else int(bool(meta.get("window")))))
+             + (len(plan["tiles"]) + int(bool(locator_of(plan))) if plan else int(bool(meta.get("window")))))
     lines = head + [_t("MSG_READ_FIRST", lang, count=count_zh(count, lang)) + "\n".join(imgs + details)]
     lines.append(_t("MSG_PAGE", lang, label=page_label))
     lines += text_block(book_text, src, lang)
     lines.append(build_timeline(groups, meta.get("now") or 0, include_process, star=star, relations=meta.get("relations"), lang=lang))
-    if meta.get("paragraphs"):
-        lines.append(paragraph_table(meta["paragraphs"], lang))
+    table = paragraph_table(meta.get("paragraphs") or [], lang)
+    if table:
+        lines.append(table)
     if not snapshot and meta.get("unread"):
         lines.append(unread_line(meta["unread"], meta.get("unread_more") or 0, lang))
     if not snapshot and meta.get("read_fixes"):
@@ -1197,6 +1261,9 @@ MSG_IMG_SNAPSHOT = "- 这一页有笔迹的那一块：{crop}（快照只截到�
 MSG_IMG_PAGE = "- 这一页：{crop}（{notes}）"
 MSG_SHEET_PENDING = "字帖：{paths}（补看待答笔迹，其余待答组按片号看局部图或总览）"
 MSG_SHEET_PENDING_NONE = "补漏字帖放不下完整的待答组，按片号看局部图或总览。"
+# 走 W 时（局部图上没有号，按片号找不到组）：
+MSG_SHEET_PENDING_LOC = "字帖：{paths}（补看待答笔迹，其余待答组在定位图上找编号：落在某张局部图框里的看那张局部图，那张图里没画的和别的看总览）"
+MSG_SHEET_PENDING_NONE_LOC = "补漏字帖放不下完整的待答组，在定位图上找编号：落在某张局部图框里的看那张局部图，那张图里没画的和别的看总览。"
 MSG_ZOOM = "- 放大：{path}（这次新写的和还没答的那一块放大了看；只用来看清，box 坐标仍按「这一页」那张图）"
 MSG_READ_FIRST = "先用 Read 看这{count}张图：\n"
 MSG_PAGE = "页面：{label}。"
@@ -1281,8 +1348,24 @@ IMPORT_REMIND = ("提醒：这个文件在上次导入之后改过，备份里�
 # 见 server.settle_items、App.reads_owed）。k 是 items 里的第几条（从 1 数）
 REPLY_LONG_NOTE = ("第 {k} 条 {type} 约 {n} 字，比短批注长（超过 {max} 字），当成长回答放在{where}旁边（草稿纸按空间摊在纸上或收成圈号卡片）；"
                    "长的回答直接用 write（回答红字时带上 q，卡片顶上显示问的是什么）。")
+# 2026-12-16 起不再用（换成下面的 REPLY_END_WRITE：没指明答哪道的 write 不再一律照收）。留着是因为 tests/test_prompt_en.py
+# 拿阶段 A 之前的原文逐字比旧常量，删了、改了都过不去
 REPLY_END_ANCHOR = ("第 {k} 条 write 的 anchor 写了 end，当成没指明答哪句：圈号由草稿纸放（这一轮最后一句还没答的红笔问题旁边）；"
                     "write 的 anchor 填所答的那条红笔。")
+REPLY_END_WRITE = ("第 {k} 条 write 的 anchor 写了 end：长回答没有「接在页面内容后面」这种落点（那是 sketch、figure、formula 的），"
+                   "当成没指明答哪道红笔问题；write 的 anchor 填所答的那条红笔。")
+# 没指明答哪道的回答不悄悄结掉红笔问题（2026-12-16，send-c；见 server.App.unknown_group_refs、App.which_answers）。
+# 组号不存在：refs 是 REPLY_NO_GROUP_REF 用 LIST_SEP 连起来的几处，ids 是这一页的组号（太多时用 REPLY_GROUPS_MORE 截短）
+REPLY_NO_GROUP = ("第 {k} 条{type}没写上：{refs} 不是这一页的组号（这一页的组：{ids}）；"
+                  "要指印刷的字或纸上的空白处，改用 box（消息里那一页的图里的像素框）。")
+REPLY_NO_GROUP_REF = "{field} 填的 {ref}"
+REPLY_GROUPS_MORE = "{ids} 等，共 {n} 组"
+# 没指明答哪道的 write（没写 anchor、写了 end、只给了 box，或 anchor 指的那组不在这一页上了）：这一页还没答的红笔问题剩几道
+REPLY_WHICH_RED = ("第 {k} 条{type}没写上：不知道它答的是哪道红笔问题（anchor 没指着这一页上还在的哪一组），这一页还没答的有 {ids}。"
+                   "答哪道就把 anchor 填那一组（一道一条）；这条不是在答它们，就加 fold: true 放着。")
+REPLY_ONE_RED = "第 {k} 条{type}没指明答哪道红笔问题（anchor 没指着这一页上还在的哪一组）；这一页还没答的只剩 {g}，算它答了 {g}。"
+# 带 fold 的没指明答哪道的 write：放着，不算答哪道（2026-12-16 独立审查后带队加）；ids 是这一页还没答的
+REPLY_FOLD_KEPT = "第 {k} 条{type}带 fold：放着，不算答哪道红笔问题（这一页还没答的有 {ids}）。"
 REPLY_NUMBER_DROPPED = "第 {k} 条 number 没画：它和长回答指着同一处，圈号是草稿纸自己标的，不用另画编号去配。"
 REPLY_REJECTED = "第 {k} 条{type}没写上：{why}。"  # 同一次的别的照写：工具结果开头那句「已写到草稿纸……共 N 条」说了
 REPLY_BAD_RESULT = "第 {k} 条 result 的 anchor「{s}」不是那次消息「修改建议的决定」里的 s 编号，没记上。"
@@ -1429,10 +1512,12 @@ CONFIRM_HINT = (
 
 
 def build_scan_message(title, infos, sub_id, origin="claude", only_new=False, skipped_old=0, truncated=0,
-                       owed=None, size=None, memory=None, lang="zh"):
+                       owed=None, size=None, memory=None, lang="zh", dropped=None):
     """整本检测：一本里写过字的每一页各一张图，附各页的书写过程（固定说明在对话的系统提示里，这里不附）。
 
-    infos: [{no, image, label, scale, h, groups, now, first, clip, pdf?}]，groups 里 inSel 表示上次之后新写的。
+    infos: [{no, image, label, scale, h, groups, now, first, clip, pdf?, here?}]，groups 里 inSel 表示上次之后新写的。
+    here：用户点「AI」时眼前那一页（2026-12-16）；它这次没有新写的时说清是为什么带上它。
+    dropped：页数上限截掉的那几页的页码（眼前这一页在上限之外、换进来了的时候；这时不能说「后面还有」）。
     owed：之前采纳了、还没回报的修改（owed_block），放在最后那句「写回某一页用……」前面。
     size：用户点「AI」几页一起交时「AI」旁边那个开关选的档（2026-11-17，size_line），也放在那句前面。
     """
@@ -1455,7 +1540,9 @@ def build_scan_message(title, infos, sub_id, origin="claude", only_new=False, sk
     notes = []
     if skipped_old:
         notes.append(_t("SCAN_SKIPPED", lang, k=skipped_old))
-    if truncated:
+    if truncated and dropped:
+        notes.append(text("SCAN_TRUNCATED_AT", lang)["one" if len(dropped) == 1 else "many"].format(nos=page_runs(dropped, lang)))
+    elif truncated:
         notes.append(_t("SCAN_TRUNCATED", lang, k=truncated))
     if notes:
         lines.append(_t("SEMI", lang).join(notes) + _t("STITCH_END", lang))
@@ -1475,8 +1562,9 @@ def build_scan_message(title, infos, sub_id, origin="claude", only_new=False, sk
             img += _t("SCAN_LONG", lang, scale=p['scale'], off=off)
         if p.get("read_fixes"):
             bits.append(read_fix_line(p["read_fixes"], lang))
-        if p.get("paragraphs"):
-            bits.append(paragraph_table(p["paragraphs"], lang))
+        table = paragraph_table(p.get("paragraphs") or [], lang)
+        if table:
+            bits.append(table)
         if p.get("unread") or p.get("unread_more"):
             bits.append(unread_line(p.get("unread") or [], p.get("unread_more") or 0, lang))
         bits.append(img)
@@ -1496,7 +1584,9 @@ def build_scan_message(title, infos, sub_id, origin="claude", only_new=False, sk
                 bits.append(_t("SCAN_QUEUE_OTHER", lang, n=p['unplaced'], who=who))
             else:
                 bits.append(_t("SCAN_QUEUE", lang, n=p['unplaced']))
-        if p.get("first") == "other":
+        if p.get("here") and not new:  # 用户点「AI」时眼前那一页，这次没有新写的（2026-12-16）
+            bits.append(_t("SCAN_HERE_OTHER" if p.get("first") == "other" else "SCAN_HERE", lang))
+        elif p.get("first") == "other":
             bits.append(_t("SCAN_FIRST_OTHER_NEW" if new else "SCAN_FIRST_OTHER", lang))
         elif p.get("first"):
             bits.append(_t("SCAN_FIRST", lang))
@@ -1533,6 +1623,18 @@ def build_scan_message(title, infos, sub_id, origin="claude", only_new=False, sk
     return "\n\n".join(lines)
 
 
+def page_runs(nos, lang="zh"):
+    """几个页码写成一串：连着的三页以上写成「40–45」，其余用顿号（英文逗号）隔开，比如「2、3、40–45」。"""
+    runs = []
+    for n in sorted(nos):
+        if runs and n == runs[-1][1] + 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    sep = _t("LIST_SEP", lang)
+    return sep.join(str(a) if a == b else f"{a}{sep}{b}" if b == a + 1 else f"{a}–{b}" for a, b in runs)
+
+
 SCAN_NEW = "有新笔迹"
 SCAN_WRITTEN = "写过字"
 SCAN_HEAD_TABLET = "【草稿纸·整本】我把《{title}》里{which}的页一起发给你（共 {n} 页）。"
@@ -1544,6 +1646,9 @@ SCAN_GUIDE_WINDOW = "当前页另附窗口图，box 坐标仍按该页的整页�
 SCAN_GUIDE_STAR = "★ 是新写或擦改的笔迹，先看这些。你看过的页，从你上次看过时算起。"
 SCAN_SKIPPED = "另有 {k} 页没有新笔迹，没附上"
 SCAN_TRUNCATED = "页数太多，后面还有 {k} 页没附上（用 ink_scan 的 pages 指定页码再取）"
+# 眼前这一页在上限之外、换进来了：截掉的不都在后面，写出是哪几页（{nos} 是 page_runs 列的页码；英文分一页、几页）
+SCAN_TRUNCATED_AT = {"one": "页数太多，第 {nos} 页没附上（用 ink_scan 的 pages 指定页码再取）",
+                     "many": "页数太多，第 {nos} 页没附上（用 ink_scan 的 pages 指定页码再取）"}
 SCAN_PAGE = "── 第 {no} 页：{label}"
 SCAN_IMAGE = "图：{image}"
 SCAN_CLIP = "（只截了 y {top:.0f}–{bottom:.0f} 这一段，图里像素 ÷ {scale:.2f} + {top:.0f} = 页面 y 坐标）"
@@ -1558,6 +1663,8 @@ SCAN_FIRST_OTHER_NEW = "这一页你第一次看，别的对话看过一部分�
 SCAN_FIRST_OTHER = "这一页你第一次看，别的对话看过；上面没有那之后新写的。"
 SCAN_FIRST = "这一页你第一次看，全部笔迹都算新写的。"
 SCAN_NOTHING_NEW = "这一页上次之后没有新写的。"
+SCAN_HERE_OTHER = "这一页是我点「AI」时眼前的那一页。你第一次看，别的对话看过；这次没有那之后新写的。"
+SCAN_HERE = "这一页是我点「AI」时眼前的那一页，这次没有新写的。"
 STAR_SCAN = "上次之后新写或擦改的"
 SCAN_ANSWERS_TAGGED = "这一页之前写回的长回答（图里的蓝色圈号；标着{tag}的是别的对话写的）："
 SCAN_ANSWERS = "你之前在这一页写过的长回答（图里的蓝色圈号）："

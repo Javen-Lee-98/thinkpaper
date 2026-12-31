@@ -31,6 +31,8 @@ import os
 import uuid
 from pathlib import Path
 
+from layout import _retry_busy
+
 FILE = "folders.json"
 FIXED = ("scratch",)  # 草稿本：不进文件夹（「Claude 推送」2026-11-17 起能进，和普通本子一样）
 NAME_MAX = 40
@@ -54,7 +56,7 @@ def load(data, strict=False):
     if not f.exists():
         return out
     try:
-        raw = json.loads(f.read_text("utf-8"))
+        raw = json.loads(_retry_busy(lambda: f.read_text("utf-8")))
     except (OSError, ValueError) as e:
         if strict:
             raise ValueError(f"文件夹的记录读不出来（{f.name}）：{e}") from None
@@ -90,7 +92,7 @@ def save(data, folders):
     if top:
         payload["top"] = top
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), "utf-8")
-    os.replace(tmp, f)
+    _retry_busy(lambda: os.replace(tmp, f))
 
 
 def clean_name(name):

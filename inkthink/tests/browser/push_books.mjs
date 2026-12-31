@@ -84,8 +84,8 @@ await T.openNotebook(NBP, 0);
 const rowP0 = await row();
 await nextPage();
 const rowP1 = { idx: await js('window.__ink.S.idx'), text: await row() };
-T.ok('第 1 页（A1 推的）：那一行写「这一页发往：paper『改第二节的图』」', rowP0 === '这一页发往：paper『改第二节的图』 ▾', rowP0);
-T.ok('翻到第 2 页（A2 推的）：跟着变成「这一页发往：paper『核对参考文献』」', rowP1.idx === 1 && rowP1.text === '这一页发往：paper『核对参考文献』 ▾', rowP1);
+T.ok('第 1 页（A1 推的）：那一行写「这一页发往：Claude paper『改第二节的图』」', rowP0 === '这一页发往：Claude paper『改第二节的图』 ▾', rowP0);
+T.ok('翻到第 2 页（A2 推的）：跟着变成「这一页发往：Claude paper『核对参考文献』」', rowP1.idx === 1 && rowP1.text === '这一页发往：Claude paper『核对参考文献』 ▾', rowP1);
 
 // ================= 4. 在各自那一页上点「AI」：交回推这一页的对话；另一个对话推的页不跟着交
 await T.openNotebook(NBP, 0);
@@ -125,14 +125,14 @@ const rowP2 = await row();
 await write();
 await T.tap('#check');
 const got5 = await sentTo();
-T.ok('A1 推的另一页（第 3 页）也改发到 B：那一行写「这一页发往：idea」，点「AI」不再问，直接交给 B', rowP2 === '这一页发往：idea ▾' && got5 === 'B'
+T.ok('A1 推的另一页（第 3 页）也改发到 B：那一行写「这一页发往：Claude idea」，点「AI」不再问，直接交给 B', rowP2 === '这一页发往：Claude idea ▾' && got5 === 'B'
   && (await js(`document.querySelector('#targetPick').hidden`)), [rowP2, got5]);
 await T.openNotebook(NBP, 1);
 const rowA2 = await row();
 await write();
 await T.tap('#check');
 // （paper 里只剩 A2 一个对话了：叫法不再带它打的那句话）
-T.ok('A2 推的那页不变：还写「这一页发往：paper」，交给 A2', rowA2 === '这一页发往：paper ▾' && (await sentTo()) === 'A2', rowA2);
+T.ok('A2 推的那页不变：还写「这一页发往：Claude paper」，交给 A2', rowA2 === '这一页发往：Claude paper ▾' && (await sentTo()) === 'A2', rowA2);
 const idxP = JSON.parse(readFileSync(join(NBS, NBP.replace(':', '-'), 'index.json'), 'utf8')).pages;
 T.ok('电脑上：谁推的照旧记着，A1 推的两页另记了改发到 B', JSON.stringify(idxP.map((p) => [p.by.sid, (p.to || {}).sid || ''])) === JSON.stringify([['A1', 'B'], ['A2', ''], ['A1', 'B']]), idxP);
 
@@ -190,7 +190,7 @@ await drawer(false);
 await T.openNotebook('board', 0);
 const old9 = await js(`({ id: window.__ink.S.nb.id, bg: Boolean(window.__ink.S.bgImg), title: window.__ink.S.nb.title })`);
 const rowOld = await row();
-T.ok('以前那本照旧能打开：底图在，那一行写「这本发往：idea」（整本的）', old9.id === 'board' && old9.bg && old9.title === 'Claude 推送' && rowOld === '这本发往：idea ▾', [old9, rowOld]);
+T.ok('以前那本照旧能打开：底图在，那一行写「这本发往：Claude idea」（整本的）', old9.id === 'board' && old9.bg && old9.title === 'Claude 推送' && rowOld === '这本发往：Claude idea ▾', [old9, rowOld]);
 y = 300;
 await write();
 await T.tap('#check');
@@ -210,7 +210,7 @@ await T.go('&lang=en');
 await T.openNotebook(NBP, 1);
 await drawer(true);
 const en = { row: await row(), names: (await rows()).map((r) => r.name || r.f) };
-T.ok('英文界面：那一行写「Send this page to: …」；没改过名的推送本子叫「Pushed · idea」', en.row === 'Send this page to: paper ▾'
+T.ok('英文界面：那一行写「Send this page to: …」；没改过名的推送本子叫「Pushed · idea」', en.row === 'Send this page to: Claude paper ▾'
   && en.names.includes('Pushed · idea') && en.names.includes('论文的图'), en);
 await drawer(false);
 await show('A2', IMG[6], 'fig 7');

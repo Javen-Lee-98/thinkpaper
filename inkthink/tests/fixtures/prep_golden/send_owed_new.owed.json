@@ -1,0 +1,22 @@
+[
+ {
+  "sub": "<SUB2>",
+  "sid": "A",
+  "nb": "book:doc.pdf",
+  "key": "p0000",
+  "page": null,
+  "s": "s1",
+  "ref": "x1",
+  "told": 1
+ },
+ {
+  "sub": "<SUB>",
+  "sid": "A",
+  "nb": "book:doc.pdf",
+  "key": "p0000",
+  "page": null,
+  "s": "s1",
+  "ref": "x3",
+  "told": 0
+ }
+]

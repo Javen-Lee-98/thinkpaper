@@ -63,6 +63,9 @@
   const TALL = 1.5, LONG = 2.5; // 一组里有高过 TALL 个字高的一笔（括号、竖线）或长过 LONG 个字高的直线（横线、箭头杆）：不当一行字
   const LATE_SMALL = 0.6;      // 回头补的小笔画：一两笔、不超过这么多个字高
   const LATE_NEAR = 0.25;      // 回头补的小笔画：离那组里某一笔不到这么多个字高
+  // 分行时紧接着上一笔写的一笔（joinFollowers，2026-12-15）：和服务端 inksheet.py 同名同值（tests/test_coupling.py 两边对）
+  const LINE_JOIN_MS = 100;    // 抬笔到落笔不超过这么多毫秒
+  const LINE_JOIN_DIST = 0.15; // 起点离上一笔的终点不超过这么多个字高
   const TAP_MS = 450, SLOP = 8; // 手指轻点：不到这么久、挪了不到这么多像素
   // 长回答的圈号（2026-11-13：长回答不上纸，纸上只留圈号，点开是浮出的卡片）：半径、数字字号（页面单位）、离字多远、到达时跳两下用多久
   const BADGE_R = 13, BADGE_FS = 17, BADGE_GAP = 16, HOP_MS = 900;
@@ -2479,6 +2482,9 @@
     return {
       nb: S.nb.id, page: S.idx, include_process: true, now: Date.now(),
       key: curKey() || undefined, // 这一页的键（2026-11-17）：服务按它找这一页现在是第几页，页序在别处改过也交对那一页
+      // 文档页再带这一页是这本第几版时取的（和键配对，2026-12-20 C19）：这本在那之后换过版，服务按新旧页对照把键换成新版的再交，
+      // 不交成新版里排在同一位置的别的页；那一页在新版里没了回 410 bookChanged。空白本子没有 gen，不带
+      gen: curKey() ? curGen() : undefined,
       sel: { x0: sel.x0, y0: sel.y0, x1: sel.x1, y1: sel.y1 },
       crop: imgs.cropInfo, label_missing: imgs.missing, unlabeled: imgs.unlabeled || undefined, // 文档页：图上没号，服务来画
       page_size: { w: S.W, tw: S.TW, margin: M, h: S.pageH, x0: S.X0, y0: S.Y0 },
@@ -2730,15 +2736,18 @@
   // 这本里有新笔迹（Claude 上次看过之后新写或擦改）的页：others 是这一页以外的（这台手上的页码，从 0 起），
   // more 是这一页以外有几页（这台手上的页序过时了、不知道是第几页的也算），n 是一共几页。
   // 服务给了各页的键（2026-11-17）就按键认：页序在别处改过、这台还没刷新时，不把眼前这一页当成「别的页」，也不弄错是哪几页
-  async function newPages() {
+  // 「先不带的页」和还排着只发圈中的页（2026-12-16，见 skipKeysFor）不算别的页：只有它们新写过时照只交这一页走。
+  // queued：重放排着的那一项时给（{ once }）：按点「AI」那一刻选的「只这一次」算，不看现在的
+  async function newPages(queued) {
     try {
       await flushSave();
       // key：眼前这一页（推送本子里按它发往的对话算「新写的」，2026-11-17）
-      const ck = curKey(), choice = currentOnce();
-      const once = choice ? '&once=' + encodeURIComponent(choice.session.sid) : '';
-      const d = await (await api(`/api/new-pages?nb=${encodeURIComponent(S.nb.id)}${once}${ck ? '&key=' + encodeURIComponent(ck) : ''}`)).json(), all = d.pages || [];
+      const ck = curKey(), choice = currentOnce(), nbId = S.nb.id, sid = queued ? queued.once : choice?.session.sid;
+      const once = sid ? '&once=' + encodeURIComponent(sid) : '';
+      const d = await (await api(`/api/new-pages?nb=${encodeURIComponent(nbId)}${once}${ck ? '&key=' + encodeURIComponent(ck) : ''}`)).json(), all = d.pages || [];
       if (Array.isArray(d.keys) && d.keys.length === all.length) {
-        const cur = curKey(), keys = d.keys.map(String).filter((k) => k !== cur);
+        const skip = new Set(await skipKeysFor(nbId, ck, curGen()));
+        const cur = curKey(), keys = d.keys.map(String).filter((k) => k !== cur && !skip.has(k));
         return { others: keys.map(indexOfKey).filter((i) => i >= 0 && i !== S.idx), more: keys.length, n: all.length };
       }
       const others = all.filter((i) => i !== S.idx);
@@ -2748,24 +2757,91 @@
     }
   }
 
+  // ---- 分段计时（2026-12-15，只为事后看交页慢在哪，不改任何行为）：平板量两段——点「AI」到拿到服务的回话（resp_ms）、
+  // 到这一轮第一笔蓝字落下（blue_ms），或回答到的时候那一页没开着（blue: 'not_open'），悄悄发给电脑，
+  // 写进 data/metrics/prep.jsonl（server.py 的 api_prep_time）。tap 是点「AI」那一刻：{ at, hid, queued? }，由 check()、sendHere() 传给 send / sendAll；
+  // 别处调用（比如选了对话以后的重试，那一段里有用户在选对话的时间）不带，就不计。
+  // rounds：交出去了、还在等第一笔蓝字的几轮（编号 → { at 点的时刻, kind, queued, hid }），最多 PREP_KEEP 项，多了丢最早的；
+  // hid：页面进过几次后台（iPad 上页面在后台时 performance.now() 可能停走），从点「AI」到量完之间进过的，那一行带 hidden: true
+  const PREP = { rounds: new Map(), hid: 0 };
+  const PREP_KEEP = 20;
+  S.prepMs = 5000; // 悄悄发的那次请求最多等多久（毫秒，测试里调短）：挂着不回的请求占着同一个地址的连接名额，存页会排在它后面
+  document.addEventListener('visibilitychange', () => { if (document.hidden) PREP.hid++; });
+  const prepTap = (queued) => Object.assign({ at: performance.now(), hid: PREP.hid }, queued ? { queued: true } : {});
+
+  // 悄悄发一行：连着电脑才发；不用 api()（它连不上时会去试别的地址、401 时会退回输访问码），
+  // 不等它、不重发、不排队、不提示，连不上、超时、出错都算了
+  function prepPost(row) {
+    if (!S.online) return;
+    const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), S.prepMs);
+    try {
+      fetch(API_BASE + '/api/prep-time', {
+        method: 'POST', body: JSON.stringify(row), signal: ctrl.signal, cache: 'no-store',
+        headers: Object.assign(TOKEN ? { 'X-Device': TOKEN } : { 'X-Access': CODE }, { 'X-Client': CID, 'Content-Type': 'application/json' }),
+      }).catch(() => {}).finally(() => clearTimeout(timer));
+    } catch (e) { clearTimeout(timer); }
+  }
+
+  // send / sendAll 拿到服务的回话（这一轮的编号）：发 resp_ms，记下这一轮、等它的第一笔蓝字。计时出错不碍交页
+  function prepSent(tap, id, kind) {
+    if (!tap || !id) return;
+    try {
+      id = String(id);
+      const row = { id, resp_ms: performance.now() - tap.at, kind };
+      if (tap.queued) row.queued = true;
+      if (PREP.hid > tap.hid) row.hidden = true;
+      prepPost(row);
+      PREP.rounds.delete(id);
+      PREP.rounds.set(id, { at: tap.at, kind, queued: Boolean(tap.queued), hid: tap.hid });
+      while (PREP.rounds.size > PREP_KEEP) PREP.rounds.delete(PREP.rounds.keys().next().value);
+    } catch (e) { /* 只是计时 */ }
+  }
+
+  // 这一轮第一次有看得见的蓝字落下了（landHere）：从表里拿掉，下一帧（画出来了）发 blue_ms
+  function prepLanded(id) {
+    try {
+      const r = PREP.rounds.get(id);
+      if (!r) return;
+      PREP.rounds.delete(id);
+      requestAnimationFrame(() => {
+        try {
+          const row = { id, blue_ms: performance.now() - r.at };
+          if (PREP.hid > r.hid) row.hidden = true;
+          prepPost(row);
+        } catch (e) { /* 只是计时 */ }
+      });
+    } catch (e) { /* 只是计时 */ }
+  }
+
+  // 这一轮的回答到了，那一页却没开着（不是眼前这一页、也不在连续阅读的屏幕上）：记一句「没开着」，不再等它的蓝字
+  function prepNotOpen(id) {
+    try {
+      if (!PREP.rounds.has(id)) return;
+      PREP.rounds.delete(id);
+      prepPost({ id, blue: 'not_open' });
+    } catch (e) { /* 只是计时 */ }
+  }
+
   // 发送这一页。套索只发选中的组，卡片红字和采纳决定随整页发送。
-  async function send(only, viewport) {
+  // tap：点「AI」那一刻（分段计时，见 prepSent）；不带就不计
+  // queued：重放排着的那一项时给（{ once: 点「AI」那一刻选的「只这一次」，没选是 '' }，2026-12-16）
+  async function send(only, viewport, tap, queued) {
     const sentPage = S.page, retry = () => S.page === sentPage && send(only, viewport);
-    if (!S.page || S.sending || localBlocked() || targetGone(retry)) return;
-    const nbId = S.nb.id, choice = currentOnce();
+    if (!S.page || S.sending || localBlocked() || (!queued && targetGone(retry))) return;
+    const nbId = S.nb.id, choice = queued ? null : currentOnce(), onceSid = queued ? queued.once || undefined : choice?.session.sid;
     if (!only && !viewport) viewport = { ...visiblePageWindow(), w: VW, h: VH };
     // 以前在小蓝点浮出的小卡片上写下、还没交的红字（旧数据）：先收成卡片，存好后随这次交上去（服务端按存好的页挑要交的卡片）。
     // 纸上的短批注被红笔批过不再收成卡片（2026-11-18，见 followupsToCards）
     if (!only) followupsToCards();
     if (numberReviewed(S.page)) markDirty();
     await flushSave(); // 服务器按存好的这一页做本机手写识别
-    if (S.page !== sentPage || currentOnce() !== choice) return;
+    if (S.page !== sentPage || (!queued && currentOnce() !== choice)) return;
     // 等待存盘时仍可擦除或撤销；按此刻还在纸上的笔迹重新认出圈中的组。
     const groups = computeGroups(inkStrokes());
     const { sel, imgs, vs } = prepare(wholePageSel(), groups, !only, only);
     if (only && !groups.some((g) => g.inSel)) { toast('没有选中笔迹'); return; }
     // size：「AI」旁边那个开关选的档（2026-11-17），服务在消息里带一句这次要多长
-    const body = Object.assign(payloadFor(groups, sel, imgs), { target: sendTargetArg(), once: choice?.session.sid, size: S.size,
+    const body = Object.assign(payloadFor(groups, sel, imgs), { target: sendTargetArg(), once: onceSid, size: S.size,
       verdicts: vs.length ? vs.map((v) => ({ id: v.id, bbox: v.bbox.map(Math.round), ref: v.a.id, kind: v.a.type, text: v.a.text, verdict: v.a.verdict,
         on: v.a.onDoc ? 'doc' : 'mine', near: v.near || undefined })) : undefined });
     if (only) body.only = true;
@@ -2775,6 +2851,7 @@
     try {
       const r = await api('/api/send', { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } });
       const res = await r.json();
+      prepSent(tap, res.id, 'send'); // 分段计时：点「AI」到拿到回话（悄悄发，不等）
       finishOnce(choice);
       sentPage.lastSent = Date.now();
       startRound(res.id, nbId, res.target); // 「AI」按钮变成「已发送」；进度只写在按钮上（纸上不再有「已发给……」那一块）
@@ -2790,7 +2867,8 @@
       return true; // 交出去了（排着的那几页据此从队里拿掉，阶段 3）
     } catch (e) {
       if (e.data?.onceGone) finishOnce(choice);
-      if (!choice && e.status === 410 && (await refreshSessions(), targetGone(retry))) return e; // 刚断开：先问发往哪个对话
+      if (e.data?.bookChanged) { bookChanged(); return e; } // 这本换了版（2026-12-20 C19）：不是原对话断开，先认它
+      if (!choice && !queued && e.status === 410 && (await refreshSessions(), targetGone(retry))) return e; // 刚断开：先问发往哪个对话
       sendFailed(e);
       return e;
     } finally {
@@ -2823,6 +2901,19 @@
   // Claude 用 ink_reply 写回的批注先存在服务器的待处理队列，打开这一页时取来落下。
   // 取的时候翻走了（服务器那边已经取走）：留在 held 里，那一页成为当前页、或在连续阅读时显示在屏幕上时再落
   const held = new Map(); // 本子#页 → 取来了、还没落下的待处理条目
+  // 取来了、眼下没有页码可记的（那一页删掉了、那一本没开着；电脑那边已经取走）：按页的键和第几版收着，不落到顶上来的那一页上。
+  // 开那一本、页序变了时 bringStowed 看一遍：那一页在，就放回 held。old：第几版对不上的也问一次电脑它现在是哪一页
+  let stowed = [];
+  const stowInk = (nb, key, gen, list) => { if (list.length) stowed.push({ nb, key: String(key), gen, list }); };
+  function bringStowed(old) {
+    const nb = S.nb, gen = nbGen(nb), at = new Map((nb.pageInfo || []).map((p, j) => [String(p.key), j])), rows = stowed;
+    stowed = [];
+    for (const r of rows) {
+      if (r.nb !== nb.id) stowed.push(r);
+      else if (r.gen !== gen) { if (old) reHold(r.nb, r.key, r.gen, r.list); else stowed.push(r); }
+      else if (at.has(r.key)) { const k = nb.id + '#' + at.get(r.key); held.set(k, (held.get(k) || []).concat(r.list)); } else stowed.push(r);
+    }
+  }
   async function fetchPending(nbId, i) {
     let list = [];
     // 按手上那一页的键取（2026-11-17）：页序在别处改过、这台还没刷新时，不把别的页的回答取来落到这一页上
@@ -2830,6 +2921,7 @@
     const pk = S.nb && S.nb.id === nbId ? keyOfIndex(i) : '', pg = pk ? genOfIndex(i) : undefined;
     if (isTempKey(pk) || isTempNb(nbId)) return false; // 离线新建、还没建到电脑上的页：电脑上没有它的回答（阶段 2b）
     const q = pk ? '&key=' + encodeURIComponent(pk) + (typeof pg === 'number' ? '&gen=' + pg : '') : '';
+    const opened = S.opens;
     try { list = await (await api(`/api/pending?nb=${encodeURIComponent(nbId)}&i=${i}${q}`)).json(); } catch (e) { return false; }
     // 里面有公式：先等 KaTeX 用到的字体载入，落下时量的宽度才对（landHere 是同步的，等不了）
     // 长回答里单独一行的 $$…$$ 也算（摊在纸上时要量公式多大，2026-11-17）
@@ -2840,10 +2932,117 @@
     if (Array.isArray(list) && list.some((p) => p?.fullId) && document.fonts) {
       await document.fonts.load(`${NOTE_FS}px Xiaolai`, '回答').catch(() => {});
     }
+    // 取的时候这本重新打开过（换了版、页序变了；2026-12-20 C19）：服务已经按键取走了，按取时那一页的键和 gen 换到它现在的页码再放，
+    // 不按原来的页码放（那里现在可能是别的页）
+    if (S.opens !== opened && pk && Array.isArray(list) && list.length) { await reHold(nbId, pk, pg, list, i); return true; }
     const key = nbId + '#' + i;
     S.pendingPages.delete(key);
     if (Array.isArray(list) && list.length) held.set(key, (held.get(key) || []).concat(list));
     return true;
+  }
+
+  // 换版以后某一页（取它时的键、gen）在这本现在的版本里是第几页（2026-12-20 C19）：问电脑（/api/notebook 带 key、gen，
+  // 服务按新旧页对照换键、跟着改名，回 at）。回 { info（这本现在的样子）, at（那一页在新版里没了是 -1）, gone（电脑说找不到）}；
+  // 连不上、出错时 info 是 null
+  async function placeOf(nbId, key, gen) {
+    if (!key) return { info: null, at: -1, gone: false };
+    try {
+      const info = await (await api(`/api/notebook?nb=${encodeURIComponent(nbId)}&key=${encodeURIComponent(key)}${typeof gen === 'number' ? '&gen=' + gen : ''}`)).json();
+      const at = typeof info.at === 'number' ? info.at : -1;
+      delete info.at;
+      return { info, at, gone: at < 0 };
+    } catch (e) { return { info: null, at: -1, gone: e.status === 404 }; }
+  }
+
+  // 取来了、还没落下的批注换到那一页现在的页码（取的时候正好重开了、换了页序，或重开前按旧页码记着的）：按取它时那一页的键和 gen 找。
+  // 那一页没了、那一本没开着：按键收着（stowInk），不落到别的页上。文档页问不到（连不上）：过一会儿再问。
+  // 问的时候页序又变了也不要紧：记下的是键，放回哪一页由 bringStowed 照这一刻手上的页序定。没有键的照旧按原来的页码 i 记着
+  async function reHold(nbId, key, gen, list, i) {
+    if (!list.length) return;
+    if (!key) { const k = nbId + '#' + i; held.set(k, (held.get(k) || []).concat(list)); } else {
+      let to = [nbId, key, gen];
+      if (typeof gen === 'number') {
+        const r = await placeOf(nbId, key, gen), p = r.info && r.at >= 0 ? (r.info.pageInfo || [])[r.at] : null;
+        // 文档页问不到它现在在第几页（连不上），或问的时候平板又打开了更新的一版：过一会儿再问（2026-12-20 C19 独立审查第 1 条）
+        if ((!r.info && !r.gone) || (p && S.nb && S.nb.id === r.info.id && nbGen(S.nb) > nbGen(r.info))) {
+          setTimeout(() => reHold(nbId, key, gen, list, i), 5000);
+          return;
+        }
+        if (p) to = [r.info.id, p.key, nbGen(r.info)];
+      }
+      stowInk(...to, list);
+      if (S.nb) bringStowed();
+    }
+    if (S.page && held.has(pageKey())) landHere(); else landSoon();
+  }
+
+  // 换版以后整本重新打开，跟着原来那一页（2026-12-20 C19 第 ① 处；《产品定义》177「刚存过的那一页重新打开后还停在它上面」）：
+  // 收到「已更新」「已撤回」、存字或翻页时发现换了版（syncOrder）、自己点「更新这本」、交稿时服务说换了版（bookChanged）都走这里。
+  // 先存还没存上的（按旧键旧 gen，服务换键），再拿眼前这一页的键和 gen 问电脑它在新版里是第几页，打开到那里；
+  // 它在新版里没了，停在原来位置附近的那一页（回 gone，由调的地方在屏幕上方说明）。同一时刻只办一次，后来的排在后面
+  let reopenQ = Promise.resolve();
+  function reopenFollow(id) {
+    const p = reopenQ.then(() => followOpen(id));
+    reopenQ = p.catch(() => {});
+    return p;
+  }
+  async function followOpen(id) {
+    const nb = S.nb;
+    if (!nb) return null;
+    await flushSave();
+    if (S.nb !== nb) return null;
+    const key = curKey(), gen = curGen(), idx = S.idx;
+    let { info, at } = await placeOf(id, key, gen);
+    if (!info) { try { info = await (await api('/api/notebook?nb=' + encodeURIComponent(id))).json(); } catch (e) { info = null; } }
+    if (S.nb !== nb) return null;
+    if (info) await rehomeSaves(nb.id, info, key, gen, at);
+    if (S.nb !== nb) return null;
+    // 取来了、还没落下的批注按「本子#页码」记着：记下各自那一页的键和 gen，重开以后换到新版的页码。
+    // 先记一次「重开过」：这时还在路上的取批注请求，回来以后也按它那一页的键和 gen 放（fetchPending）
+    S.opens = (S.opens || 0) + 1;
+    const hold = [];
+    for (const [k, v] of Array.from(held)) {
+      const j = k.lastIndexOf('#');
+      if (k.slice(0, j) !== nb.id) continue;
+      const i = Number(k.slice(j + 1));
+      hold.push({ v, i, key: keyOfIndex(i), gen: genOfIndex(i) });
+      held.delete(k);
+    }
+    await openNotebook(info ? info.id : id, at >= 0 ? at : idx, info || undefined);
+    for (const h of hold) await reHold(info ? info.id : id, h.key, h.gen, h.v, h.i);
+    return { gone: Boolean(key) && at < 0 };
+  }
+  const goneText = () => `刚才那页已不在新版里，已切到第 ${S.idx + 1} 页`;
+
+  // 换版重开前，存盘队列里还没存上的旧版的页（存不上在重试、断网；2026-12-20 C19 第 ③ 处）：换到新版的键、页码下排，
+  // 翻到那一页时显示的就是它（openPage、连续阅读按本子信息的键和 gen 找存盘队列），不从电脑上取没有这几笔的那份。
+  // 存的时候照旧带它原来的键和 gen（job.key、job.gen），服务按新旧页对照换键；显示、接着写按新版的（job.view）。
+  // 在新版里找不到的（那一页没了）不动：存的时候服务另存、说明。正在路上的那一份不动
+  async function rehomeSaves(oldId, info, key, gen, at) {
+    const g1 = nbGen(info);
+    if (typeof g1 !== 'number') return;
+    for (const [k, job] of Array.from(pendingSaves)) {
+      if ((job.nb !== oldId && job.nb !== info.id) || !job.key || typeof job.gen !== 'number' || job.gen === g1 || saveFlight.has(k) || replaying.has(k)) continue;
+      const j = job.key === key && job.gen === gen ? at : (await placeOf(info.id, job.key, job.gen)).at;
+      const p = j >= 0 ? (info.pageInfo || [])[j] : null;
+      if (!p || pendingSaves.get(k) !== job || saveFlight.has(k)) continue;
+      const view = { key: String(p.key), gen: g1 }, k2 = jobKey(info.id, view.key, j, g1);
+      if (pendingSaves.has(k2)) continue;
+      pendingSaves.delete(k);
+      pendingSaves.set(k2, Object.assign(job, { i: j, view }));
+      const row = keptHere.get(k);
+      if (row) { keptHere.delete(k); keptHere.set(k2, row); }
+      if (job.page) { pageKeys.set(job.page, view.key); pageGens.set(job.page, g1); }
+    }
+  }
+
+  // 交稿时服务说这本已经换了版（410 bookChanged，2026-12-20 C19）：不是原对话断开，也不重试。整本重新打开、跟着原来那一页，
+  // 屏幕上方说明这次没交出去（暂定：不显示服务那句「请重新打开……」，平板已经重新打开了）
+  async function bookChanged() {
+    if (!S.nb) return;
+    const r = await reopenFollow(S.nb.id);
+    if (!r) return;
+    toast(r.gone ? `这本已更新，这次没发出去。${goneText()}` : '这本刚更新，这次没发出去。已切到新版这一页，请再发一次', 9000);
   }
   async function processPending() {
     if (!S.page || !S.nb) return;
@@ -2897,6 +3096,7 @@
       for (const it of all.filter((x) => !late.includes(x)).concat(late)) {
         if (onItem(it, T) === 'write') { answers++; who = clip((T.author && T.author.ai) || '', 12) || 'Claude'; }
       }
+      if (all.some((it) => it.type !== 'read')) prepLanded(p.req); // 分段计时：这一轮第一笔看得见的蓝字（只落了读法的不算）
     }
     drawReads(); // 「AI 读到了什么」开着：新到的读法写上（只重画那几行小灰字，不打断正一个字一个字写出来的蓝字）
     if (answers) toast(`${who} 回了 ${answers} 条`, 3000);
@@ -3082,10 +3282,16 @@
     return folderTitle(s) + tag;
   }
   // 对话是哪个 AI（2026-11-17，接别的 AI 的第一步：经 inkthink\mcp_server.py 接进来的 Codex、Gemini 等报自己是哪家；插件的对话服务记 Claude）。
-  // 不是 Claude 的才标出来，返回它的名字；是 Claude（或没报）返回空：全是 Claude 时界面和以前一个字都不差
+  // aiOf：不是 Claude 的 AI 的名字，是 Claude（或没报）返回空。拿来判断「是不是别家的对话」（预览不了打过的话、排队久了提示去那边说一句），不拿来显示
   const aiOf = (s) => { const a = String((s && s.ai) || '').trim(); return a && !/^claude\b/i.test(a) ? a : ''; };
-  // 抽屉里「这本发往」那一行、「已发给……」、导入面板的下拉框里对话的叫法：不是 Claude 的，前面加上 AI 的名字（「Codex paper」）
-  function sessName(s) { const ai = aiOf(s); return ai ? `${ai} ${targetName(s)}` : targetName(s); }
+  // aiLabel：显示用的 AI 名字，每个对话都标（2026-12-15，用户把别的项目的页误交给了草稿纸的开发对话后要的「Claude 也标上」）。
+  // 报了什么写什么（和别家一样：Codex、Gemini 报的就是这几个字，不带型号）；没报的是 Claude Code 插件的对话，写 Claude
+  const aiLabel = (s) => String((s && s.ai) || '').trim() || 'Claude';
+  // 抽屉里「这本发往」那一行、「已发给……」这类提示、导入面板的下拉框里对话的叫法：前面加上 AI 的名字（「Claude idea」「Codex paper」）
+  function sessName(s) { return `${aiLabel(s)} ${targetName(s)}`; }
+  // 「AI」左边那个发往小钮上的叫法：照旧只给别家的加 AI 名字（暂定，2026-12-15）。小钮是定宽的（132，竖屏 112），
+  // 前面加「Claude 」竖屏就只剩「Claude …」，看不到是哪个文件夹；Claude 的名字标在单子里、抽屉那一行和提示里
+  function btnName(s) { const ai = aiOf(s); return ai ? `${ai} ${targetName(s)}` : targetName(s); }
   // 头三次成功交页时多留两秒；整本或选区各算一次。
   function sentNotice(receipt, ms, visible = true, replaced = false) {
     const count = store.get('sentHints', 0);
@@ -3101,6 +3307,11 @@
     }
     toast(msg, hint ? ms + 2000 : ms);
   }
+
+  // 几页一起交的回话（/api/send-all）：发了几页、发给谁；一次最多 40 页，没带上的写「还有 N 页下次再发」（more，2026-12-16）
+  const sentAllText = (res) => `已把 ${res.pages} 页发给「${sentName(res)}」` + (res.more > 0 ? `，还有 ${res.more} 页下次再发` : '');
+  // 这一次实际交掉了哪几页的键：按服务回话里的 keys 认（2026-12-16）；旧的服务没给就是 null，由调用的人照旧猜
+  const sentKeys = (res) => (Array.isArray(res && res.keys) ? res.keys.map(String) : null);
 
   function sendFailed(e) {
     // 旧版服务用插件名描述未连接；两种回话都显示同一句引导。
@@ -3260,7 +3471,7 @@
     l2.className = 'tp-l2';
     // 什么时候开的：插件报来的（拿不到就不写这一段，不编）
     const started = s.started && startText(s.started), idle = ago(s.idle);
-    if (ai) l2.appendChild(textSpan(ai, 'tp-ai', true));
+    l2.appendChild(textSpan(aiLabel(s), 'tp-ai', true)); // 哪个 AI：每个对话都标，Claude 也标（2026-12-15）；名字不翻译
     for (const fact of [started && `${started} 开的`, idle && `${idle}活跃`, s.ink && '执行过 /ink']) {
       if (fact) l2.appendChild(textSpan(fact));
     }
@@ -3341,6 +3552,8 @@
       if (S.nb && ev.nb === S.nb.id && !here && ev.what !== 'relocate' && ev.shown !== false) noteNewAns(ev.page, ev.key);
       // 那一页在这台手上是第几页（按键找；没带键、找不到的按服务说的页码）
       const mine = S.nb && ev.nb === S.nb.id && ev.key && indexOfKey(String(ev.key)) >= 0 ? indexOfKey(String(ev.key)) : ev.page;
+      // 分段计时：纸上看得见的回答到了，那一页既不是眼前这一页、也不在连续阅读的屏幕上（换了本子也算）：记「没开着」
+      if (ev.shown !== false && PREP.rounds.has(ev.req) && !here && !(S.nb && ev.nb === S.nb.id && neighborOnScreen(mine))) prepNotOpen(ev.req);
       if (here) processPending();
       else if (S.nb && ev.nb === S.nb.id && neighborOnScreen(mine)) landNeighbor(mine); // 连续阅读：那一页正显示在屏幕上，直接落下
       else if (ev.what !== 'relocate') { // 不在屏幕上：等翻到时落下（对旧批注的判断已删，不提示）
@@ -3404,13 +3617,14 @@
       loadNotebooks(S.nb && S.nb.id === ev.old ? ev.nb : S.nb && S.nb.id);
       const msg = updateMessage(ev.title, ev.prev, ev.text);
       if (S.nb && (S.nb.id === ev.nb || S.nb.id === ev.old)) {  // 替换成新版本时本子可能改了名
-        openNotebook(ev.nb, S.idx).then(() => toast(msg, 8000));
+        // 跟着原来那一页到它在新版里的位置（2026-12-20 C19 第 ① 处），不按原来的页码；它在新版里没了，说一句停在哪
+        reopenFollow(ev.nb).then((r) => toast(r && r.gone ? `${msg}。${goneText()}` : msg, 8000));
       } else {
         toast(msg, 8000, '打开', () => openNotebook(ev.nb, 0));
       }
     } else if (ev.type === 'undone') { // 撤回了一次修改（这台上自己点的由 undoEdit 处理；别的设备上撤回的：这本重新打开）
       if (S.selfUpdate && (S.selfUpdate === ev.nb || S.selfUpdate === ev.old)) { S.selfUpdate = null; return; }
-      if (S.nb && (S.nb.id === ev.nb || S.nb.id === ev.old)) openNotebook(ev.nb, S.idx);
+      if (S.nb && (S.nb.id === ev.nb || S.nb.id === ev.old)) reopenFollow(ev.nb).then((r) => { if (r && r.gone) toast(goneText(), 8000); }); // 跟着原来那一页（C19）
       else loadNotebooks().catch(() => {});
     } else if (ev.type === 'deleted') {
       if (S.nb && S.nb.id === ev.nb) openNotebook('scratch', 0);
@@ -3820,13 +4034,6 @@
     return ids.length ? ids : null;
   }
 
-  // 长回答没指着笔迹时：交上来的红笔（问题）都算它回答了
-  function redIdsInSel(T) {
-    const have = new Set(S.page.strokes.map((s) => s.id)), ids = [];
-    for (const g of T.groups.values()) if (g.red && g.sel && g.ids) ids.push(...g.ids.filter((x) => have.has(x)));
-    return ids.length ? ids : null;
-  }
-
   // 这一页的笔迹（擦掉的也在里面，分组要算）
   function inkStrokes(page = S.page) {
     return page.strokes;
@@ -3865,7 +4072,8 @@
     return [a.at[0] - r, a.at[1] - r, a.at[0] + r, a.at[1] + r];
   }
 
-  // 一组笔迹按行分开（和服务器 inksheet.lines 一样）：笔画中心的高度和某一行的平均高度差不到 0.6 个字高就归那一行。返回 [[笔迹]]，从上到下
+  // 一组笔迹按行分开（和服务器 inksheet.lines 一样，只是没有分式那一步）：笔画中心的高度和某一行的平均高度差不到 0.6 个字高就归那一行；
+  // 这样单成一行的一笔，要是紧接着上一笔写的，并回上一笔那一行（joinFollowers）。返回 [[笔迹]]，从上到下
   function strokeRows(strokes) {
     const ss = strokes.filter((s) => s.pts && s.pts.length);
     if (!ss.length) return [];
@@ -3881,7 +4089,32 @@
       if (rows.length) rows.reduce((p, q) => (Math.abs(q.sum / q.n - cy(s)) < Math.abs(p.sum / p.n - cy(s)) ? q : p)).ss.push(s);
       else rows.push({ sum: cy(s), n: 1, ss: [s] });
     }
-    return rows.sort((p, q) => p.sum / p.n - q.sum / q.n).map((r) => r.ss);
+    return joinFollowers(rows.sort((p, q) => p.sum / p.n - q.sum / q.n).map((r) => r.ss), ss, tall, ch);
+  }
+
+  // 单成一行的一笔，要是紧接着上一笔写的（抬笔到落笔 0 到 LINE_JOIN_MS 毫秒、起点离上一笔的终点不超过 LINE_JOIN_DIST 个字高），
+  // 挪回上一笔所在的那一行（2026-12-15：一句红笔里「是」字的末笔按高度被单拆成第二行，AI 指着第一行回答，这句问题下次又冒出来）。
+  // 和服务器 inksheet._join_followers 同一个算法：只挪单笔的行；「上一笔」按落笔先后排（没有时刻的笔不算），按这个先后走；
+  // 上一笔是竖得很长的一笔（tall）不挪；只往挪之前就有两笔以上（不算 tall）的行里挪，一列一笔的字不连成一串（12-16）。改一边要两边一起改
+  function joinFollowers(rows, ss, tall, ch) {
+    const ms = (v) => typeof v === 'number' && Number.isFinite(v);
+    const times = (s) => { const last = s.pts[s.pts.length - 1]; return ms(s.t0) && last.length > 3 && ms(last[3]) ? [s.t0, s.t0 + last[3]] : null; };
+    const lim = LINE_JOIN_DIST * ch, timed = ss.filter((s) => times(s)).sort((a, b) => a.t0 - b.t0);
+    rows = rows.map((r) => r.slice());
+    const rowOf = new Map();
+    for (const r of rows) for (const s of r) rowOf.set(s, r);
+    const solid = new Set(rows.filter((r) => r.filter((x) => !tall.includes(x)).length >= 2));
+    for (let k = 1; k < timed.length; k++) {
+      const a = timed[k - 1], b = timed[k], here = rowOf.get(b), there = rowOf.get(a);
+      if (here.length !== 1 || tall.includes(a) || !solid.has(there)) continue;
+      const gap = b.t0 - times(a)[1], end = a.pts[a.pts.length - 1], dx = b.pts[0][0] - end[0], dy = b.pts[0][1] - end[1];
+      if (gap >= 0 && gap <= LINE_JOIN_MS && dx * dx + dy * dy <= lim * lim) {
+        there.push(b);
+        rowOf.set(b, there);
+        rows = rows.filter((r) => r !== here);
+      }
+    }
+    return rows;
   }
   const boxOf = (ss) => ss.map(strokeBox).reduce(unionBox);
 
@@ -3907,6 +4140,7 @@
     let row = null;
     if (Array.isArray(it.box)) row = resolveRef(it, 'anchor', T); // 指着印刷文字：那块的右边
     else if (it.anchor && String(it.anchor).trim().toLowerCase() !== 'end') row = groupRow(it.anchor, T);
+    if (!row && it.answersRed) row = groupRow(it.answersRed, T); // 服务判它答了哪一组（2026-12-16）：圈号放在那一组旁边，不放到别的问题旁
     if (!row) { const q = lastQuestion(T); if (q) row = groupRow(q, T); }
     if (!row) { // 这一轮没有红笔问题：最后写的那一组（按第一笔排在最后的；回头补的一点一横并回了它所属的那组，不再自成「最后一组」）
       const live = computeGroups(inkStrokes()).filter((g) => g.n > g.erased);
@@ -3925,7 +4159,7 @@
   }
 
   // 这一轮交上去的红笔问题里最后写的那一句（组号最大的，组号按第一笔的先后排）；没有就是 null。
-  // 「交上去的红笔」和 redIdsInSel 同一个认法（red、sel）；之前几轮已经回答过的不算问题，和交上去时 payloadFor 标 answered 同一个认法
+  // 「交上去的红笔」认 red、sel；之前几轮已经回答过的不算问题，和交上去时 payloadFor 标 answered 同一个认法
   // （redAnswered），只是这一轮先落下的回应（同一个 req，比如先到的一条短批注）不算「之前回答过」
   function lastQuestion(T) {
     const ans = answeredIds(S.page, T.req), byId = new Map(inkStrokes().map((s) => [s.id, s]));
@@ -5064,7 +5298,10 @@
     }
     if (it.type === 'write') { // 长回答：纸上只标一个圈号
       if (!String(it.text || '').trim()) return null;
-      if (!base.on) { const reds = redIdsInSel(T); if (reds) base.on = reds; } // 没指着笔迹：交上来的红笔问题算它回答了（照旧）
+      // 没指着笔迹：答了哪道由服务判（2026-12-16，send-c）——这一页只剩一道没答时服务在条目上带 answersRed（那一组的组号），
+      // 照它记那一组的笔；没带的不记（以前把这一轮交上去的红笔全记成它答的，下一轮它们被标成回答过，问题就悄悄掉了）。
+      // answersRed 只在这里用，不存进页面（buildAnswer 只抄它认得的字段）
+      if (!base.on && it.answersRed) { const ids = refIds({ anchor: it.answersRed }, 'anchor', T); if (ids) base.on = ids; }
       return buildAnswer(it, T, base);
     }
     if (MARK_TYPES.has(it.type)) return buildMark(it, resolveRef(it, 'anchor', T), base, rnd);
@@ -5597,8 +5834,8 @@
     const last = rows[rows.length - 1];
     return { rows, w: Math.ceil(w) + 4, h: n1(last.y + last.h + 8), lines: (last.y + last.h) / lh };
   }
-  // 这条回答答的是哪一块（摊开的那一段放在它旁边、细线连到它）：所指的笔迹（还在的）；指着的笔迹分在几处时（没指明答哪句，
-  // 这一轮的红笔问题都记在 on 里）只取离圈号最近的那一笔所在的那一组。known 为 false：没有笔迹可指，就用圈号那一点（不连线）
+  // 这条回答答的是哪一块（摊开的那一段放在它旁边、细线连到它）：所指的笔迹（还在的）；指着的笔迹分在几处时（2026-12-16 以前存下的、
+  // 没指明答哪句的长回答，把那一轮的红笔问题都记在了 on 里）只取离圈号最近的那一笔所在的那一组。known 为 false：没有笔迹可指，就用圈号那一点（不连线）
   function spreadAnchor(a) {
     const ids = new Set(Array.isArray(a.on) ? a.on : []), at = isBadge(a) ? a.at : null;
     let ss = inkStrokes().filter((s) => ids.has(s.id) && !s.erasedAt && s.pts.length);
@@ -6018,7 +6255,8 @@
     const nb = S.nb, page = S.page, idx = S.idx, key = curKey(), gen = curGen(), who = a.author && a.author.sid;
     const alive = Boolean(who) && (S.sessions || []).some((s) => s.sid === who);
     if (!alive && targetGone(() => askRedo(a, want), false)) return;
-    const body = { nb: nb.id, page: idx, key: key || undefined, id: a.id, want, to: alive ? who : undefined, target: alive ? undefined : sendTargetArg() };
+    // gen：文档页这一页是第几版时取的（和键配对，2026-12-20 C19），服务按它换成新版的键找这一条
+    const body = { nb: nb.id, page: idx, key: key || undefined, gen: key ? gen : undefined, id: a.id, want, to: alive ? who : undefined, target: alive ? undefined : sendTargetArg() };
     const t = Date.now();
     a.ask = { want, t, rev: a.tierRev || 0 };
     body.startRev = a.ask.rev;
@@ -6031,6 +6269,7 @@
       res = await (await api('/api/redo', { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } })).json();
     } catch (e) {
       settleAsk({ nb, page, idx, key, gen, id: a.id, t }, null);
+      if (e.data?.bookChanged) { bookChanged(); return; } // 这本换了版（2026-12-20 C19）：不是原对话断开
       if (e.status === 410 && (await refreshSessions(), targetGone(() => askRedo(a, want), false))) return;
       if (e instanceof TypeError || !S.online) offline(); else sendFailed(e);
       return;
@@ -7151,10 +7390,11 @@
   // 打开一页时它在存盘队列里还有没存上的：显示的就是队里那一份的页面数据（2026-12-14 修存盘丢字 F4）。
   // 有页面数据（这次打开页面以后写的）就用它本身，没有（重开后补存的、或别处排的）才按存盘内容新建一份并记回这一项：
   // 存上以后的版本号、服务合进来的蓝字都落在屏幕上这一份上（原来落在看不见的旧对象上，之后再写会带着旧版本号去存）
+  // 换版重开时换到新版下排的（job.view，见 rehomeSaves）：显示、接着写按新版的键和 gen，存的时候照旧带原来的
   function pageFromQueue(job) {
-    const page = job.page || normalizePage(JSON.parse(job.body));
-    if (job.key) pageKeys.set(page, job.key);
-    if (typeof job.gen === 'number') pageGens.set(page, job.gen);
+    const page = job.page || normalizePage(JSON.parse(job.body)), v = job.view || job;
+    if (v.key) pageKeys.set(page, v.key);
+    if (typeof v.gen === 'number') pageGens.set(page, v.gen);
     job.page = page;
     return page;
   }
@@ -7460,6 +7700,7 @@
   function saveAgain(key, job) {
     const page = job.page;
     const again = { nb: job.nb, i: job.i, key: job.key, gen: job.gen, body: JSON.stringify(serializePage(page)), page, mg0: mergeGen.get(page) || 0, seq: ++saveSeq };
+    if (job.view) again.view = job.view;
     pendingSaves.set(key, again);
     if (keptHere.has(key)) keepUnsaved(key, again);
     clearTimeout(S.saveTimer);
@@ -7482,6 +7723,7 @@
   // 存的时候发现这一页在别的设备上改过了：相邻页的缓存丢掉，当前页重新载入那边的版本。
   // 哪一页按页面数据本身认（或它的键），不按排队时的页码：排队之后页序可能在别处改过、这台已经换成了新的页序
   function onConflict(job, msg) {
+    parkClashed(job); // 离线时排着要发这一页的：先停住
     if (S.nb && S.nb.id === job.nb) {
       for (const [i, e] of Array.from(S.flowCache)) {
         if (e.page !== job.page && !(job.key && pageKeys.get(e.page) === job.key)) continue;
@@ -7554,14 +7796,11 @@
       try { info = await (await api('/api/notebook?nb=' + encodeURIComponent(nb.id))).json(); } catch (e) { return; }
       if (S.nb !== nb || !S.page) return;
       if (nbGen(info) !== nbGen(nb)) {
-        // 这本书在别处原地更新成了新版（「已更新」的通知没收到，或还没到）：新旧两版的键对不上，不能只换页序，整本重新打开。
-        // 还没存上的先存（还按旧键和旧 gen，服务换成新版里的键）。眼前这一页存过、服务说了它在新版里的键：翻到它；
-        // 不知道的（没存过，或它在新版里没了）翻到原来的页码上，和收到「已更新」时一样
-        await flushSave();
-        if (S.nb !== nb) return;
-        const ck = curKey(), j = curGen() === nbGen(info) ? (info.pageInfo || []).findIndex((p) => String(p.key) === ck) : -1;
-        await openNotebook(nb.id, j >= 0 ? j : S.idx);
-        toast('这本在别处更新成了新版：已重新打开', 5000);
+        // 这本书在别处原地更新成了新版（「已更新」的通知没收到，或还没到）：新旧两版的键对不上，不能只换页序，整本重新打开，
+        // 跟着眼前这一页（reopenFollow：还没存上的先按旧键旧 gen 存，再问电脑这一页在新版里是第几页；2026-12-20 C19 起没存过的也跟着）。
+        // 它在新版里没了：停在原来位置附近的那一页，说一句
+        const r = await reopenFollow(nb.id);
+        if (r) toast('这本在别处更新成了新版：已重新打开' + (r.gone ? '。' + goneText() : ''), r.gone ? 8000 : 5000);
         return;
       }
       const now = (info.pageInfo || []).map((p) => String(p.key)), had = (nb.pageInfo || []).map((p) => String(p.key)), ck = curKey();
@@ -8542,7 +8781,15 @@
       if (id !== 'scratch') return openNotebook('scratch', 0);
       return;
     }
+    for (const [k, v] of Array.from(held)) { // 离开的那一本还没落下的：按页的键收着，下次打开时页序可能变了
+      const j = k.lastIndexOf('#'), i = Number(k.slice(j + 1)), key = S.nb && k.slice(0, j) === S.nb.id ? keyOfIndex(i) : '';
+      if (!key) continue;
+      held.delete(k);
+      stowInk(S.nb.id, key, genOfIndex(i), v);
+    }
     S.nb = info;
+    bringStowed(true);
+    S.opens = (S.opens || 0) + 1; // 重新打开过几次：取批注的请求在路上时重开了，回来的按那一页的键和 gen 放（fetchPending，C19）
     carryOpened(id); // 带着走：记进最近开过的，连着电脑就在后台存一份（阶段 2b）
     updateCheck(); // 「AI」按钮换成这一本的样子（这本交过、还没走完的那一轮；只在本地）
     S.page = null; // 别把上一本的页当成这一本的相邻页
@@ -8658,7 +8905,8 @@
     updateRedo(); // 换了一页：「恢复」按这一页的重做记录亮不亮
     if (!S.landing) {
       // key：这一页的键（2026-11-17），Claude 写到「平板当前那一页」时服务按它找
-      api('/api/where', { method: 'POST', body: JSON.stringify({ nb: S.nb.id, page: i, key: curKey() || undefined }), headers: { 'Content-Type': 'application/json' } })
+      // gen：文档页这一页是第几版时取的（2026-12-20 C19），AI 写到「平板当前那一页」时服务按它换到新版的键
+      api('/api/where', { method: 'POST', body: JSON.stringify({ nb: S.nb.id, page: i, key: curKey() || undefined, gen: curKey() ? curGen() : undefined }), headers: { 'Content-Type': 'application/json' } })
         .catch(() => {});
       store.set('pos', { nb: S.nb.id, i });
     }
@@ -8698,7 +8946,7 @@
     } else if (pc && !S.verHidden[verKey('page', nb)]) {
       chip.dataset.kind = 'page';
       if (pc.status === 'new') {
-        $('#verText').textContent = '这一页是更新后新加的';
+        $('#verText').textContent = nb.changes.undo ? '这一页是撤回后回来的' : '这一页是更新后新加的'; // 撤回换回去的不是新加的（2026-12-30）
         act.hidden = true;
       } else {
         const ch = nb.changes, [from, to] = ch.from && ch.to && ch.from !== ch.to ? diffNames(ch.from, ch.to) : ['', ''];
@@ -8881,8 +9129,9 @@
     try {
       const body = JSON.stringify({ nb: nb.id });
       const res = await (await api('/api/book-update', { method: 'POST', body, headers: { 'Content-Type': 'application/json' } })).json();
-      await openNotebook(res.id || nb.id, S.idx);
-      toast(updateMessage(res.title, res.prev, res.text), 8000);
+      const r = await reopenFollow(res.id || nb.id); // 跟着原来那一页（2026-12-20 C19）
+      const msg = updateMessage(res.title, res.prev, res.text);
+      toast(r && r.gone ? `${msg}。${goneText()}` : msg, 8000);
     } catch (e) {
       toast('无法更新：' + e.message, 6000);
     }
@@ -8917,8 +9166,8 @@
       const res = await (await api('/api/book/undo', { method: 'POST', body: JSON.stringify({ nb: nb.id, id: u.id, changed: u.changed }),
         headers: { 'Content-Type': 'application/json' } })).json();
       await loadNotebooks();
-      await openNotebook(res.id || nb.id, S.idx);
-      toast(undoMessage(res), res.ok && !res.warning ? 8000 : 12000);
+      const r = await reopenFollow(res.id || nb.id); // 跟着原来那一页（2026-12-20 C19）
+      toast(r && r.gone ? `${undoMessage(res)}。${goneText()}` : undoMessage(res), res.ok && !res.warning ? 8000 : 12000);
     } catch (e) {
       S.selfUpdate = null;
       toast('无法撤回：' + e.message, 8000);
@@ -8948,10 +9197,12 @@
       if (!en && r.action === 'failed' && r.message) return r.message;
       return UNDO_FAIL[r.action] || UNDO_FAIL.failed;
     }
-    let msg = r.action === 'switched' ? `已撤回另存：这本换回了《${r.back || ''}》，《${r.file}》留在电脑上`
+    let msg = r.action === 'switched' && !r.summary ? `已撤回另存，但这本没能换回《${r.back || ''}》；《${r.file}》留在电脑上`
+      : r.action === 'switched' ? `已撤回另存：这本换回了《${r.back || ''}》，《${r.file}》留在电脑上`
       : r.mode === 'savepdf' ? `已撤回：《${r.file}》回到了存回之前` : `已撤回：《${r.file}》回到了修改之前`;
     if (r.aside) msg += '；后来改过的版本已备份';
     if (r.action !== 'switched') msg += r.left ? `（还能再往回撤 ${r.left} 次）` : '（已无更早备份）';
+    if (r.summary && r.summary.ink) msg += `。${r.summary.ink}`; // 那次修改去掉的页和上面的手写回来了没有（2026-12-30）
     if (r.warning) msg += en ? '' : `。${r.warning}`;
     return msg;
   }
@@ -9045,8 +9296,8 @@
     const normal = targetText(), choice = currentOnce(), target = nbTarget();
     $('#actTarget').textContent = targetRowHead() + normal + ' ▾';
     const session = choice && (S.sessions || []).find((s) => s.sid === choice.session.sid);
-    const name = choice ? (session ? sessName(session) : `「${sessName(choice.session)}」（已断开）`)
-      : S.nb?.local ? '只在本地' : target.pick ? '选对话' : normal;
+    const name = choice ? (session ? btnName(session) : `「${btnName(choice.session)}」（已断开）`)
+      : S.nb?.local ? '只在本地' : target.pick ? '选对话' : target.s ? btnName(target.s) : normal;
     const tr = (s) => window.InkLang ? window.InkLang.t(s) : s;
     const liveName = choice ? session : !S.nb?.local && target.s;
     const label = (choice ? tr('这一次') + ' ' : '') + (liveName ? name : tr(name));
@@ -9168,14 +9419,16 @@
       await flushSave();
       if (S.nb !== nb) return;
       if (S.dirty || [...pendingSaves.values()].some((j) => j.nb === nb.id)) { toast('新写的字还没存好，存完再移动页面', 4000); return; }
-      res = await (await api('/api/page/move', { method: 'POST', body: JSON.stringify({ nb: nb.id, from, to, key }),
+      // gen：平板上的页序是第几版的；电脑上换了版就不挪（「第几页」在新版里不是同一处），平板打开新版
+      res = await (await api('/api/page/move', { method: 'POST', body: JSON.stringify({ nb: nb.id, from, to, key, gen: nbGen(nb) }),
         headers: { 'Content-Type': 'application/json' } })).json();
-    } catch (e) { toast((undone ? '无法移回：' : '无法移动：') + e.message, 4000); return; }
+    } catch (e) { opFailed(undone ? '无法移回：' : '无法移动：', e, 4000); return; }
     if (S.nb !== nb) return;
     relabelPages(res.notebook);
     if (undone) { toast(`已移回第 ${res.page + 1} 页`, 2200); return; }
     toast(`第 ${from + 1} 页已移到第 ${res.page + 1} 页`, 5000, '撤销', () => {
       if (!S.nb || S.nb.id !== nb.id) { toast('无法移回：已经换了本子', 3000); return; }
+      if (nbGen(S.nb) !== nbGen(nb)) { toast('无法移回：这本已更新', 3000); return; } // 换过版：同一个键可能是别的页
       const k = (S.nb.pageInfo || []).findIndex((p) => p.key === key);
       if (k >= 0) movePage(k, Math.min(from, S.nb.pages - 1), true);
     });
@@ -9206,14 +9459,17 @@
       return j === undefined ? null : `${old.id}#${j}`;
     };
     const undos = [...S.undos].map(([k, v]) => [re(k), v]).filter(([k]) => k);
-    const hl = [...held].map(([k, v]) => [re(k), v]).filter(([k]) => k);
+    const hl = [...held].map(([k, v]) => [re(k), v, k]);
+    for (const [k, v, was] of hl) if (!k) stowInk(old.id, oldKeys[Number(was.slice(was.lastIndexOf('#') + 1))], nbGen(old), v);
     const pp = [...S.pendingPages].map(re).filter(Boolean);
     const cur = now.get(oldKeys[S.idx]);
     S.nb = info;
+    S.opens = (S.opens || 0) + 1; // 还在路上的取蓝字请求：回来以后按那一页的键放，不按原来的页码（fetchPending）
     flowReset();
     for (const [k, v] of undos) S.undos.set(k, v);
     held.clear();
-    for (const [k, v] of hl) held.set(k, v);
+    for (const [k, v] of hl) if (k) held.set(k, v);
+    bringStowed(true); // 删掉的页还原了：那时没落下的蓝字也回来
     S.pendingPages.clear();
     for (const k of pp) S.pendingPages.add(k);
     S.idx = cur === undefined ? Math.min(S.idx, info.pages - 1) : cur;
@@ -9224,6 +9480,32 @@
     return (await api(path, { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } })).json();
   }
 
+  // 插页、删页、还原、复制一页办成以后：换上新的页序，翻到第 at 页。这期间电脑上换过版（服务已经按新旧页对照办在对的那一页上）：
+  // 整本照换版那条路重新打开（没存上的、没落下的都换到新版的页），再翻到那一页
+  async function showAfterOp(info, at) {
+    if (nbGen(info) !== nbGen(S.nb)) {
+      const key = String(((info.pageInfo || [])[at] || {}).key || '');
+      if (!(await reopenFollow(info.id))) return;
+      const j = S.nb.id === info.id && key ? indexOfKey(key) : -1;
+      S.thumbVer = Date.now();
+      if (j >= 0 && j !== S.idx) await openPage(j);
+      return;
+    }
+    queueSave();
+    remapOrder(info); // 取来了还没落下的蓝字按页的键跟到新页码
+    S.undos.clear(); // 各页另存的撤销记录照旧作废
+    S.page = null;
+    S.thumbVer = Date.now();
+    await openPage(at);
+  }
+
+  // 没办成：说原因。因为电脑上换了版（410 bookChanged）的，什么都没动，接着打开新版、跟着原来那一页，再点就是对的页
+  function opFailed(what, e, ms = 4000) {
+    const moved = Boolean(e.data && e.data.bookChanged && S.nb);
+    toast(what + e.message, moved ? 6000 : ms);
+    if (moved) reopenFollow(S.nb.id);
+  }
+
   async function addPageAfter(orient) {
     if (!S.nb) return;
     if (offlineNow()) { await offlineInsert(orient); return; } // 离线：先在平板上加，连上后建到电脑上（阶段 2b）
@@ -9232,17 +9514,12 @@
     try {
       if (isTempNb(S.nb.id) || isTempKey(curKey())) throw new TypeError('offline'); // 插在还没建到电脑上的页后面：照离线的办
       // afterKey：眼前这一页的键（2026-11-17），页序在别处改过时服务照样插在它后面
-      const res = await pageOp('/api/page/insert', { nb: S.nb.id, after: S.idx, orient, afterKey: curKey() || undefined, op: opId });
-      S.nb = res.notebook;
-      flowReset(); // 页号变了
-      queueSave();
-      S.page = null;
-      S.thumbVer = Date.now();
-      await openPage(res.page);
+      const res = await pageOp('/api/page/insert', { nb: S.nb.id, after: S.idx, orient, afterKey: curKey() || undefined, gen: curGen(), op: opId });
+      await showAfterOp(res.notebook, res.page);
       toast(`已在第 ${res.page} 页后加了一张空白页`, 2000);
     } catch (e) {
       if (e instanceof TypeError && (carryOn() || store.get('offOps', false)) && S.nb) { await offlineInsert(orient, opId); return; } // 这一次连不上：照离线的办
-      toast('无法添加：' + e.message, 4000);
+      opFailed('无法添加：', e);
     }
   }
 
@@ -9274,36 +9551,28 @@
     if (!S.nb) return;
     if (S.nb.pages <= 1) { toast('无法删除最后一页'); return; }
     // 先记住正在删的页；提示条和抽屉都按键还原，页序变了也不会还原错。
-    const key = curKey(), nb = S.nb.id, i = S.idx;
+    // gen：这个键是第几版的（换过版以后同一个键是别的页，服务据此对照）
+    const key = curKey(), gen = curGen(), nb = S.nb.id, i = S.idx;
     if (key) ownDeleted.add(key);
     try {
-      const res = await pageOp('/api/page/delete', { nb, i, key: key || undefined });
+      const res = await pageOp('/api/page/delete', { nb, i, key: key || undefined, gen });
       if (S.nb?.id !== nb) return;
-      S.nb = res.notebook;
-      flowReset(); // 页号变了
-      queueSave();
-      S.page = null;
-      S.thumbVer = Date.now();
-      await openPage(Math.min(S.idx, S.nb.pages - 1));
-      toast(`已删除第 ${i + 1} 页`, 5000, key ? '还原' : '', () => restorePage(nb, key));
-    } catch (e) { if (key) ownDeleted.delete(key); toast('无法删除：' + e.message, 4000); }
+      await showAfterOp(res.notebook, Math.min(S.idx, res.notebook.pages - 1));
+      toast(`已删除第 ${i + 1} 页`, 5000, key ? '还原' : '', () => restorePage(res.notebook.id, key, gen));
+    } catch (e) { if (key) ownDeleted.delete(key); opFailed('无法删除：', e); }
   }
 
-  async function restorePage(nb, key) {
+  // gen：删的时候（或列出已删的页时）这本是第几版；没有（空白本子、推送本子）就不带
+  async function restorePage(nb, key, gen) {
     if (needPc()) return; // 离线时做不了（阶段 2b）：按钮照旧在，点了说「连上电脑才能用」
     try {
-      const res = await pageOp('/api/page/restore', { nb, key });
+      const res = await pageOp('/api/page/restore', { nb, key, gen });
       ownDeleted.delete(key);
       goneTold.delete(key);
-      if (S.nb?.id !== nb) return;
-      S.nb = res.notebook;
-      flowReset();
-      queueSave();
-      S.page = null;
-      S.thumbVer = Date.now();
+      if (S.nb?.id !== nb && S.nb?.id !== res.notebook.id) return;
       $('#hiddenList').hidden = true;
-      await openPage(res.page);
-    } catch (e) { toast('无法还原：' + e.message, 4000); }
+      await showAfterOp(res.notebook, res.page);
+    } catch (e) { opFailed('无法还原：', e); }
   }
 
   async function showHidden() {
@@ -9323,7 +9592,7 @@
       t.textContent = h.label + (h.ink ? '（写过字）' : '');
       const b = document.createElement('button');
       b.textContent = '还原'; // 2026-11-16 夜以前叫「恢复」：「恢复」现在是撤销旁边那个按钮（重做）
-      b.addEventListener('click', () => restorePage(nb, h.key));
+      b.addEventListener('click', () => restorePage(nb, h.key, h.gen));
       row.append(t, b);
       box.appendChild(row);
     }
@@ -9394,7 +9663,7 @@
       toast('连不上电脑，现在存不了这一本');
       return;
     }
-    S.padAsk = { nb, idx: S.idx, key: here ? curKey() : '', online: S.online };
+    S.padAsk = { nb, idx: S.idx, key: here ? curKey() : '', gen: here ? curGen() : undefined, online: S.online };
     $('#padAskTitle').textContent = `把《${padName(nb)}》存到平板`;
     const whole = $('#padScope [data-scope=nb]'), one = $('#padScope [data-scope=page]');
     one.textContent = `这一页（第 ${S.idx + 1} 页）`;
@@ -9506,6 +9775,7 @@
         if (scope === 'page') {
           q.set('i', a.idx);
           if (a.key) q.set('key', a.key);
+          if (a.key && typeof a.gen === 'number') q.set('gen', a.gen);
         }
         const r = await api('/api/pad-pdf?' + q);
         blob = await r.blob();
@@ -9537,7 +9807,7 @@
       const why = pageCopyBlocked();
       if (why) { toast(why, 4000); return; }
     }
-    S.copyAsk = kind === 'nb' ? { kind, nb } : { kind, nbId: S.nb.id, key: curKey(), idx: S.idx };
+    S.copyAsk = kind === 'nb' ? { kind, nb } : { kind, nbId: S.nb.id, key: curKey(), gen: curGen(), idx: S.idx };
     $('#copyAskTitle').textContent = kind === 'nb' ? `复制《${nb.title}》` : `复制第 ${S.idx + 1} 页`;
     $('#copyAskWhere').textContent = kind === 'nb' ? '副本排在原来那本后面，原来那本不动。' : '复制出的页接在这一页后面，复制完翻过去。';
     pickCopyMode('all');
@@ -9581,36 +9851,26 @@
     if (!S.nb || S.nb.id !== a.nbId) { toast('已经换了本子', 2500); return; }
     try {
       // key：打开卡片时眼前那一页的键，页序在别处改过时服务照样复制的是它
-      const res = await pageOp('/api/page/copy', { nb: a.nbId, page: a.idx, key: a.key || undefined, mode });
+      const res = await pageOp('/api/page/copy', { nb: a.nbId, page: a.idx, key: a.key || undefined, gen: a.gen, mode });
       if (!S.nb || S.nb.id !== a.nbId) return;
-      S.nb = res.notebook;
-      flowReset(); // 页号变了
-      queueSave();
-      S.page = null;
-      S.thumbVer = Date.now();
-      await openPage(res.page);
-      const made = ((S.nb.pageInfo || [])[res.page] || {}).key;
-      toast('已复制这一页', 6000, '撤销', () => undoCopyPage(a.nbId, made, a.key));
-    } catch (e) { toast('无法复制：' + e.message, 5000); }
+      const made = ((res.notebook.pageInfo || [])[res.page] || {}).key;
+      await showAfterOp(res.notebook, res.page);
+      toast('已复制这一页', 6000, '撤销', () => undoCopyPage(res.notebook.id, made, a.key, nbGen(res.notebook)));
+    } catch (e) { opFailed('无法复制：', e, 5000); }
   }
 
   // 复制一页后的「撤销」：删除复制出的那一页（和删页一样能在「显示已删的页」里还原），翻回原来那一页
-  async function undoCopyPage(nbId, made, from) {
+  async function undoCopyPage(nbId, made, from, gen) {
     if (!S.nb || S.nb.id !== nbId) { toast('已经换了本子', 2500); return; }
     if (!made) return;
     ownDeleted.add(made); // 删的时候刚写的几笔存进删除的这一页，不再提示
     try {
-      const res = await pageOp('/api/page/delete', { nb: nbId, i: S.idx, key: made });
+      const res = await pageOp('/api/page/delete', { nb: nbId, i: S.idx, key: made, gen });
       if (!S.nb || S.nb.id !== nbId) return;
-      S.nb = res.notebook;
-      flowReset(); // 页号变了
-      queueSave();
-      S.page = null;
-      S.thumbVer = Date.now();
-      const back = (S.nb.pageInfo || []).findIndex((p) => p.key === from);
-      await openPage(back >= 0 ? back : Math.min(S.idx, S.nb.pages - 1));
+      const back = (res.notebook.pageInfo || []).findIndex((p) => p.key === from);
+      await showAfterOp(res.notebook, back >= 0 ? back : Math.min(S.idx, res.notebook.pages - 1));
       toast('已撤销复制', 2000);
-    } catch (e) { ownDeleted.delete(made); toast('无法撤销：' + e.message, 4000); }
+    } catch (e) { ownDeleted.delete(made); opFailed('无法撤销：', e); }
   }
 
   // 抽屉里「复制这一页」那个图标：书页、推送的页上灰着（点了说一句为什么，长按照样看说明）
@@ -9641,7 +9901,7 @@
     await refreshSessions();
     const sel = $('#isSession');
     sel.innerHTML = '';
-    for (const s of S.sessions) { // 和「这本发往」同一套叫法：文件夹名，同一个文件夹开着几个对话时加上最近打的那句话的开头；不是 Claude 的带上 AI 的名字
+    for (const s of S.sessions) { // 和「这本发往」同一套叫法：AI 的名字加文件夹名，同一个文件夹开着几个对话时加上最近打的那句话的开头
       const o = document.createElement('option');
       o.value = s.sid;
       o.textContent = sessName(s);
@@ -9873,32 +10133,38 @@
   // ------------------------------------------------------------ 整本发送、确认字迹
 
   // 整本发给 AI：服务器把这本里有新笔迹的页（onlyNew）或写过字的页都画成图，一起投递；各页的 ✓/× 决定由服务器从存好的页面里带上
-  // others：这一页以外有新写的页（点「AI」时已经问过电脑；没给就再问一次）
-  async function sendAll(onlyNew, others, viewport) {
+  // others：这一页以外有新写的页（点「AI」时已经问过电脑；没给就再问一次）；tap：点「AI」那一刻（分段计时，见 prepSent），不带就不计
+  // queued：重放排着的那一项时给（同 send）
+  async function sendAll(onlyNew, others, viewport, tap, queued) {
     const sentPage = S.page, retry = () => S.page === sentPage && sendAll(onlyNew, others, viewport);
-    if (!S.nb || S.sending || localBlocked() || targetGone(retry)) return;
-    const nbId = S.nb.id, key = curKey(), choice = currentOnce();
+    if (!S.nb || S.sending || localBlocked() || (!queued && targetGone(retry))) return;
+    const nbId = S.nb.id, key = curKey(), gen = curGen(), choice = queued ? null : currentOnce(), onceSid = queued ? queued.once || undefined : choice?.session.sid;
     S.sending = true;
     updateCheck();
     try {
       // 以前在小蓝点浮出的小卡片上写下、还没交的红字（旧数据）：这一页和别的有新写的页上的，都先收成卡片、存好，再交
       // （服务端按存好的页画图、挑要交的卡片）。纸上的短批注被红笔批过不再收成卡片（2026-11-18，见 followupsToCards）
       followupsToCards();
-      await followupsElsewhere(others || (await newPages()).others);
+      await followupsElsewhere(others || (await newPages(queued)).others);
       await flushSave();
+      const skip = await skipKeysFor(nbId, key, gen); // 这次不带的页：「不发了」的、还排着只发圈中的（2026-12-16）
       // key：眼前这一页的键——推送本子里几页一起交，按眼前这一页发往的对话算（2026-11-17）
-      if (S.nb.id !== nbId || curKey() !== key || currentOnce() !== choice) return;
-      const body = { nb: nbId, target: sendTargetArg(), once: choice?.session.sid, only_new: onlyNew, key: key || undefined, size: S.size }; // size：回答要多长（2026-11-17）
+      if (S.nb.id !== nbId || curKey() !== key || curGen() !== gen || (!queued && currentOnce() !== choice)) return;
+      // gen：文档页眼前这一页是第几版时取的（2026-12-20 C19），服务按它把 key 和 skip_keys 换成新版的键
+      const body = { nb: nbId, target: sendTargetArg(), once: onceSid, only_new: onlyNew, key: key || undefined, gen: key ? gen : undefined, size: S.size }; // size：回答要多长（2026-11-17）
       if (viewport) body.viewport = viewport;
+      if (skip.length) body.skip_keys = skip;
       const res = await (await api('/api/send-all', { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } })).json();
+      prepSent(tap, res.id, 'send_all'); // 分段计时：点「AI」到拿到回话（悄悄发，不等）
       finishOnce(choice);
       startRound(res.id, nbId, res.target); // 「AI」按钮变成「已发送」
-      sentNotice(`已把 ${res.pages} 页发给「${sentName(res)}」`, 3000);
+      sentNotice(sentAllText(res), res.more > 0 ? 5000 : 3000);
       catchUpSend(res.id);
-      return true;
+      return { sent: true, keys: sentKeys(res) }; // 交出去了：带上服务说的这次交了哪几页（排着的那几页据此从队里拿掉）
     } catch (e) {
       if (e.data?.onceGone) finishOnce(choice);
-      if (!choice && e.status === 410 && (await refreshSessions(), targetGone(retry))) return e;
+      if (e.data?.bookChanged) { bookChanged(); return e; } // 这本换了版（2026-12-20 C19）：不是原对话断开
+      if (!choice && !queued && e.status === 410 && (await refreshSessions(), targetGone(retry))) return e;
       sendFailed(e);
       return e;
     } finally {
@@ -9911,11 +10177,13 @@
   // 点「AI」：把上次交过之后写过的页交上去。只有这一页就整页交；别的页也有新写的，就一起交，不再问。
   // 这本只在本地：只提示，不发。上一轮还在走时也能再点（再交一次，按钮上显示新的这一轮）；只是交出去之前的这一小会儿不重复交
   async function check() {
+    const tap = prepTap(); // 分段计时：这一次点「AI」的时刻，传给 send / sendAll（只为统计）
     const selection = lassoSel();
     const only = selection && new Set(lassoInk(selection).map((s) => s.id));
     lassoOff();
     if (!S.page || S.sending || S.checking) return;
     if (localBlocked()) return;
+    skipDrop(S.nb.id, curKey()); // 用户在这一页自己点了「AI」：不再是「先不带的页」（2026-12-16）
     // 连不上电脑，或这一页、这本是离线新建、还没建到电脑上的：先排着，连上后自动交（2026-12-13 第四步第一批阶段 3）
     if ((!S.online || isTempNb(S.nb.id) || isTempKey(curKey())) && canQueueSend()) {
       if (!only?.size && !S.page.strokes.some((s) => !s.erasedAt) && !(S.page.ai || []).some((a) => !a.erasedAt)) { toast('这一页还没写字'); return; }
@@ -9923,20 +10191,25 @@
     }
     S.checking = true;
     try {
-      const page = S.page, choice = currentOnce();
+      const page = S.page, choice = currentOnce(), nbId = S.nb.id, key = curKey(), gen = curGen();
       const viewport = only?.size ? undefined : { ...visiblePageWindow(), w: VW, h: VH };
       if (!S.sessions.length) {
         const refreshed = await refreshSessions();
         if (page !== S.page || choice !== currentOnce()) return;
         if (refreshed && !S.sessions.length) { toast(NO_SESSION, 6000); return; }
       }
-      if (only?.size) return await send(only);
-      const d = await newPages();
-      if (page !== S.page || choice !== currentOnce()) return;
-      if (d.more) return await sendAll(true, d.others, viewport);
-      // 擦掉的（连同「清除本页 AI 批注」清掉的）蓝字不算这一页上有东西
-      if (!S.page.strokes.some((s) => !s.erasedAt) && !(S.page.ai || []).some((a) => !a.erasedAt)) { toast('这一页还没写字'); return; }
-      return await send(undefined, viewport);
+      let r;
+      if (only?.size) r = await send(only, undefined, tap);
+      else {
+        const d = await newPages();
+        if (page !== S.page || choice !== currentOnce()) return;
+        // 擦掉的（连同「清除本页 AI 批注」清掉的）蓝字不算这一页上有东西
+        if (!d.more && !S.page.strokes.some((s) => !s.erasedAt) && !(S.page.ai || []).some((a) => !a.erasedAt)) { toast('这一页还没写字'); return; }
+        r = d.more ? await sendAll(true, d.others, viewport, tap) : await send(undefined, viewport, tap);
+      }
+      // 交出去了：这一页还排着的那一项（比如停着等回原页核对的）由这次替掉，不再另交一次（2026-12-16，暂定）
+      if (r === true || r?.sent) await unqueuePage(nbId, key, gen);
+      return r;
     } finally {
       S.checking = false;
     }
@@ -10622,7 +10895,7 @@
     const shot = renderForAI({ x0: mx - hw, y0: my - hh, x1: mx + hw, y1: my + hh }, [], [], [x0, y0, x1, y1]);
     const q = { question: r.text, img: shot.crop, iw: shot.cropInfo.w, ih: shot.cropInfo.h, options: [] };
     const c = { id: uid(), kind: 'readFix', nb: S.nb.id, page: S.idx, questions: [q], head: '更正读法' };
-    const args = { nb: c.nb, key: curKey(), req: r.req || '', anchor: r.anchor, text: r.text };
+    const args = { nb: c.nb, key: curKey(), gen: curGen(), req: r.req || '', anchor: r.anchor, text: r.text };
     c.options = api('/api/read-options', { method: 'POST', body: JSON.stringify(args),
       headers: { 'Content-Type': 'application/json' } }).then((res) => res.json());
     c.done = (value) => {
@@ -11101,7 +11374,7 @@
     $('#check').addEventListener('click', () => check());
     // 离线时点「AI」排着的那一条（阶段 3）：列出排着哪几页、收起；没交成的那一项再交一次
     $('#sendQMore').addEventListener('click', () => { SENDQ.open = !SENDQ.open; renderSendQ(); });
-    $('#sendQRetry').addEventListener('click', () => sendQueued(true));
+    $('#sendQRetry').addEventListener('click', () => sendQueued(SENDQ.stop));
     $('#barCheck').addEventListener('click', () => check());
     // 「AI」旁边的回答长短开关（右下角那一条、顶栏上各一个）：点开小单子，点一行换成那一档。单子里的行：手掌、手环碰到不算
     for (const id of ['#sizeBtn', '#barSize']) $(id).addEventListener('click', (e) => { e.stopPropagation(); openSizePick(e.currentTarget); });
@@ -11917,6 +12190,8 @@
           const info = await localInfo(q.get('nb') || 'scratch');
           if (!info) return null;
           if (q.get('key')) {
+            // 平板上存的是另一版：同一个键可能是别的页，新旧页对照只有电脑知道。答不了，当成连不上
+            if (q.get('gen') && typeof info.gen === 'number' && Number(q.get('gen')) !== info.gen) return null;
             info.at = info.pageInfo.findIndex((p) => String(p.key) === q.get('key'));
             if (info.at < 0) return null;
           }
@@ -12075,16 +12350,106 @@
   }
   const putOp = (op) => offTx('ops', 'readwrite', (o) => unsavedRequest(o.ops.put(op)));
   const dropOp = (seq) => offTx('ops', 'readwrite', (o) => unsavedRequest(o.ops.delete(seq)));
+  // 排着只发圈中的、连回时没法照套索交的（人不在那一页、圈中的笔擦光了）：这一项停着（op.park 写这句），不改成整页交，
+  // 也不挡后面排着的；人回到那一页点「再发一次」时照套索交（2026-12-16 A2）
+  const PARK = '回原页核对后再发';
+  // 排着的页存字时撞上了别的设备的改动（409）：屏幕上换成了那边的版本，这边写的另存在电脑上。照排着的发，交出去的是没写过这些字的那一页，
+  // 所以停住、说明，等人看过再发。clash：存盘队列的键 → 撞上的时刻（比它早排的才停；人看过以后又点「AI」的照常发）
+  const CLASH = '这一页已换成别的设备上的版本，看过后再发';
+  const clash = new Map();
+  const clashed = (op) => op.at < (clash.get(jobKey(op.nb, op.key, op.i, op.gen)) || 0);
+  async function parkClashed(job) {
+    const at = Date.now();
+    for (const v of [job, job.view]) if (v && v.key) clash.set(jobKey(job.nb, v.key, job.i, v.gen), at);
+    if (!(await opsList()).length) return;
+    for (const op of await sendOps()) if (clashed(op)) await putSame(op, { park: CLASH });
+    await refreshSendQ();
+  }
+  // 改、拿掉排着的一项以前先看它还是不是手上这一份：正在发的时候人又在那一页点了「AI」，那一项已经换成新的一次（at 变了），留着它。
+  // 看和改在同一次事务里，中间插不进别的。改成了返回 true，已经换成新的一次（或没了）返回 false，平板存储出错返回 null
+  async function sameOp(op) {
+    const now = (await sendOps()).find((o) => o.seq === op.seq);
+    return now && now.at === op.at ? now : null;
+  }
+  async function changeSame(op, work) {
+    try {
+      return await offTx('ops', 'readwrite', async (o) => {
+        const now = await unsavedRequest(o.ops.get(op.seq));
+        if (!now || now.at !== op.at) return false;
+        await unsavedRequest(work(o.ops));
+        return true;
+      });
+    } catch (e) { return null; }
+  }
+  function putSame(op, set) {
+    delete op.fail;
+    delete op.park;
+    Object.assign(op, set);
+    return changeSame(op, (ops) => ops.put(op));
+  }
+  // 交成了的：拿掉。平板存储出错、一时删不掉的记在 sentOps 里，以后只再删、不再交
+  const sentOps = new Set();
+  const sentMark = (op) => op.seq + '@' + op.at;
+  function dropSame(op) {
+    sentOps.add(sentMark(op));
+    return changeSame(op, (ops) => ops.delete(op.seq));
+  }
+  // 点「AI」那一刻选的「只这一次」发往的对话，连回时已经断开：这一项停住，不改发给别的对话（2026-12-16 A2）
+  const ONCE_GONE = '「只这一次」选的对话已断开：打开这一页再点「AI」另选一个';
+
+  // 「先不带的页」（2026-12-16 A1，暂定）：排队列表里点了「不发了」的页记在这台平板上（localStorage，按数据文件夹、本子、页的键），
+  // 以后这本里几页一起交——连回后自动发的、在别的页点「AI」带上的——都不带它（发给服务的 skip_keys）；
+  // 用户在那一页自己再点「AI」（在线点、离线排队都算）就拿掉。离线新建的页先记临时键，建到电脑上以后换成真键（doReplay）
+  const skipList = () => (store.get('sendSkip', []) || []).filter((x) => x && typeof x.nb === 'string' && typeof x.key === 'string');
+  function skipAdd(nb, key) {
+    const d = offData(), list = skipList();
+    if (key && !list.some((x) => x.d === d && x.nb === nb && x.key === key)) store.set('sendSkip', list.concat([{ d, nb, key }]));
+  }
+  function skipDrop(nb, key) {
+    const d = offData(), list = skipList(), rest = list.filter((x) => !(x.d === d && x.nb === nb && x.key === key));
+    if (rest.length !== list.length) store.set('sendSkip', rest);
+  }
+  // 几页一起交时这本不带哪几页：「先不带的页」，加上还排着只发圈中的那几页（免得被整页带走，A2）、撞上别处改动等人看过的那几页；
+  // except（眼前这一页）不算。gen：这次交的是第几版——排着的还记着旧版的键的，先问电脑它在这一版里是哪一页
+  async function skipKeysFor(nb, except, gen) {
+    const d = offData(), out = new Set(skipList().filter((x) => x.d === d && x.nb === nb).map((x) => x.key));
+    for (const op of await sendOps().catch(() => [])) {
+      if (op.entry !== 'sel' && op.park !== CLASH && !clashed(op)) continue;
+      if (op.nb === nb && sameGen(op.gen, gen)) out.add(op.key);
+      else if (typeof op.gen === 'number' && typeof gen === 'number') {
+        const r = await placeOf(op.nb, op.key, op.gen);
+        // 问不到它在这一版里是哪一页（连不上、回的是另一版）：这次先不交，免得把它整页带走。当成连不上办，过一会儿再来
+        if (!r.gone && (!r.info || (r.info.id === nb ? nbGen(r.info) !== gen : op.nb === nb))) throw new TypeError('Failed to fetch');
+        const p = r.info && r.info.id === nb ? (r.info.pageInfo || [])[r.at] : null;
+        if (p) out.add(String(p.key));
+      }
+    }
+    out.delete(except);
+    return [...out];
+  }
+  // 在线点「AI」交出去了：这一页还排着的那几项拿掉（不再另交一次）
+  // gen：文档页那一页是第几版时取的（2026-12-20 C19）：排着的是另一版的同一个键（新版里可能是别的页）时不算这一页
+  const sameGen = (a, b) => !(typeof a === 'number' && typeof b === 'number' && a !== b);
+  async function unqueuePage(nb, key, gen) {
+    const mine = (await sendOps().catch(() => [])).filter((o) => o.nb === nb && o.key === key && sameGen(o.gen, gen));
+    if (!mine.length) return;
+    for (const o of mine) await dropOp(o.seq).catch(() => {});
+    if (!(await opsList()).length) store.set('offOps', false);
+    await refreshSendQ();
+  }
 
   async function queueSend(only) {
     queueSave();
-    const nb = S.nb, sel = Boolean(only && only.size);
-    const op = { type: 'send', nb: nb.id, key: curKey(), i: S.idx, title: nb.title || '', entry: sel ? 'sel' : 'page',
-      ids: sel ? [...only] : undefined, viewport: sel ? undefined : { ...visiblePageWindow(), w: VW, h: VH } };
+    const nb = S.nb, sel = Boolean(only && only.size), choice = currentOnce();
+    // once：点「AI」那一刻选的「只这一次」发往的对话（2026-12-16）：连回后发给它，它不在了这一项停住
+    // gen：文档页这一页是第几版时取的（2026-12-20 C19）：重发时按排的时候记下的键和 gen 找它现在是哪一页（sendOne），不按重发那一刻手上的
+    const op = { type: 'send', nb: nb.id, key: curKey(), gen: curKey() && typeof curGen() === 'number' ? curGen() : undefined, i: S.idx, title: nb.title || '', entry: sel ? 'sel' : 'page',
+      ids: sel ? [...only] : undefined, viewport: sel ? undefined : { ...visiblePageWindow(), w: VW, h: VH },
+      once: choice ? { sid: choice.session.sid } : undefined };
     let again = null;
     try {
-      again = (await sendOps()).find((o) => o.nb === op.nb && o.key === op.key) || null;
-      if (again) { delete again.fail; await putOp(Object.assign(again, op, { at: Date.now() })); } else await opsAdd(op);
+      again = (await sendOps()).find((o) => o.nb === op.nb && o.key === op.key && sameGen(o.gen, op.gen)) || null;
+      if (again) { delete again.fail; delete again.park; await putOp(Object.assign(again, op, { at: Date.now() })); } else await opsAdd(op);
     } catch (e) { toast('平板存储用不了，离线时不能排队发给 AI', 4000); return; }
     await refreshSendQ();
     toast(again ? '这一页已在排队，连上电脑后自动发给 AI' : '已排队，连上电脑后自动发给 AI', 3000);
@@ -12092,35 +12457,50 @@
   }
 
   async function unqueueSend(seq) {
+    const op = SENDQ.list.find((o) => o.seq === seq);
     await dropOp(seq).catch(() => {});
+    if (op) skipAdd(op.nb, op.key); // 「不发了」的页：以后这本几页一起交时也不带（2026-12-16 A1）
     if (!(await opsList()).length) store.set('offOps', false);
     await refreshSendQ();
     if (S.online && SENDQ.list.length) sendQueued(); // 拿掉的是停住的那一项：后面的接着交
   }
 
-  // 连上以后按顺序交排着的。retry：用户点了「再交一次」（上次停在没交成的那一项上，平时不自动再试它）
+  // 连上以后按顺序交排着的。retry：用户点了「再发一次」时顶上写着的那一项的 seq（上次停在没交成的那一项上，平时不自动再试它；
+  // 停着等回原页核对的也再看一次。撞上别处改动停着的，只放行顶上写着的这一项：别的那几页人还没看过）
   async function sendQueued(retry) {
     if (SENDQ.busy || !S.online || !S.cfg || !offData() || !store.get('offDb', false)) return;
     SENDQ.busy = true;
-    let later = false;
+    let later = false, again = false;
     try {
-      const ops = await sendOps();
-      if (!ops.length || (ops[0].fail && !retry)) return;
+      const ops = await sendOps(), head = ops.find((o) => !o.park); // 停着等回原页核对的不挡后面（2026-12-16 A2）
+      if (!ops.length || (!retry && (!head || head.fail))) return;
       renderSendQ();
       await refreshSessions();
-      const covered = new Set(); // 几页一起交时一起交掉的：「本子\n键」
+      const covered = new Set(); // 几页一起交时一起交掉的：「本子\n键\n第几版」（服务回话里的 keys，实际带了的）
+      const mark = (op, key) => [op.nb, key, op.gen ?? ''].join('\n');
       for (const op of ops) {
-        if (covered.has(op.nb + '\n' + op.key)) { await dropOp(op.seq).catch(() => {}); continue; }
+        if (sentOps.has(sentMark(op))) { await dropSame(op); continue; }
+        if (covered.size) await settleOp(op); // 前面那几项换成了新版的键：这一项也先换了再比，旧版的同一个键可能是别的页
+        if (covered.has(mark(op, op.key))) { if ((await dropSame(op)) === false) again = true; continue; }
+        if (op.park && (!retry || (op.park === CLASH && op.seq !== retry))) continue;
+        const now = await sameOp(op);
+        if (!now) { again = true; continue; } // 交前面那几项时这一项拿掉了（在线点「AI」替掉的、「不发了」的），或又点了一次：过一会儿照新的发
+        if (now.park === CLASH && op.seq !== retry) continue; // 交前面那几项时撞上的
+        if (op.seq === retry) for (const [k, t] of clash) if (t > op.at && k === jobKey(op.nb, op.key, op.i, op.gen)) clash.delete(k); // 人看过了，点了「再发一次」
         const r = await sendOne(op);
         if (r && r.ok) {
-          for (const k of r.keys) covered.add(op.nb + '\n' + k);
-          await dropOp(op.seq).catch(() => {});
+          for (const k of r.keys) covered.add(mark(op, k));
+          // 只撤服务说带了的（2026-12-16 A3）；这一页没带上（比如空了）：留着，过一会儿再试，那时照实说为什么
+          if (!r.keys.includes(op.key) || (await dropSame(op)) === false) again = true;
           await refreshSendQ();
           continue;
         }
+        if (r && r.park) { // 回原页核对后再发：留着、写原因，接着交后面的
+          if ((op.park !== r.park || op.fail) && (await putSame(op, { park: r.park })) === false) again = true;
+          continue;
+        }
         if (r === null) { later = true; break; } // 又连不上了、还在补存、这一页还没建到电脑上：过一会儿接着，不算没交成
-        op.fail = String(r || '没发出去');
-        await putOp(op).catch(() => {});
+        if ((await putSame(op, { fail: String(r || '没发出去') })) === false) again = true;
         break;
       }
       if (!(await opsList()).length) store.set('offOps', false);
@@ -12128,60 +12508,105 @@
       SENDQ.busy = false;
       await refreshSendQ();
     }
-    if (later && S.online) setTimeout(sendQueued, 5000);
+    if ((later || again) && S.online) setTimeout(sendQueued, 5000);
+  }
+
+  // 文档页（排的时候记了 gen，2026-12-20 C19）：先按排的时候记下的键和 gen 问电脑它现在是哪一页，这一项换成新版的键和 gen
+  // （书在那之后换了版，原来的键在新版里可能是别的页）；那一页在新版里没了就停住、说明，不交别的页。
+  // 换好了（或不用换）返回 undefined；没换成的返回 sendOne 该回的：一句原因，或 null（连不上，过一会儿再试）
+  async function settleOp(op) {
+    if (typeof op.gen !== 'number') return undefined;
+    const r = await placeOf(op.nb, op.key, op.gen);
+    if (!r.info && !r.gone) return null;
+    const p = r.info ? (r.info.pageInfo || [])[r.at] : null;
+    if (!p) {
+      try { await api('/api/notebook?nb=' + encodeURIComponent(op.nb)); } catch (e) { if (e.status === 404) return '这一本已经删了'; if (e instanceof TypeError) return null; }
+      return GONE_Q;
+    }
+    if (String(p.key) !== op.key || nbGen(r.info) !== op.gen || r.info.id !== op.nb) {
+      Object.assign(op, { nb: r.info.id, key: String(p.key), gen: nbGen(r.info), i: r.at }); // i：顶上那一条写第几页用
+      await changeSame(op, (ops) => ops.put(op));
+    }
+    return undefined;
   }
 
   // 交一项：交出去了 { ok, keys（这次一起交掉的页的键）}；没交成是一句原因；null 是先等一会儿
   async function sendOne(op) {
     if (isTempNb(op.nb) || isTempKey(op.key)) return null; // 这一页（这本）还没建到电脑上：等重放办完
-    const unsaved = () => (S.dirty && S.nb && S.nb.id === op.nb && curKey() === op.key)
-      || Array.from(pendingSaves.values()).some((j) => j.nb === op.nb && j.key === op.key);
+    if (clashed(op)) return { park: CLASH };
+    const bad = await settleOp(op);
+    if (bad !== undefined) return bad;
+    const here = () => S.nb && S.nb.id === op.nb && curKey() === op.key && sameGen(curGen(), op.gen);
+    // 还没存上的：换版重开时换到新版下排的那一项按它显示的键和 gen（job.view）认
+    const unsaved = () => (S.dirty && here())
+      || Array.from(pendingSaves.values()).some((j) => { const v = j.view || j; return j.nb === op.nb && v.key === op.key && sameGen(v.gen, op.gen); });
     if (unsaved()) await flushSave();
+    if (clashed(op)) return { park: CLASH }; // 刚才那一下撞上了别的设备的改动
     if (unsaved()) return null; // 这一页的字还没存上：交出去的会是旧的，等存上
-    if (S.page && S.nb && S.nb.id === op.nb && curKey() === op.key) return sendHere(op);
+    if (S.page && here()) return sendHere(op);
     return sendElsewhere(op);
   }
-  const sendOutcome = (r, keys) => (r === true ? { ok: true, keys } : r instanceof TypeError ? null : r && r.message ? r.message : r === undefined ? null : '没发出去');
+  const GONE_Q = '这本已更新，这页已不在新版里';
+  // keys：交出去了却没说交了哪几页时（只交这一页的 send，或旧的服务）照这个算；几页一起交的按回话里的 keys
+  const sendOutcome = (r, keys) => (r === true ? { ok: true, keys } : r && r.sent ? { ok: true, keys: r.keys || keys }
+    : r instanceof TypeError ? null : r?.data?.onceGone ? ONCE_GONE : r && r.message ? r.message : r === undefined ? null : '没发出去');
 
-  // 排着的正是眼前这一页：照点「AI」的那条路（别的页也有新写的就几页一起交，否则交这一页；套索圈着点的只交圈中的）
+  // 排着的正是眼前这一页：照点「AI」的那条路（别的页也有新写的就几页一起交，否则交这一页；套索圈着点的只交圈中的）。
+  // 发往点「AI」那一刻选的「只这一次」（op.once），没选的发往这本的对话，不看现在选的（2026-12-16 A2）
   async function sendHere(op) {
-    const page = S.page, nb = S.nb;
+    const page = S.page, nb = S.nb, tap = prepTap(true); // 分段计时：排着的从真正交出去这一刻算，标 queued
     if (S.sending || S.checking) return null;
     if (nb.local) return `《${nb.title}》当前只在本地，不发给 AI`;
     if (!S.sessions.length) return NO_SESSION;
+    const queued = { once: (op.once && op.once.sid) || '' };
+    if (queued.once && !S.sessions.some((s) => s.sid === queued.once)) return ONCE_GONE;
     const t = nbTarget();
-    if (!currentOnce() && (t.gone || t.pick)) return t.gone ? `原对话「${t.gone.label}」已断开：打开这一页再点「AI」换个对话` : '这本还没选对话：打开这一页再点「AI」选一个';
+    // 交出去了：这一页上还选着同一个「只这一次」的，算用掉了（和在线点「AI」交出去一样）
+    const out = (r, keys) => {
+      const c = currentOnce();
+      if ((r === true || r?.sent) && c && c.session.sid === queued.once) finishOnce(c);
+      return sendOutcome(r, keys);
+    };
+    if (!queued.once && (t.gone || t.pick)) return t.gone ? `原对话「${t.gone.label}」已断开：打开这一页再点「AI」换个对话` : '这本还没选对话：打开这一页再点「AI」选一个';
     if (op.entry === 'sel' && Array.isArray(op.ids)) {
       const only = new Set(op.ids.filter((id) => page.strokes.some((s) => s.id === id && !s.erasedAt)));
-      if (only.size) return sendOutcome(await send(only), [op.key]);
+      if (!only.size) return { park: PARK }; // 圈中的笔都擦掉了：不改成整页交，留着等用户核对
+      return out(await send(only, undefined, tap, queued), [op.key]);
     }
-    const d = await newPages();
+    const d = await newPages(queued);
     if (page !== S.page || nb !== S.nb) return null;
-    if (d.more) return sendOutcome(await sendAll(true, d.others, op.viewport), [op.key, ...d.others.map((i) => keyAt(nb, i))]);
+    if (d.more) return out(await sendAll(true, d.others, op.viewport, tap, queued), [op.key, ...d.others.map((i) => keyAt(nb, i))]);
     if (!page.strokes.some((s) => !s.erasedAt) && !(page.ai || []).some((a) => !a.erasedAt)) return '这一页还没写字';
-    return sendOutcome(await send(undefined, op.viewport), [op.key]);
+    return out(await send(undefined, op.viewport, tap, queued), [op.key]);
   }
 
-  // 排着的不是眼前这一页：不翻过去（用户可能正在别的页上写），照「几页一起交」那条路由电脑画这本里新写的页交出去
+  // 排着的不是眼前这一页：不翻过去（用户可能正在别的页上写），照「几页一起交」那条路由电脑画这本里新写的页交出去。
+  // 排着只发圈中的不这样交（会变成交整本新写的页）：停着，等人回到那一页（2026-12-16 A2）
   async function sendElsewhere(op) {
-    const enc = encodeURIComponent;
+    const enc = encodeURIComponent, once = (op.once && op.once.sid) || '';
+    if (op.entry === 'sel') return { park: PARK };
     try {
       const info = await (await api('/api/notebook?nb=' + enc(op.nb))).json();
       if (info.local) return `《${info.title || op.title}》当前只在本地，不发给 AI`;
       if (!(info.pageInfo || []).some((p) => p && String(p.key) === op.key)) return '这一页已经删了';
-      const d = await (await api(`/api/new-pages?nb=${enc(op.nb)}&key=${enc(op.key)}`)).json();
+      const d = await (await api(`/api/new-pages?nb=${enc(op.nb)}&key=${enc(op.key)}${once ? '&once=' + enc(once) : ''}`)).json();
       const keys = (d.keys || []).map(String);
       if (!keys.includes(op.key)) return '上次发给 AI 以后没写新的：打开这一页再点「AI」';
       const body = { nb: op.nb, target: '', only_new: true, key: op.key, size: S.size };
+      if (typeof op.gen === 'number') body.gen = op.gen; // 文档页：sendOne 刚换成的新版的键和 gen（C19）
+      if (once) body.once = once;
       if (op.viewport) body.viewport = op.viewport;
+      const skip = await skipKeysFor(op.nb, op.key, op.gen); // 这次不带的页：「不发了」的、还排着只发圈中的
+      if (skip.length) body.skip_keys = skip;
       const res = await postJson('/api/send-all', body);
       if (S.nb && S.nb.id === op.nb) startRound(res.id, op.nb, res.target);
-      sentNotice(`已把 ${res.pages} 页发给「${sentName(res)}」`, 3000);
+      sentNotice(sentAllText(res), res.more > 0 ? 5000 : 3000);
       catchUpSend(res.id);
-      return { ok: true, keys };
+      return { ok: true, keys: sentKeys(res) || keys };
     } catch (e) {
       if (e instanceof TypeError) return null;
       if (e.status === 404) return '这一本已经删了';
+      if (e.status === 410 && e.data && e.data.onceGone) return ONCE_GONE;
       if (e.status === 410 && e.data && (e.data.gone || e.data.pick)) return '原对话不在了：打开这一页再点「AI」另选一个';
       return e.message || '没发出去';
     }
@@ -12198,10 +12623,12 @@
     const list = SENDQ.list, n = list.length;
     bar.hidden = !n;
     if (!n) { SENDQ.open = false; $('#sendQList').hidden = true; placeQ(); return; }
-    const fail = list[0].fail;
-    $('#sendQMsg').textContent = fail ? `《${list[0].title}》第 ${sendQPageNo(list[0])} 页没发出去：${fail}`
-      : SENDQ.busy && S.online ? `正在把排队的 ${n} 页发给 AI` : `${n} 页在排队，连上电脑后自动发给 AI`;
-    $('#sendQRetry').hidden = !fail || !S.online;
+    // 顶上写哪一项：没交成停住的那一项；没有就写停着等回原页核对的那一项（正在交别的时先写正在交）
+    const busy = SENDQ.busy && S.online, stop = list.find((o) => o.fail) || (busy ? null : list.find((o) => o.park));
+    SENDQ.stop = stop ? stop.seq : 0; // 点「再发一次」放行的是这一项（sendQueued）
+    $('#sendQMsg').textContent = stop ? `《${stop.title}》第 ${sendQPageNo(stop)} 页没发出去：${stop.fail || stop.park}`
+      : busy ? `正在把排队的 ${n} 页发给 AI` : `${n} 页在排队，连上电脑后自动发给 AI`;
+    $('#sendQRetry').hidden = !stop || !S.online;
     const more = $('#sendQMore');
     more.textContent = SENDQ.open ? '收起' : '看排队的页';
     more.setAttribute('aria-expanded', String(SENDQ.open));
@@ -12273,6 +12700,9 @@
         await unsavedRequest(o.ops.put(Object.assign(op, { nb: nbMap[op.nb] || op.nb, key: keyMap[op.key] || op.key })));
       }
     }).catch(() => {});
+    // 「先不带的页」（2026-12-16）：临时的本子 id、页键同样换成真的
+    const skips = skipList();
+    if (skips.some((x) => nbMap[x.nb] || keyMap[x.key])) store.set('sendSkip', skips.map((x) => Object.assign({}, x, { nb: nbMap[x.nb] || x.nb, key: keyMap[x.key] || x.key })));
     await remapTemp(nbMap, keyMap); // 眼前这本的页序换成电脑上的：连回来时 carryBack 在重放、补存以后做（carrySyncCurrent，阶段 3 起这里不再重复做）
     // 换完了：办完的那几项删掉
     await offTx('ops', 'readwrite', async (o) => { for (const op of ops) if (op.done) await unsavedRequest(o.ops.delete(op.seq)); }).catch(() => {});
@@ -12570,7 +13000,7 @@
   window.__ink = { wrapText, S, check, send, sendAll, computeGroups, openPage, openNotebook, replay, processPending, loadCards, tapAiItem, inkStrokes, flowStrip, toggleFlow, setVerdict, undo, renderAI,
     openCard, closeCard, neighborOnScreen, loadNotebooks, cardItem, isDot, noteTextBox, roomObstacles, writeOnZones,
     ago, whenText, startText, formatBytes, toast, readLabels, setReads, openGuide, closeGuide, loadOffers, showStraight, isOpen, openBox, openRowBoxes,
-    apiBase: () => API_BASE, figImage, carryOn, CARRY, replayOps, addPageAfter, sendQueued, SENDQ };
+    apiBase: () => API_BASE, figImage, carryOn, CARRY, replayOps, addPageAfter, sendQueued, SENDQ, syncOrder };
 
   // 走完启动（或在等电脑），告诉离线副本这一版起得来（index.html 开头那段）；启动当中抛了错，告诉它起不来
   function booted() { if (window.__inkBooted) window.__inkBooted(); }

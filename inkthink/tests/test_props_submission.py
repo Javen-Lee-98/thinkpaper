@@ -66,7 +66,9 @@ class Submission(unittest.TestCase):
         rows = paragraphs.table(dict(sheet(p), reads=reads), p.groups, p.strokes,
                                 dict(x0=0, y0=0, x1=900, y1=800), False, 0)
         self.assertEqual([r["group"] for r in rows], ids)
-        lines = [s for s in prompt.paragraph_table(rows).splitlines() if "｜黑｜" in s]
+        self.assertEqual(prompt.paragraph_table(rows), "")  # 没核过的不写给 AI（2026-12-17 用户定）；合行照确认过的查
+        checked = [dict(r, pid="P" + r["group"][1:], status="已确认") for r in rows]
+        lines = [s for s in prompt.paragraph_table(checked).splitlines() if "｜黑｜" in s]
         self.assertEqual(len(lines), 1)
         self.assertIn("、".join(ids) + "｜", lines[0])
         self.assertTrue(lines[0].endswith((" " if latin else "").join(tokens)), lines[0])

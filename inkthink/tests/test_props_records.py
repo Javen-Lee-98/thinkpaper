@@ -2,7 +2,7 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Lock
+from threading import Lock, RLock
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -18,7 +18,7 @@ class Records(unittest.TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.app = object.__new__(server.App)
         self.app.data = self.root
-        self.app.file_lock = Lock()
+        self.app.file_lock = RLock()  # 和服务里的一样，能重入：删页从换键到删完拿着它
         self.app.is_local = lambda nb: False
         self.app.layout_of = lambda nb: SimpleNamespace(pages=[{"key": "p0000"}])
 

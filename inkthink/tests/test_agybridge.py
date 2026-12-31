@@ -515,6 +515,12 @@ class DeliveryTest(unittest.TestCase):
                                          {"id": "card", "wait": waits[index], "last": index == len(waits) - 1}))
                         self.assertEqual(call.kwargs["timeout"], waits[index] + 10)
 
+    def test_confirm_answered_just_as_the_tablet_looks_offline(self):
+        for text, want in (("选好了", "选好了"), (None, mcp.CONFIRM_OFFLINE)):
+            responses = [(True, {"tabletOnline": False, "id": "card"}), (True, {"text": text} if text else {"pending": True})]
+            with mock.patch.object(common, "http_json", side_effect=responses):
+                self.assertEqual(self.tool("ink_confirm", questions=[{"guess": "乙"}]), want)
+
     def test_agent_metadata_workspace_and_active(self):
         meta = {"workspaceUris": [self.cwd.as_uri()], "createdAt": "2026-01-01T00:00:00.123456789Z"}
         data = {"response": {"conversationMetadata": {"metadata": meta}}}
@@ -534,6 +540,19 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(self.event(), {})
         self.assertNotIn("delivered", self.stages(sub))
         self.assertNotIn(sub, common.load_delivered())
+
+    def test_off_command_disconnects_even_with_a_page_waiting(self):
+        """有页在等的时候用户说 /ink off：照断开办，不把页交给 AI；页还在服务的队列里，再接上时送来（2026-12-30）。"""
+        sub = self.submit()
+        self.side.tick()
+        self.assertTrue(common.sent_path(self.sid).exists())
+        said = messages(self.event(lastUserInput="/ink off", invocationNum=1))
+        self.assertIn("已断开", said[0])
+        self.assertFalse(any(sub in m for m in said))
+        self.assertNotIn(self.sid, self.b.sessions)
+        self.assertNotIn(sub, common.load_delivered())
+        self.assertIn(sub, self.b.queues[self.sid])
+        self.assertEqual(self.event(lastUserInput="别的话", invocationNum=1), {})
 
     def test_same_slash_command_runs_once_until_the_user_types_something_else(self):
         """平台自己起的轮不更新 lastUserInput：上一句还是 /ink status 时不能再办一遍。"""

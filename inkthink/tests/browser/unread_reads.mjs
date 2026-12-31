@@ -2,7 +2,7 @@
 //  ① 写两组黑字、一个红笔问题、一道长黑线 → 交：消息里列「还没有读法的组：g2、g1」（先列新写的；红笔、长线不列）；
 //  ② 回答只交了红笔和 g1 的读法 → 工具结果点名还缺 g2；补上以后不再点名；
 //  ③ 读法落到纸上，打开「AI 读到了什么」：黑字也有灰字；
-//  ④ 再写一组黑字 → 交：只列新写的那一组（有读法的不再列）。
+//  ④ 再写一组黑字 → 交：只列新写的那一组（有读法的不再列）；有读法、用户没核过的只留在记录里，不写进消息（〔2026-12-17-1〕）。
 import { boot } from '../browser_lib.mjs';
 
 const T = await boot({ name: 'unread_reads' });
@@ -49,6 +49,8 @@ await T.sleep(1000);
 await T.pen(zig(500, 1000));                         // g5 新写的黑字
 const two = await send('第二次');
 T.ok('第二次交：只列新写的那一组', unreadLine(two.text) === '还没有读法的组：g5。这次把它们的读法也各交一条 read（照写的原样转写）。', unreadLine(two.text));
-T.ok('有读法的黑字进了段落表', two.text.includes('— [g1｜黑｜AI 读·未核] 甲') && two.text.includes('— [g2｜黑｜AI 读·未核] 乙'),
-  two.text.split('\n').filter((s) => s.includes('AI 读·未核')));
+const rows = (T.metaOf(two).paragraphs || []).filter((r) => r.group === 'g1' || r.group === 'g2').map((r) => [r.group, r.pid || null, r.status, r.text].join('|')).sort();
+T.ok('有读法、没核过的黑字：记录里有，消息里没有段落表', rows.join(' ') === 'g1||AI 读·未核|甲 g2||AI 读·未核|乙'
+  && !two.text.includes('已读段落表') && !two.text.includes('AI 读·未核'),
+  [rows, two.text.split('\n').filter((s) => s.includes('段落表') || s.includes('AI 读·未核'))]);
 await T.finish();

@@ -14,7 +14,7 @@ const hide = () => js("(document.querySelector('#toast').hidden = true, 1)");
 const unreachable = (name) => `${name} 收不到这一页。点「AI」左边的发往按钮切换对话，或在那个对话里发条消息`;
 const timeout = '上一页还在排队。换个对话，或再点「AI」重发';
 const replaced = '上次发的还没处理，已替换为本次内容';
-const moved = '还没人接的 1 页改发到「paper」了';
+const moved = '还没人接的 1 页改发到「Claude paper」了';
 const report = (sid, id, stage) => T.post('/bridge/progress', { sid, id, stage });
 const bind = (sid) => tabletPost('/api/notebook/target', { nb: 'scratch', sid });
 const ack = (sid, id) => T.post('/bridge/ack', { sid, id });
@@ -33,10 +33,10 @@ await T.tap('button.tp-sess[data-sid=A]', 800);
 await sleep(300);
 const first = await send();
 await report('A', first, 'unreachable');
-T.ok('叫不到时按钮和提示都说清楚', await btn('未送达') && await says(unreachable('notes')));
+T.ok('叫不到时按钮和提示都说清楚', await btn('未送达') && await says(unreachable('Claude notes')));
 await T.reload();
 T.ok('刷新保留未送达和收件人，提示不重复', await btn('未送达') && await js(`${round}.target === 'A'`)
-  && (await js(toast)) !== unreachable('notes'));
+  && (await js(toast)) !== unreachable('Claude notes'));
 await report('A', first, 'queued');
 T.ok('后来报排队，按钮写排队中', await btn('排队中'));
 await ack('A', first);
@@ -48,7 +48,7 @@ await js('window.__ink.S.roundWait = 1600');
 await send();
 T.ok('还停在已发送时到点，按钮变回 AI 并提醒页还排着', await btn('AI') && await says(timeout));
 const retry = await send();
-T.ok('重交同一页，显示服务回话里的替换结果', await says('已发给「notes」。回答通常要一两分钟，这期间可以接着写。' + replaced));
+T.ok('重交同一页，显示服务回话里的替换结果', await says('已发给「Claude notes」。回答通常要一两分钟，这期间可以接着写。' + replaced));
 await ack('A', retry);
 await report('A', retry, 'reading');
 T.ok('已进对话的页显示在看', await btn('Claude 在看'));
@@ -57,7 +57,7 @@ T.ok('在看到时悄悄变回 AI', await btn('AI') && (await js(toast)) !== tim
 
 const waiting = await send();
 await report('A', waiting, 'unreachable');
-T.ok('改发前叫不到原对话', await btn('未送达') && await says(unreachable('notes')));
+T.ok('改发前叫不到原对话', await btn('未送达') && await says(unreachable('Claude notes')));
 T.ok('原来的等待已经超时', await btn('AI'));
 await T.reload();
 T.ok('超时后刷新仍显示 AI，保留待改发的编号', await btn('AI') && await js(`${round}?.id === ${JSON.stringify(waiting)}`));
@@ -65,7 +65,7 @@ await bind('B');
 T.ok('带过去的是同一轮，超时后重新显示已发送', await btn('已发送') && await says(moved)
   && await js(`${round}.target === 'B' && ${round}.id === ${JSON.stringify(waiting)}`));
 await report('B', waiting, 'unreachable');
-T.ok('新对话也能报一次未送达，提示用新名字', await btn('未送达') && await says(unreachable('paper')));
+T.ok('新对话也能报一次未送达，提示用新名字', await btn('未送达') && await says(unreachable('Claude paper')));
 await ack('B', waiting);
 await hide();
 await bind('A');
@@ -96,7 +96,7 @@ T.ok('换本后收到重交回话，当前本子不提示替换', await T.waitFo
 const away = await js(`${round}.id`);
 await js('window.__ink.S.roundWait = 1800');
 await report('A', away, 'unreachable');
-T.ok('另一本的未送达只更新那一轮', await T.waitFor(`${round}.stage === 'unreachable'`) && await js(toast) !== unreachable('notes'));
+T.ok('另一本的未送达只更新那一轮', await T.waitFor(`${round}.stage === 'unreachable'`) && await js(toast) !== unreachable('Claude notes'));
 T.ok('另一本到时不提示', await T.waitFor(`${round}.end === 'timeout'`) && await js(toast) !== timeout);
 await bind('B');
 T.ok('另一本改发，记录更新，眼前仍是 AI 且不提示', await T.waitFor(`${round}.target === 'B' && ${round}.stage === 'sent'`)
@@ -108,7 +108,7 @@ for (const [zh, en] of [
   [unreachable('那个对话'), 'That conversation can’t receive this page. Tap the button left of AI to switch conversations, or send a message there.'],
   [timeout, 'The previous page is still waiting. Choose another conversation or tap AI again to resend.'],
   [replaced, 'Replaced the earlier waiting send of this page.'],
-  [moved, '1 waiting page was redirected to “paper”.'],
+  [moved, '1 waiting page was redirected to “Claude paper”.'],
   ['还没人接的 2 页改发到「paper」了', '2 waiting pages were redirected to “paper”.'],
 ]) {
   const got = await js(`window.InkLang.t(${JSON.stringify(zh)})`);

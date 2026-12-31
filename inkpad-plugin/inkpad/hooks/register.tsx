@@ -27,7 +27,12 @@ const asLang = (v: unknown): Lang | '' => (v === 'zh' || v === 'en' ? v : '')
 // 只给人看的（右边面板、toast、日志、/ink 命令列表里的说明）不在这里，照旧只有中文
 const TEXT_ZH = {
   callWsl: '连不上 Windows 上的草稿纸服务，请检查服务地址和本机令牌文件。',
-  callFail: '连不上草稿纸服务（{base}）：{err}',
+  // 这一批（2026-12-15「工具回话说清楚」）新写和改过的：和 mcp_server.py、agybridge 同一个意思、同样的字（tests/test_tool_feedback_clients.py 守着）。
+  // xDeny：服务回了整句报错、没带 unsure（服务保证这次什么都没动）；xUnsure + xCheck：带了 unsure，或回话不对；超时：timeout + xCheck（见 failSay）
+  callFail: '连不上草稿纸服务，它可能没有在运行：这次什么都没办成。请用户在这个对话里输入 /ink 启动它，启动以后再调一次。',
+  timeout: '草稿纸服务在运行，但等了 {n} 秒还没回话：这次可能还在做，也可能已经做完了。',
+  badReply: '草稿纸服务的回话不完整或看不懂。',
+  waitLost: '和草稿纸服务的连接断了，它可能停了、正在重启，或者太忙没回话',
   noDistro: '读不到 WSL 发行版名称',
   noToken: '读不到有效的本机令牌',
   confirmFail: '没等到回答：{error}。有要紧读法分歧的地方等回答再答。其余地方先按你的理解继续，并在回复里标明哪处是推测的。',
@@ -40,34 +45,49 @@ const TEXT_ZH = {
     '用户还没选（卡片留在平板顶上）。这一轮就停在这里等着：不要替用户选，也不要先动这个文件；用户选了，会作为一条新消息（【草稿纸·回答】）送来，到时按消息里说的带上 mode 再调一次 ink_edit。',
   editFail: '没等到用户选（{error}）。{pending}',
   pluginError: 'inkpad 插件出错，没有完成这次操作',
-  replyDeny: '没写成：{error}',
+  replyDeny: '没写成，这次的东西都没写到纸上：{error}改好出错的地方再写一次；写不成就把回答写在对话里。',
+  replyUnsure: '这次写回做到哪一步说不准：{error}',
+  replyCheck: '先用 ink_snapshot 或 ink_scan 看纸上写上了没有，确认没写上再写，别原样重发。',
   replyLater: '（平板现在没打开草稿纸，下次打开那一页时会出现）',
   replyDone: '已写到草稿纸：{page}，共 {count} 条{later}{notes}',
   noPath: '缺少 path',
-  showDeny: '没推送成：{error}',
+  showDeny: '没推送成，平板上没有多出这一页：{error}改好再推一次；推不成就在对话里告诉用户。',
+  showUnsure: '这次推送做到哪一步说不准：{error}',
+  showCheck: '先问用户平板上推送的那本里有没有多出这一页，没有再推，别原样重发。',
   showDefaultBook: '推送',
   tabletPrompt: '平板上会弹出提示',
   showLaterOffline: '平板现在没打开草稿纸，打开后在「{book}」那本里',
   showDone: '已推到平板：「{title}」（「{book}」第 {page} 页），{later}。用户圈画后会以【草稿纸】消息发回。',
-  importDeny: '没导入成：{error}',
+  importDeny: '没导入成，平板上的本子没有变：{error}改好再导入一次；导入不成就在对话里告诉用户。',
+  importUnsure: '这次导入做到哪一步说不准：{error}',
+  importCheck: '先问用户平板左上角的本子列表里有没有这本、是不是新的版本，再决定要不要重新导入，别原样重发。',
   importLaterOffline: '平板现在没打开草稿纸，打开后在左上角的本子列表里',
   importUpdated: '已原地更新《{title}》（共 {pages} 页，用户的手写保留）：{updated}。平板上改过的页会标出改动处，可对比旧版。{remind}',
   importDone: '已导入：《{title}》，共 {pages} 页，{later}。',
-  fetchDeny: '没取到：{error}',
+  fetchDeny: '没取到：{error}可以过一会儿再取一次；取不到就在对话里告诉用户没看到。',
+  fetchUnsure: '没取到，这次做到哪一步说不准：{error}',
+  // 整本检测做完时把页记成看过了（server.py App.scan 末尾的 mark_seen）：回话丢了再带 only_new 取，会把这些页漏掉
+  fetchCheck: '取页不改纸上的东西，可以过一会儿再取一次（整本检测这次可能已经把页记成看过了，再取时别带 only_new）；取不到就在对话里告诉用户没看到。',
   noQuestions: '缺少 questions',
-  confirmDeny: '没问成：{error}',
+  confirmDeny: '没问成，确认卡片没有发出去：{error}可以改用笔迹编号 anchor 再问，或者直接在对话里问用户。',
+  confirmUnsure: '确认卡片发没发出去说不准：{error}',
+  confirmCheck: '先在对话里问用户平板上有没有出现这张卡片：出现了就等他在卡片上答，没出现再问，别原样重发。',
   confirmOffline:
     '平板现在没打开草稿纸：确认卡片已经留在那一页，用户打开后回答会作为新消息发来。有要紧读法分歧的地方等回答再答。其余地方先按你的理解继续，并在回复里标明哪处是推测的。',
   askNeedOne: '要给 question（要用户回答的一句话）或 result（纸上放不下的结果）',
   askOnlyOne: 'question 和 result 只给一个：问问题和给结果分两张卡片',
   askTooMany: 'options 最多 4 个',
-  askDeny: '没发成：{error}',
+  askDeny: '没发成，卡片没有发出去：{error}改在对话里问用户；要给的是结果，就直接写在对话里。',
+  askUnsure: '卡片发没发出去说不准：{error}',
+  askCheck: '先在对话里问用户平板上有没有出现这张卡片：出现了就等他在卡片上答，没出现再改在对话里问，别原样重发。',
   askOfflineQuestion: '平板现在没打开草稿纸，卡片没发出去：改在对话里问用户。',
   askOfflineResult: '平板现在没打开草稿纸，卡片没发出去：把结果直接写在对话里。',
   askResultShown: '结果卡片已经显示在平板顶上，用户看完点「知道了」它就消失；不用等。',
   editNoPath: '缺少 path（要改的那个原文件）',
   editBadMode: 'mode 只能是 overwrite（覆盖原文件）或 saveas（另存一份）；不知道用户要哪种就不填，在平板上问',
-  editDeny: '没办成：{error}',
+  editDeny: '没办成，原文件没动：{error}先别改这个文件；能改正的改了再调一次 ink_edit，不然告诉用户没办成。',
+  editUnsure: '这次做到哪一步说不准（可能已经留了底，或另存了一份）：{error}',
+  editCheck: '先别改这个文件，也别原样再调一次 ink_edit；把这件事告诉用户，问他怎么办。',
   inkStopped: '草稿纸服务已停止。要再用，输入 /ink。',
   inkNotRunning: '草稿纸服务本来就没在运行。',
   inkWslDown: '没有连上草稿纸。请先在 Windows 上启动服务，并检查插件里的本机令牌文件路径。',
@@ -94,7 +114,12 @@ const TEXT_ZH = {
 type TextKey = keyof typeof TEXT_ZH
 const TEXT_EN: Record<TextKey, string> = {
   callWsl: 'Cannot connect to the ThinkPaper server on Windows. Check the server address and the local token file.',
-  callFail: 'Cannot connect to the ThinkPaper server ({base}): {err}',
+  callFail:
+    'Cannot connect to the ThinkPaper server; it may not be running, so nothing was done this time. Ask the user to type /ink in this session to start it, then call again once it is up.',
+  timeout:
+    'The ThinkPaper server is running but has not answered after {n} seconds: this call may still be in progress, or may already be done.',
+  badReply: 'The reply from the ThinkPaper server was incomplete or unreadable.',
+  waitLost: 'the connection to the ThinkPaper server was lost; it may have stopped, be restarting, or be too busy to answer',
   noDistro: 'Cannot read the WSL distribution name',
   noToken: 'Cannot read a valid local token',
   confirmFail:
@@ -108,36 +133,64 @@ const TEXT_EN: Record<TextKey, string> = {
     'The user has not chosen yet (the card stays at the top of the tablet). Stop this turn here and wait: do not choose for the user, and do not touch this file yet; when the user chooses, it arrives as a new message ([ThinkPaper: answer]), and then call ink_edit again with mode as the message says.',
   editFail: 'No choice received from the user ({error}). {pending}',
   pluginError: 'The inkpad plugin hit an error and did not finish this operation',
-  replyDeny: 'Not written: {error}',
+  replyDeny:
+    'Not written; nothing from this call went onto the page: {error} Fix what went wrong and write again; if that does not work, put the answer in the session.',
+  replyUnsure: 'Not sure how far this write-back got: {error}',
+  replyCheck:
+    'First use ink_snapshot or ink_scan to see whether it is on the page, and write again only if it is not; do not just resend the same call.',
   replyLater: ' (ThinkPaper is not open on the tablet now; this will appear the next time that page is opened)',
   replyDone: 'Written to ThinkPaper: {page}, {count} item(s){later}{notes}',
   noPath: 'path is missing',
-  showDeny: 'Not pushed: {error}',
+  showDeny:
+    'Not pushed; no page was added on the tablet: {error} Fix it and push again; if that does not work, tell the user in the session.',
+  showUnsure: 'Not sure how far this push got: {error}',
+  showCheck:
+    'First ask the user whether the page showed up in the pushed notebook on the tablet, and push again only if it did not; do not just resend the same call.',
   showDefaultBook: 'Pushed',
   tabletPrompt: 'a notice will pop up on the tablet',
   showLaterOffline: 'ThinkPaper is not open on the tablet now; once it is opened, the page is in the "{book}" notebook',
   showDone: 'Pushed to the tablet: "{title}" ("{book}", page {page}); {later}. After the user marks it up, it comes back as a [ThinkPaper] message.',
-  importDeny: 'Not imported: {error}',
+  importDeny:
+    'Not imported; the notebooks on the tablet did not change: {error} Fix it and import again; if that does not work, tell the user in the session.',
+  importUnsure: 'Not sure how far this import got: {error}',
+  importCheck:
+    'First ask the user whether the notebook list at the top left of the tablet has this notebook in its new version, then decide whether to import again; do not just resend the same call.',
   importLaterOffline: 'ThinkPaper is not open on the tablet now; once it is opened, the notebook is in the notebook list at the top left',
   importUpdated:
     'Updated "{title}" in place ({pages} pages; the user\'s handwriting is kept): {updated}. On the tablet, changed pages show where the changes are, and can be compared with the old version.{remind}',
   importDone: 'Imported: "{title}", {pages} pages; {later}.',
-  fetchDeny: 'Could not get it: {error}',
+  fetchDeny:
+    'Could not get it: {error} You can try again in a moment; if that does not work, tell the user in the session that you could not see it.',
+  fetchUnsure: 'Could not get it, and not sure how far it got: {error}',
+  fetchCheck:
+    'Getting pages changes nothing on the page, so you can try again in a moment (ink_scan may already have marked the pages as seen, so leave out only_new next time); if that does not work, tell the user in the session that you could not see it.',
   noQuestions: 'questions is missing',
-  confirmDeny: 'Could not ask: {error}',
+  confirmDeny:
+    'Could not ask; the confirmation card was not sent: {error} You can ask again with a group number as anchor, or just ask the user in the session.',
+  confirmUnsure: 'Not sure whether the confirmation card was sent: {error}',
+  confirmCheck:
+    'First ask the user in the session whether this card showed up on the tablet: if it did, wait for the answer on the card; if not, ask again; do not just resend the same call.',
   confirmOffline:
     'ThinkPaper is not open on the tablet now: the confirmation card stays on that page, and the answer will arrive as a new message after the user opens it. Where an important reading is in dispute, wait for the answer before answering. Elsewhere, go on with your own understanding, and mark in your reply which parts are guesses.',
   askNeedOne: 'Give question (one sentence for the user to answer) or result (a result that does not fit on the page)',
   askOnlyOne: 'Give only one of question and result: a question and a result go on two separate cards',
   askTooMany: 'options can have at most 4 items',
-  askDeny: 'Not sent: {error}',
+  askDeny:
+    'Not sent; the card did not go out: {error} Ask the user in the session instead; if it was a result, write it directly in the session.',
+  askUnsure: 'Not sure whether the card was sent: {error}',
+  askCheck:
+    'First ask the user in the session whether this card showed up on the tablet: if it did, wait for the answer on the card; if not, ask in the session instead; do not just resend the same call.',
   askOfflineQuestion: 'ThinkPaper is not open on the tablet now, so the card was not sent: ask the user in the session instead.',
   askOfflineResult: 'ThinkPaper is not open on the tablet now, so the card was not sent: write the result directly in the session.',
   askResultShown: 'The result card is showing at the top of the tablet, and it disappears when the user taps Got it after reading. No need to wait.',
   editNoPath: 'path is missing (the original file to edit)',
   editBadMode:
     'mode can only be overwrite (overwrite the original file) or saveas (save a copy); if you do not know which one the user wants, leave it out and ask on the tablet',
-  editDeny: 'Not done: {error}',
+  editDeny:
+    'Not done; the original file was not touched: {error} Do not change this file yet; if you can fix the problem, call ink_edit again, otherwise tell the user it was not done.',
+  editUnsure: 'Not sure how far this got (a backup may already have been made, or a copy saved): {error}',
+  editCheck:
+    'Do not change this file yet, and do not just call ink_edit again the same way; tell the user what happened and ask what to do.',
   inkStopped: 'The ThinkPaper server has stopped. To use it again, type /ink.',
   inkNotRunning: 'The ThinkPaper server was not running in the first place.',
   inkWslDown: 'Not connected to ThinkPaper. Start the server on Windows first, and check the local token file path in the plugin.',
@@ -206,7 +259,13 @@ const SCAN_DEPTH = 4
 const SCAN_MAX_DIRS = 400
 
 type Engine = EngineInterface
-type Reply = { ok: true; data: Record<string, unknown> } | { ok: false; error: string }
+// 没成时（2026-12-15「工具回话说清楚」）：kind 'down' 请求没发出去（连不上，服务也 ping 不通）；'timeout' 发出去了、等到限时还没回话
+// （服务可能还在做，也可能做完了；不算服务没运行）；'odd' 回话不是 JSON、HTTP 报错里没有 error、或连接断了而服务还在；
+// 没有 kind：服务回了整句报错，unsure 是服务说不准这次做到哪一步。waited：超时时的限时（毫秒）。error 是给 AI 的一句，不带宿主的原文
+type Fail = { ok: false; error: string; kind?: 'down' | 'timeout' | 'odd'; unsure?: boolean; waited?: number }
+type Reply = { ok: true; data: Record<string, unknown> } | Fail
+// $.http.fetch 不给 timeoutMs 时的限时（毫秒）
+const FETCH_LIMIT_MS = 30000
 
 // 本会话的连接状态（模块重载时清空，session.start 会重新填）
 const ctx = {
@@ -245,6 +304,7 @@ const ctx = {
   scanning: false,
   written: new Set<string>(), // 这一轮 Write 写过的文件（可能在项目文件夹之外）
   delivered: new Set<string>(), // 已经交进对话（或正在交）的投递编号：服务没收到确认、再给一次时不重复交
+  entered: new Set<string>(), // 其中真的进了对话的（正忙、还排着的不算）：服务再给一次时补一句「收到」
   turnActive: false, // 主对话这一轮还没结束（投递要排队）
   current: '', // 这一轮是在回哪次投递（turn.start 的文字里带着 submission 编号）
   reported: new Set<string>(), // 这一轮已经报过的进展
@@ -315,10 +375,43 @@ async function readToken($: Engine) {
   }
 }
 
+// 插件自己量时间（超时按量出来的时长认，不看宿主报错的字：宿主超时报什么没有写明）
+async function nowMs($: Engine): Promise<number> {
+  try {
+    return await $.clock.now()
+  } catch {
+    return Date.now()
+  }
+}
+
+// 原文（宿主的异常、看不懂的回话）只进调试日志，不给 AI；WSL 时不记（宿主的异常可能带着请求头里的令牌）
+function logRaw($: Engine, path: string, what: string) {
+  if (ctx.distro) return
+  try {
+    $.ui.log(`inkpad：${path} 没成：${what.slice(0, 300)}`, { to: 'debug' })
+  } catch {
+    // 记不了就算了
+  }
+}
+
+// POST 的请求被拒了、又没到限时：服务还 ping 得通，就不是「没在运行」，这次做到哪一步说不准
+async function stillUp($: Engine): Promise<boolean> {
+  try {
+    const headers: Record<string, string> = ctx.distro ? { 'X-Bridge-Token': ctx.token } : {}
+    const r = await $.http.fetch(ctx.base + '/bridge/ping', { method: 'GET', headers, timeoutMs: 2000 })
+    return r.ok && (JSON.parse(r.text || '{}') as Record<string, unknown>).app === 'inkthink'
+  } catch {
+    return false
+  }
+}
+
 async function call($: Engine, method: 'GET' | 'POST', path: string, body?: unknown, timeoutMs?: number): Promise<Reply> {
   const headers: Record<string, string> = body === undefined ? {} : { 'Content-Type': 'application/json' }
-  const send = () => {
+  const limit = timeoutMs ?? FETCH_LIMIT_MS
+  let sentAt = -1
+  const send = async () => {
     if (ctx.distro) headers['X-Bridge-Token'] = ctx.token
+    sentAt = await nowMs($)
     return $.http.fetch(ctx.base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), ...(timeoutMs ? { timeoutMs } : {}) })
   }
   try {
@@ -337,22 +430,66 @@ async function call($: Engine, method: 'GET' | 'POST', path: string, body?: unkn
       r = await send()
     }
     let data: Record<string, unknown> = {}
+    let parsed = true
     try {
-      data = r.text ? (JSON.parse(r.text) as Record<string, unknown>) : {}
+      const v: unknown = r.text ? JSON.parse(r.text) : {}
+      if (v && typeof v === 'object' && !Array.isArray(v)) data = v as Record<string, unknown>
+      else parsed = false
     } catch {
-      data = {}
+      parsed = false
     }
     if (ctx.distro) {
       if (typeof data.submissionsDir === 'string') ctx.windowsDataDir = data.submissionsDir.replace(/[\\/]submissions[\\/]*$/i, '')
       data = translateReply(data, ctx.windowsDataDir, ctx.distro) as Record<string, unknown>
     }
-    if (r.ok) return { ok: true, data }
-    return { ok: false, error: String(data.error ?? `HTTP ${r.status}`) }
+    if (r.ok && parsed) return { ok: true, data }
+    if (!r.ok && typeof data.error === 'string' && data.error.trim()) return { ok: false, error: data.error, unsure: data.unsure === true }
+    // 回的不是 JSON、HTTP 报错里没有 error：原文只进日志
+    logRaw($, path, `HTTP ${r.status}：${r.text ?? ''}`)
+    return { ok: false, error: say('badReply'), kind: 'odd' }
   } catch (err) {
-    // 宿主的异常可能带着请求头；WSL 连接错误只报告配置位置。
-    if (ctx.distro) return { ok: false, error: say('callWsl') }
-    return { ok: false, error: say('callFail', { base: ctx.base, err: String(err) }) }
+    // 宿主的异常可能带着请求头：原文不给 AI（WSL 时也不记日志）
+    const waited = sentAt < 0 ? 0 : (await nowMs($)) - sentAt
+    if (sentAt >= 0 && waited >= limit - Math.min(1000, limit / 10)) {
+      // WSL：Windows 防火墙挡住网关时也是等满限时才报错；这时服务 ping 不通，照旧说连不上 Windows 上的服务
+      if (ctx.distro && !(await stillUp($))) return { ok: false, error: say('callWsl'), kind: 'down' }
+      logRaw($, path, `等了 ${waited} 毫秒：${String(err)}`)
+      return { ok: false, error: say('timeout', { n: Math.max(1, Math.round(limit / 1000)) }), kind: 'timeout', waited: limit }
+    }
+    if (sentAt >= 0 && method === 'POST' && (await stillUp($))) {
+      logRaw($, path, String(err))
+      return { ok: false, error: say('badReply'), kind: 'odd' }
+    }
+    // WSL 连接错误只报告配置位置
+    return { ok: false, error: ctx.distro ? say('callWsl') : say('callFail'), kind: 'down' }
   }
+}
+
+// 服务那句报错句末没有标点时补一个（中文「。」、英文「.」），后面好接下一步（同 mcp_server.full_stop）
+function fullStop(text: string, lang: Lang): string {
+  const t = text.trimEnd()
+  return !t || '。！？.!?'.includes(t.slice(-1)) ? t : t + (lang === 'en' ? '.' : '。')
+}
+
+// 这次没办成时给 AI 的那句（2026-12-15；同 mcp_server.Tools.failed、agybridge mcp.failed）：服务的整句、没带 unsure：xDeny；
+// 带 unsure、回话不对：xUnsure + xCheck；超时：timeout + xCheck；连不上：callFail（WSL 是 callWsl）
+type FailTool = 'reply' | 'show' | 'import' | 'fetch' | 'confirm' | 'ask' | 'edit'
+function failSay(r: Fail, tool: FailTool): string {
+  const lang = ctx.lang || ctx.aiLang
+  const both = (a: string, b: string) => (lang === 'en' ? `${a} ${b}` : a + b)
+  const check = say(`${tool}Check` as TextKey, {}, lang)
+  if (r.kind === 'down') return r.error
+  if (r.kind === 'timeout') return both(say('timeout', { n: Math.max(1, Math.round((r.waited ?? FETCH_LIMIT_MS) / 1000)) }, lang), check)
+  if (r.kind === 'odd' || r.unsure) {
+    const why = r.kind === 'odd' ? say('badReply', {}, lang) : fullStop(r.error, lang)
+    return both(say(`${tool}Unsure` as TextKey, { error: why }, lang), check)
+  }
+  return say(`${tool}Deny` as TextKey, { error: fullStop(r.error, lang) }, lang)
+}
+
+// 等卡片回答的那几次没成：服务的整句照给（去掉句末的标点，confirmFail 这几句自己接「。」）；连不上、超时、回话不对的只说连接断了（不给原文）
+function waitError(r: Fail): string {
+  return r.kind ? say('waitLost') : r.error.trimEnd().replace(/[。！？.!?]$/, '')
 }
 
 async function setStatus($: Engine, patch: Partial<InkpadStatus>) {
@@ -500,7 +637,10 @@ async function tick($: Engine) {
       return
     }
     const sub = r.data.submission as { id: string; text: string } | undefined
-    if (sub && !ctx.delivered.has(sub.id)) {
+    if (sub && ctx.entered.has(sub.id)) {
+      // 早已交进对话、服务又给一次：上次那句「收到」丢了。只补一次，不再交一遍（不补的话平板上一直写着「已发送」）
+      await call($, 'POST', '/bridge/ack', { sid: ctx.sid, id: sub.id })
+    } else if (sub && !ctx.delivered.has(sub.id)) {
       ctx.delivered.add(sub.id)
       await setStatus($, { lastSubmission: Date.now() })
       $.ui.toast('收到草稿纸上的输入')
@@ -591,6 +731,7 @@ async function deliver($: Engine, sub: { id: string; text: string }) {
   if (ctx.turnActive) void progress($, sub.id, 'queued') // 对话正忙：排到这一轮结束
   await $.prompt
     .submit({ text: sub.text, asUser: true })
+    .then(() => { ctx.entered.add(sub.id) })
     .then(() => call($, 'POST', '/bridge/ack', { sid: ctx.sid, id: sub.id }))
     .catch(() => ctx.delivered.delete(sub.id))
 }
@@ -600,7 +741,12 @@ async function waitConfirm($: Engine, id: string): Promise<string> {
   // 共等约 45 秒（25 + 20）：这一轮不久卡着；最后一次还没答，之后的回答作为新消息送进对话
   for (let k = 0; k < 2; k++) {
     const r = await call($, 'POST', '/bridge/confirm-wait', { id, wait: k ? 20 : 25, last: k === 1 })
-    if (!r.ok) return say('confirmFail', { error: r.error })
+    if (!r.ok) {
+      // 这一次断了：补问一次、记下「不等了」。这中间用户答了就当场拿到；之后答的照样作为新消息送来（以前哪儿都不去）
+      const again = await call($, 'POST', '/bridge/confirm-wait', { id, wait: 0, last: true, recover: true })
+      if (again.ok && typeof again.data.text === 'string') return again.data.text
+      return say('confirmFail', { error: waitError(r) })
+    }
     if (typeof r.data.text === 'string') return r.data.text
   }
   return say('confirmLate')
@@ -615,9 +761,9 @@ async function waitAsk($: Engine, id: string): Promise<string> {
     const r = await call($, 'POST', '/bridge/ask-wait', { id, wait: ASK_WAITS[k], last })
     if (!r.ok) {
       // 中途出错：记一下「不等了」，用户之后的回答照样作为新消息送来（服务也连不上时，卡片记在服务的文件里，重启后同样送来）
-      const again = last ? null : await call($, 'POST', '/bridge/ask-wait', { id, wait: 0, last: true })
-      if (again?.ok && typeof again.data.text === 'string') return again.data.text
-      return say('askFail', { error: r.error, pending: say('askPending') })
+      const again = await call($, 'POST', '/bridge/ask-wait', { id, wait: 0, last: true, recover: true })
+      if (again.ok && typeof again.data.text === 'string') return again.data.text
+      return say('askFail', { error: waitError(r), pending: say('askPending') })
     }
     if (typeof r.data.text === 'string') return r.data.text
   }
@@ -634,7 +780,7 @@ async function waitEdit($: Engine, id: string): Promise<string> {
     if (!r.ok) {
       const again = last ? null : await call($, 'POST', '/bridge/edit-wait', { id, wait: 0, last: true })
       if (again?.ok && typeof again.data.text === 'string') return again.data.text
-      return say('editFail', { error: r.error, pending: say('editPending') })
+      return say('editFail', { error: waitError(r), pending: say('editPending') })
     }
     if (typeof r.data.text !== 'string') continue
     if (!r.data.pending) return r.data.text // 选了（已备份或另存好）、忽略了、或卡片撤下了
@@ -815,7 +961,7 @@ export const register: Register = (on, options) => {
         ? args.items.map((it: any) => (it && it.type === 'figure' && typeof it.path === 'string' ? { ...it, path: absPath(it.path) } : it))
         : [],
     })
-    if (!r.ok) return { deny: say('replyDeny', { error: r.error }) }
+    if (!r.ok) return { deny: failSay(r, 'reply') }
     const later = r.data.tabletOnline ? '' : say('replyLater')
     // 服务把关时查出来的（短批注写长了收成圈号、缺理由的批改符号退回、还缺哪几组的读法……）：原样接在后面，一条一行
     const notes = Array.isArray(r.data.notes) ? r.data.notes.filter((s): s is string => typeof s === 'string' && s !== '') : []
@@ -832,7 +978,7 @@ export const register: Register = (on, options) => {
       page: typeof args.page === 'number' ? args.page : undefined,
       title: typeof args.title === 'string' ? args.title : undefined,
     })
-    if (!r.ok) return { deny: say('showDeny', { error: r.error }) }
+    if (!r.ok) return { deny: failSay(r, 'show') }
     // 推到这个对话所在项目文件夹自己的那本（服务回本子名 nbTitle；2026-11-17 起不再是一本公用的）
     const book = typeof r.data.nbTitle === 'string' && r.data.nbTitle ? r.data.nbTitle : say('showDefaultBook')
     const later = r.data.tabletOnline ? say('tabletPrompt') : say('showLaterOffline', { book })
@@ -852,7 +998,7 @@ export const register: Register = (on, options) => {
       replace: typeof args.replace === 'string' && args.replace ? args.replace : undefined,
       as_new: args.as_new === true,
     })
-    if (!r.ok) return { deny: say('importDeny', { error: r.error }) }
+    if (!r.ok) return { deny: failSay(r, 'import') }
     const later = r.data.tabletOnline ? say('tabletPrompt') : say('importLaterOffline')
     if (typeof r.data.updated === 'string') {
       // 原文件在上次导入之后改过、留底里却没有记录（多半是没先调 ink_edit）：服务给一句提醒，接在后面（不拦）
@@ -865,7 +1011,7 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: TOOL_SNAPSHOT }, async $ => {
     await ensureStarted($).catch(() => undefined)
     const r = await call($, 'POST', '/bridge/snapshot', { sid: ctx.sid, wait: 15 })
-    if (!r.ok) return { deny: say('fetchDeny', { error: r.error }) }
+    if (!r.ok) return { deny: failSay(r, 'fetch') }
     return { result: String(r.data.text) }
   }).catch(($, e, next) => (next.called ? next(e) : { deny: say('pluginError') }))
 
@@ -879,7 +1025,7 @@ export const register: Register = (on, options) => {
       only_new: args.only_new === true,
       region: Array.isArray(args.region) && args.region.length === 2 ? args.region : undefined,
     })
-    if (!r.ok) return { deny: say('fetchDeny', { error: r.error }) }
+    if (!r.ok) return { deny: failSay(r, 'fetch') }
     return { result: String(r.data.text) }
   }).catch(($, e, next) => (next.called ? next(e) : { deny: say('pluginError') }))
 
@@ -893,14 +1039,18 @@ export const register: Register = (on, options) => {
       page: typeof args.page === 'number' ? args.page : undefined,
       questions: args.questions,
     })
-    if (!r.ok) return { deny: say('confirmDeny', { error: r.error }) }
+    if (!r.ok) return { deny: failSay(r, 'confirm') }
     const id = String(r.data.id)
+    // 服务的 note（哪几处没放上卡片、哪几处的框裁过、回答怎么对题；已按对话语言）：不管下面走哪条路，都放在最前面（2026-12-15）
+    const note = typeof r.data.note === 'string' ? r.data.note.trim() : ''
+    const noted = (text: string) => (note ? `${note}\n${text}` : text)
     if (!r.data.tabletOnline) {
-      await call($, 'POST', '/bridge/confirm-wait', { id, wait: 0, last: true })
-      return { result: say('confirmOffline') }
+      const w = await call($, 'POST', '/bridge/confirm-wait', { id, wait: 0, last: true }) // 只记一下「不等了」，没成也不改口
+      if (w.ok && typeof w.data.text === 'string') return { result: noted(w.data.text) } // 用户恰好这时答了：回答只在这句回话里
+      return { result: noted(say('confirmOffline')) }
     }
     $.ui.toast('在平板上确认字迹')
-    return { result: await waitConfirm($, id) }
+    return { result: noted(await waitConfirm($, id)) }
   }).catch(($, e, next) => (next.called ? next(e) : { deny: say('pluginError') }))
 
   // 问话卡片：问题等约一分半（没答就停手等着，之后的回答作为新消息送来）；结果发出去就返回；平板不在线马上改在对话里
@@ -917,7 +1067,7 @@ export const register: Register = (on, options) => {
       sid: ctx.sid,
       ...(question ? { question, options, handwrite: args.handwrite !== false } : { result }),
     })
-    if (!r.ok) return { deny: say('askDeny', { error: r.error }) }
+    if (!r.ok) return { deny: failSay(r, 'ask') }
     if (r.data.offline) {
       return { result: question ? say('askOfflineQuestion') : say('askOfflineResult') }
     }
@@ -937,7 +1087,7 @@ export const register: Register = (on, options) => {
       return { deny: say('editBadMode') }
     }
     const r = await call($, 'POST', '/bridge/edit', { sid: ctx.sid, path: absPath(args.path), ...(mode ? { mode } : {}) })
-    if (!r.ok) return { deny: say('editDeny', { error: r.error }) }
+    if (!r.ok) return { deny: failSay(r, 'edit') }
     if (typeof r.data.ask === 'string' && r.data.ask) {
       $.ui.toast('在平板上选覆盖还是另存')
       return { result: await waitEdit($, r.data.ask) }

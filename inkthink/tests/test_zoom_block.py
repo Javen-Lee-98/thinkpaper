@@ -180,13 +180,17 @@ class ZoomSubmissionTest(unittest.TestCase):
     def test_replay_counts_zoom_once_and_accepts_old_manifest(self):
         q = glyph("q", 2000, 3000, 3000, 25, True)
         meta, _, directory = self.send([self.old, q])
-        strokes = {s["id"]: s for s in self.old + q}
-        current = replay.replay(directory, strokes)
+        data = self.app.data.resolve()  # tools/replay.py 照服务的拼法重拼（2026-12-15 改写），放大图按 meta 的 zooms 算
+        current, = replay.collect(data, self.app.books)["recs"]
+        self.assertTrue(current["same"])
+        self.assertEqual([i["kind"] for i in current["images"]].count("放大图"), 1)
         zoom, = meta.pop("zooms")
         (directory / "meta.json").write_text(json.dumps(meta), "utf-8")
-        old = replay.replay(directory, strokes)
-        self.assertEqual(current["new_images"] - old["new_images"], 1)
-        self.assertEqual((current["new_tokens"] - current["new_chars"]) - (old["new_tokens"] - old["new_chars"]),
+        res = replay.collect(data, self.app.books)
+        old, = res["recs"]
+        self.assertFalse(res["errors"])
+        self.assertEqual(len(current["images"]) - len(old["images"]), 1)
+        self.assertEqual(sum(i["tok"] for i in current["images"]) - sum(i["tok"] for i in old["images"]),
                          replay.image_tokens(directory / zoom["file"]))
 
     def test_multi_page_send_shares_fifteen_joins_and_has_no_zoom(self):

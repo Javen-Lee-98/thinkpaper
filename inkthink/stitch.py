@@ -1,12 +1,15 @@
 """空白本子的投递分片。几何编号只看纸面，选哪些图才用这次交给谁、要答哪些组。"""
+import copy
 from math import ceil, floor, hypot, isfinite, sqrt
 from statistics import median
 
 from PIL import Image, ImageDraw
 
 import inksheet
+import locator
 import pages
 import prompt
+import red_runs
 
 
 def bounds(boxes):
@@ -392,6 +395,21 @@ def window_regions(candidates, regions, strokes_by_group, click):
     return result
 
 
+def pending_groups(groups, omit, only=False):
+    """这次还要回答的组：整页交时是还要回答的红笔（prompt.asking），只交圈中的时是圈中的；整组擦掉的、段落表里不留图的（omit）不算。
+    plan 和 W 的「没有局部图的未答红笔」名单（w_reds）都用它。"""
+    return [g for g in groups if g["id"] not in omit and g.get("n", 0) > g.get("erased", 0) and
+            (g.get("inSel") if only else prompt.asking(g))]
+
+
+def w_reds(groups, omit):
+    """W 的「没有局部图的未答红笔」名单从哪些组里列：还要回答的红笔的组号，单独的红勾、一短道线（lone_mark）不算——消息别处写着它们不用答。
+    认完字、交给线程池之前在主线程算；lone_mark 标在拷贝上，不动传进来的组（真的那一次由 server.after_reco 标，判的是同样的组）。"""
+    groups = [dict(g) for g in groups]
+    red_runs.lone_marks(groups)
+    return [g["id"] for g in pending_groups(groups, omit)]
+
+
 def plan(page, groups, mine, crop, since=None, only=False, verdicts=(), click=None, omit=frozenset(), keep_detail=frozenset()):
     # 旧投递可能缺截图原点，无法把片框准确画回总览；这时沿用原图和原来的放大图。
     if not mine or not all(isinstance(crop.get(k), (int, float)) for k in ("x0", "y0", "scale")) or crop["scale"] <= 0:
@@ -457,8 +475,7 @@ def plan(page, groups, mine, crop, since=None, only=False, verdicts=(), click=No
             scales[k] = max(scales.get(k, 0), tile["scale"])
     for r in regions:
         del r["keys"], r["core"]
-    pending = [g for g in groups if g["id"] not in omit and g.get("n", 0) > g.get("erased", 0) and
-               (g.get("inSel") if only else prompt.asking(g))]
+    pending = pending_groups(groups, omit, only)
     sheet = []
     for g in pending:
         gid = g["id"]
@@ -492,19 +509,382 @@ def plan(page, groups, mine, crop, since=None, only=False, verdicts=(), click=No
                 overview_only=overview, overview_marks=[k for k in overview if k in marks])
 
 
-def render(plan, directory, crop, page, groups, mine, base_h, bg, verdicts, frames=None):
-    with Image.open(directory / "crop.jpg") as src:
-        width, height = src.size
+# ------------------------------------------------------------------------------------------------ W：按写字窗口挑读图
+# 黑字那批实验（2026-12-16）里的 W 照原样搬来（用户 12-16 提的，点了「照 W 修」）：plan 算的东西照旧用（字帖、总览上的号、
+# tiers、点「AI」那张 window.png 连它的 regions），w_tiles 在这份 plan 上再换一步读图——window.png 以外的局部图整个换成
+# 按写字窗口挑出的读图（没有书写窗口的组退回 split_dense 切出的块）；读图都不标号，render 另画一张定位图 locator.png。
+# 量出来的好处只属于量过的那一版：规则一条都不改。函数名照实验的 wvariant.py、variants.py，方便对照。
+# 规则（照实验 wvariant.py 开头那几条，消息、对号条那几条不在这里）：
+# - 窗口：这一页可见的笔按 vw 原样分视图（clip 取整、s 取两位），按第一笔的时刻依次和已有窗口的关键帧比，倍数差 ≤ S_RATIO、
+#   并完面积 ≤ 关键帧 GROW 倍才并（不串）。组按多数笔归窗口（平了归最后一笔的）。
+# - 每个窗口画的范围 = 窗口外框扩到包住归它的组；倍数 = 窗口里各笔 s 的中位，封顶 MAX_EDGE / 长边，不设下限。
+# - 一组算被盖住：归这个窗口，或整组落在窗口画的范围里、按这个窗口的倍数字高 ≥ TARGET_PX 像素。
+# - 要盖的组：新写的黑字（先）、还没读法的（调用方给，不限条数）和新写的红笔（后）。
+# - 没有 vw 的要盖的组：退回 split_dense 切出的块，盖住的只算块里没 vw 的组。
+# - 贪心：每次挑盖住「还没盖到的新写黑字」最多的，平了挑「还没盖到的没读法 + 新写红笔」最多的，再平挑盖得多的、先出的；
+#   一组要盖的都盖不到就停。张数 ≤ 这份 plan 跑 split_dense 后 window.png 以外的图的张数。
+# - window.png 照留、不算在张数里，也不收走读图。
+# - 写字窗口读图的组单只算整组在图里的；被框边切开的组号标在定位图上（定位图的范围扩到整个包住它们）。
+# - 定位图：范围 = 各读图的框并起来，再扩到包住被切开的组；这个范围里整组在内的组都标，号按「读图上的组和被切开的组在前、
+#   别的在后」占位置，各自按组号。
+
+S_RATIO = 1.25
+GROW = 1.5
+TARGET_PX = 36
+MAX_EDGE = 1600
+LOCATOR = "locator.png"
+LOCATOR_MAX_EDGE = 2576  # 和图的长边上限一样
+
+
+def num(gid):
+    return int(str(gid)[1:])
+
+
+def inter(a, b):
+    return [max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])]
+
+
+def view_key(vw):
+    if not window_spec(vw):
+        return None
+    return tuple(int(round(v)) for v in vw["clip"]), round(vw["s"], 2)
+
+
+def cluster(views):
+    """views：按第一笔时刻排好的视图键。返回 (窗口列表, 视图键 → 窗口号)。和关键帧比，不和越并越大的外框比。"""
+    wins, where = [], {}
+    for key in views:
+        clip, s = list(key[0]), key[1]
+        best = None
+        for i, w in enumerate(wins):
+            ss = w["s_all"] + [s]
+            if max(ss) / min(ss) > S_RATIO:
+                continue
+            if area(pages.union(w["clip"], clip)) > GROW * area(w["seed"]):
+                continue
+            iou = area(inter(w["seed"], clip)) / area(pages.union(w["seed"], clip))
+            if best is None or iou > best[0]:
+                best = (iou, i)
+        if best:
+            w = wins[best[1]]
+            w["clip"] = pages.union(w["clip"], clip)
+            w["s_all"].append(s)
+            where[key] = best[1]
+        else:
+            wins.append(dict(seed=clip, clip=clip, s_all=[s]))
+            where[key] = len(wins) - 1
+    return wins, where
+
+
+def writing_windows(page, mine):
+    """可见的笔归成窗口；组按多数笔归窗口。返回 (窗口列表, 每个窗口各笔的 s, 组 → 窗口号)。"""
+    live = [s for s in pages.ink(page) if s.get("pts") and not s.get("erasedAt")]
+    first = {}
+    for s in live:
+        key = view_key(s.get("vw"))
+        if key is not None:
+            first[key] = min(first.get(key, s["t0"]), s["t0"])
+    wins, where = cluster(sorted(first, key=lambda k: (first[k], k)))
+    s_by = {}
+    for s in live:
+        key = view_key(s.get("vw"))
+        if key is not None:
+            s_by.setdefault(where[key], []).append(key[1])
+    home = {}
+    for k, ss in mine.items():
+        tally, last = {}, None
+        for s in sorted(ss, key=lambda s: (s.get("t0", 0), str(s.get("id")))):
+            key = view_key(s.get("vw"))
+            if key is None or key not in where:
+                continue
+            tally[where[key]] = tally.get(where[key], 0) + 1
+            last = where[key]
+        if tally:
+            top = max(tally.values())
+            home[k] = last if tally[last] == top else max(w for w, n in tally.items() if n == top)
+    return wins, s_by, home
+
+
+def _block(keys, boxes, heights, h, pad):
+    core = bounds(boxes[k] for k in keys)
+    clip = padded(core, pad)
+    hb = block_height(keys, heights, h)
+    s = local_scale(clip, hb)
+    return dict(keys=list(keys), core=core, clip=clip, hb=hb, scale=s, char=hb * s)
+
+
+def c1_blocks(keys, boxes, heights, h, pad=None):
+    """整组归一块：把 keys 分成几块，每块框 = 块里各组外框的并集 + pad，字高 = block_height × local_scale 到 TARGET_PX 为止。
+    每次沿横或竖、按组中心的次序找一刀（两边都是整组），取两块里字高较小的那块最大的那刀（并列取两块框重叠最小、
+    组数最匀的）；哪一刀都不让较小的那块变大时，把外框最大的一组单拿出来（长线、大图形）。返回块的列表；
+    单独一组还不到 TARGET_PX 的块也收下（stuck=True）。"""
+    pad = max(.8 * h, 48) if pad is None else pad
+    out = []
+
+    def overlap(a, b):
+        return area([max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])])
+
+    def rec(ks):
+        b = _block(ks, boxes, heights, h, pad)
+        if b["char"] >= TARGET_PX or len(ks) == 1:
+            b["stuck"] = b["char"] < TARGET_PX
+            out.append(b)
+            return
+        best = None
+        for axis in (0, 1):
+            order = sorted(ks, key=lambda k: ((boxes[k][axis] + boxes[k][axis + 2]) / 2, num(k)))
+            for i in range(1, len(order)):
+                left, right = _block(order[:i], boxes, heights, h, pad), _block(order[i:], boxes, heights, h, pad)
+                score = (min(left["char"], right["char"]), -overlap(left["clip"], right["clip"]), -abs(2 * i - len(order)),
+                         -axis)
+                if best is None or score > best[0]:
+                    best = (score, order[:i], order[i:])
+        if best[0][0] > b["char"] + 1e-9:
+            rec(best[1])
+            rec(best[2])
+            return
+        big = max(ks, key=lambda k: (span(boxes[k]), -num(k)))
+        rest = [k for k in ks if k != big]
+        rec([big])
+        rec(rest)
+
+    rec(list(keys))
+    return out
+
+
+def split_dense(p, page, groups, mine):
+    """plan 的局部图里字不到 TARGET_PX 的，换成 c1_blocks 切出的块；别的图（窗口图、够大的局部图）不动；局部图按次序重编 local-N。
+    就地改 p。W 只在 plan 的深拷贝上用它：定张数上限、给没有 vw 的组出退回的块。"""
+    h = p["height"]
+    boxes, heights = {}, {}
+    for k, ss in mine.items():
+        bs = [pages.stroke_box(s) for s in ss]
+        boxes[k] = bounds(bs)
+        heights[k] = inksheet.character_height(ss, bs)
+    tiles = []
+    for t in p["tiles"]:
+        if t["file"] == "window.png":
+            tiles.append(t)
+            continue
+        keys = [k for k in t["groups"] if k in mine]
+        hb = block_height(keys, heights, h)
+        if hb * t["scale"] >= TARGET_PX or not keys:
+            tiles.append(t)
+            continue
+        blocks = c1_blocks(keys, boxes, heights, h)
+        blocks.sort(key=lambda b: (floor(b["core"][1] / (3 * h)), b["core"][0], b["core"][1]))
+        for i, b in enumerate(blocks, 1):
+            # 块继承母图在总览上的身份（regions 原样）。cut：从哪张切的、第几块；ink：母图是写字窗口图（整片都画）的，
+            # 块框里的笔全画（render 照它），普通片切出来的只画本块的组
+            tiles.append(dict(regions=list(t["regions"]), clip=list(b["clip"]), scale=b["scale"],
+                              groups=sorted(b["keys"], key=num),
+                              cut=dict(of=t["file"], part=i, parts=len(blocks), ink="all" if t.get("written") else "own")))
+    k = 0
+    for t in tiles:
+        if t.get("file") != "window.png":
+            k += 1
+            t["file"] = f"local-{k}.png"
+    p["tiles"] = tiles
+
+
+def greedy(cands, prio, cap):
+    """每次挑按 prio 依次数「还没盖到的」最多的候选（平了挑盖得多的、先出的）；一组要盖的都盖不到就停。
+    返回 [(候选号, [这张在每一层新盖到的组])]。"""
+    left = [set(x) for x in prio]
+    out, used = [], set()
+    while len(out) < cap:
+        best = None
+        for idx, c in enumerate(cands):
+            if idx in used:
+                continue
+            got = [c["cover"] & x for x in left]
+            if not any(got):
+                continue
+            key = tuple(len(x) for x in got) + (len(c["cover"]), -idx)
+            if best is None or key > best[0]:
+                best = (key, idx, got)
+        if best is None:
+            break
+        used.add(best[1])
+        out.append((best[1], best[2]))
+        for x in left:
+            x -= cands[best[1]]["cover"]
+    return out
+
+
+def w_tiles(p, page, groups, mine, since, omit, unread, reds=None):
+    """plan → 换过读图的 plan：留下 window.png，别的局部图换成按写字窗口挑出的读图（和退回的块）。
+    since、omit 和交给 plan 的一样；unread：还没读法的组号（调用方按 server.unread_groups 算好，不限条数）。
+    reds：还要回答的红笔的组号（w_reds），调用方在交给线程池之前算好：这里现判的话，主线程同时在给组加 lone_mark，
+    同一次交稿会时对时错。给了就照挑出来的图重算 overview_only、overview_marks（没有整组画在哪张局部图、窗口图里的，
+    其中只是记号的）；不给时两个键照 plan 的（那是按旧局部图算的）。
+    挑到读图时交回一份新的 plan（p 的深拷贝，换掉 tiles，最后加 locator = {file, ranges}，ranges 是读图的文件名；
+    键的先后和以前原地改出来的一样），render 见到 locator 就不给读图标号、另画定位图，画完补全 clip、scale、groups、
+    label_missing。读图的 kind：window（写字窗口）或 block（退回的块）。
+    一张也没挑到（没有要盖的组、张数上限是 0、要盖的组既没窗口也没块盖得到）时交回 p 本身、照旧走：带号的局部图、
+    没有 locator（和套索、快照一样；12-17 带队定，暂定：实验这条路会出错，没量过）。
+    这里不改 p 和它里面的任何东西（2026-12-17 代码整理第二批；以前挑到时原地改 p 再交回它）。"""
+    h = p["height"]
+    boxes, heights = {}, {}
+    for k, ss in mine.items():
+        bs = [pages.stroke_box(s) for s in ss]
+        boxes[k] = bounds(bs)
+        heights[k] = inksheet.character_height(ss, bs)
+    # 张数上限和退回的块：同一份 plan 的深拷贝跑 split_dense
+    split = copy.deepcopy(p)
+    split_dense(split, page, groups, mine)
+    blocks = [t for t in split["tiles"] if t["file"] != "window.png"]
+    cap = len(blocks)
+    # 要盖的组
+    unread = set(unread)
+    stamps = {g["id"]: max(g.get("t1") or g.get("t0") or 0, g.get("erasedAt") or 0) for g in groups if g["id"] in mine}
+    if since is None:
+        newest = max(stamps.values(), default=0)
+        fresh = {k for k, t in stamps.items() if t == newest and t > 0}
+    else:
+        fresh = {k for k, t in stamps.items() if t > since}
+    fresh -= set(omit)
+    red = {g["id"] for g in groups if g.get("red")}
+    new_black = fresh - red
+    other = unread | (fresh & red)
+    targets = new_black | other
+    # 窗口候选
+    wins, s_by, home = writing_windows(page, mine)
+    cands = []
+    for i, w in enumerate(wins):
+        ks = sorted((k for k, hw in home.items() if hw == i), key=num)
+        if not ks:
+            continue
+        draw = pages.union(w["clip"], bounds(boxes[k] for k in ks))
+        scale = min(median(s_by[i]), MAX_EDGE / span(draw))
+        cover = set(ks) | {k for k in mine if contains(draw, boxes[k]) and heights[k] * scale >= TARGET_PX}
+        cands.append(dict(kind="window", clip=draw, scale=scale, home=ks, cover=cover))
+    # 没有 vw 的要盖的组：退回切块
+    novw = targets - set(home)
+    if novw:
+        for t in blocks:
+            cover = {k for k in t["groups"] if k in mine and k not in home}
+            if cover & novw:
+                cands.append(dict(kind="block", tile={k: copy.deepcopy(v) for k, v in t.items() if k != "file"},
+                                  clip=t["clip"], scale=t["scale"], home=[], cover=cover))
+    picked = [cands[idx] for idx, _ in greedy(cands, [new_black, other], cap)]
+    if not picked:
+        return p
+    out = copy.deepcopy(p)  # window.png 那张 tile 也从拷贝里取，不和 p 共用
+    owner = {k: r["id"] for r in out["regions"] for k in r["groups"]}
+    tiles = [t for t in out["tiles"] if t["file"] == "window.png"]
+    for n, c in enumerate(picked, 1):
+        name = f"local-{n}.png"
+        if c["kind"] == "window":
+            clip = list(c["clip"])
+            # 组单只算整组在图里的（被框边切开的组不列；它们的号在定位图上，见 render_locator）
+            gids = sorted((k for k in mine if contains(clip, boxes[k])), key=num)
+            regs = list(dict.fromkeys(owner[k] for k in sorted(c["cover"], key=num) if k in owner))
+            tile = dict(regions=regs, clip=clip, scale=c["scale"], written=list(c["home"]), groups=gids, file=name)
+        else:
+            tile = dict(c["tile"], file=name)
+        tile["kind"] = c["kind"]
+        tiles.append(tile)
+    own_regions(tiles, out["regions"], mine)
+    out["tiles"] = tiles
+    if reds is not None:
+        # 对不上笔迹的组（不在 mine 里）没有外框，也算没有图；记号照 plan 的 marks 分（只看笔，不看组上会变的键）
+        out["overview_only"] = [k for k in reds if k not in boxes or not any(drawn_whole(t, k, boxes[k]) for t in tiles)]
+        out["overview_marks"] = [k for k in out["overview_only"] if k in mine and not any(inksheet.reading_lines(mine[k]))]
+    out["locator"] = dict(file=LOCATOR, ranges=[t["file"] for t in tiles if t["file"] != "window.png"])
+    return out
+
+
+def draws_all(tile):
+    """这张图把框里的笔全画（写字窗口图、window.png、从写字窗口图切出的块），还是只画 tile["groups"] 那几组的笔（False）。
+    render 照它画，w_tiles 照它判一组画没画在图里。"""
+    return bool(tile.get("written")) or tile["file"] == "window.png" or (tile.get("cut") or {}).get("ink") == "all"
+
+
+def drawn_whole(tile, gid, box):
+    """这一组（外框 box）是不是整组画在这张图里：只看框不够，退回的块不画框里别的组的笔。"""
+    return contains(tile["clip"], box) and (draws_all(tile) or gid in tile["groups"])
+
+
+def own_regions(tiles, regions, mine):
+    """退回的块带着母图的全部片（split_dense）。母图是几片合画的、只挑中其中几块时，有的片哪张图上都没画到，
+    总览却给它画实线框（render 见到有图认领就画实线）。所以每一块的片照它自己画了什么重定：母图的片里它画到的（没有手写组的片照留），
+    加上它的组所在的片。画没画到看笔迹真的进没进框，不看外框（折线的外框碰得到框，笔可能全在外面）。只画了连接两片的线的块，
+    一片也不带。哪张图都没画到的片，总览上画虚线框，消息里照虚线框列出。原地改 tiles（w_tiles 自己的拷贝）。"""
+    members = {r["id"]: [k for k in r["groups"] if k in mine] for r in regions}
+    owner = {k: r for r, ks in members.items() for k in ks}
+
+    def inked(k, clip):  # 点一下的笔只有一个点，touches_box 看不到
+        return touches_box(mine[k], clip) or any(len(s["pts"]) == 1 and segment_hits(s["pts"][0], s["pts"][0], clip) for s in mine[k])
+
+    for t in tiles:
+        if t.get("kind") == "block":
+            shown = {k for k in (owner if draws_all(t) else t["groups"]) if k in owner and inked(k, t["clip"])}
+            kept = [r for r in t["regions"] if not members.get(r) or shown & set(members[r])]
+            t["regions"] = list(dict.fromkeys(kept + [owner[k] for k in t["groups"] if k in shown]))
+
+
+def render(plan, directory, crop, page, groups, mine, base_h, bg, verdicts, frames=None, size=None):
+    """按拼接方案画总览图 overview.png、各张局部图（W 时还有定位图）到 directory，交回画过的方案：plan 的深拷贝，
+    补上 label_missing、各 tile 的 label_missing（窗口图还有 groups）、W 的 locator 那几项（键的先后和以前原地改出来的一样）。
+    不改传进来的 plan 和它里面的任何东西（2026-12-17 代码整理第三批；以前原地补），调用方拿交回的换进去（meta["stitch"]）。
+    size：主图（crop.jpg）的像素 (宽, 高)，总览图照它的尺寸画；不给时照旧打开 directory/"crop.jpg" 量
+    （tools/realpage.py 的工人新旧代码都这样调，还有直接调它的测试）。"""
+    plan = copy.deepcopy(plan)
+    if size is None:
+        with Image.open(directory / "crop.jpg") as src:
+            size = src.size
+    width, height = size
     sc = crop["scale"]
     clip = [crop["x0"], crop["y0"], crop.get("x1", crop["x0"]+width/sc), crop.get("y1", crop["y0"]+height/sc)]
     views = [(clip, sc, None)]
+    every = None
     for tile in plan["tiles"]:
         ids = None
-        if not tile.get("written") and tile["file"] != "window.png":
+        if not draws_all(tile):
             ids = frozenset(s.get("id") for k in tile["groups"] for s in mine[k])
+        elif not tile.get("written") and tile["file"] != "window.png":
+            # 写字窗口图切出的块（split_dense）：块框里的笔全画，连擦掉的（照实验，和窗口图一样交给 shared_views 定）
+            if every is None:
+                every = frozenset(s.get("id") for s in pages.ink(page))
+            ids = every
         views.append((tile["clip"], tile["scale"], ids))
     with pages.shared_views(page, base_h, bg, True, views, submission_ink=True) as shared:
+        # 下面两个往 plan 里补东西的，改的都是上面那份拷贝
         _render_images(plan, directory, crop, page, groups, base_h, bg, verdicts, frames, views, (width, height), shared)
+    if plan.get("locator") and any(t["file"] in plan["locator"]["ranges"] for t in plan["tiles"]):
+        render_locator(plan, directory, page, mine, base_h, bg)
+    return plan
+
+
+def render_locator(plan, directory, page, mine, base_h, bg):
+    """W 的定位图（实验 wvariant.w_render 加 variants.apply_c2 画定位图那段）：范围 = 各读图的框并起来，再扩到整个包住被读图
+    框边切开的组；要标的 = 这个范围里整组在内的组，号按「读图上的组和被切开的组在前，别的在后」占位置，各自按组号。
+    画完把 plan["locator"] 记全（file、clip、scale、groups、label_missing、ranges），读图的 label_missing 改成「组单里、
+    在 label_scope 里、定位图上没标上的组」（读图本身不标号）。"""
+    tiles = [t for t in plan["tiles"] if t["file"] in plan["locator"]["ranges"]]
+    scope = set(plan["label_scope"])
+    boxes = {k: bounds([pages.stroke_box(s) for s in ss]) for k, ss in mine.items()}
+    box = None
+    for t in tiles:
+        box = list(t["clip"]) if box is None else pages.union(box, t["clip"])
+    cut = sorted((k for k in scope if k in boxes and any(pages.box_dist(boxes[k], t["clip"]) == 0 for t in tiles)
+                  and not any(contains(t["clip"], boxes[k]) for t in tiles)), key=num)
+    for k in cut:
+        box = pages.union(box, boxes[k])
+    box = list(box)
+    first = {k for t in tiles for k in t["groups"]} | set(cut)
+    order = sorted((k for k in scope if k in boxes and contains(box, boxes[k])), key=lambda k: (k not in first, num(k)))
+    sc = locator.fit_scale(box, LOCATOR_MAX_EDGE)
+    info = locator.draw_locator(page, base_h, bg, box, sc, {k: boxes[k] for k in order}, directory / LOCATOR,
+                                ranges=[(t["file"], t["clip"]) for t in tiles],
+                                ink_ids=frozenset(s.get("id") for k in order for s in mine[k]), blank=True,
+                                range_colors=locator.RANGE_COLORS, avoid_ink=True)
+    labeled = set(info["labeled"])
+    plan["locator"] = dict(file=LOCATOR, clip=box, scale=sc, groups=sorted(order, key=num),
+                           label_missing=list(info["missing"]), ranges=[t["file"] for t in tiles])
+    for t in tiles:
+        t["label_missing"] = [k for k in t["groups"] if k in scope and k not in labeled]
 
 
 def _render_images(plan, directory, crop, page, groups, base_h, bg, verdicts, frames, views, size, shared):
@@ -545,19 +925,31 @@ def _render_images(plan, directory, crop, page, groups, base_h, bg, verdicts, fr
         failed = pages.paint_submission_labels(overview, page, labels + list(frames.values()) + marks, crop)
         plan["label_missing"] = [k for k in plan["label_scope"] if k not in frames and (k not in wanted or k in failed)]
     overview.save(directory / "overview.png")
+    # W 的读图（plan["locator"] 的 ranges）都不标号：号在定位图上（render_locator）。window.png 照旧标号。
+    bare = set((plan.get("locator") or {}).get("ranges") or ())
     for i, tile in enumerate(plan["tiles"], 1):
         clip, scale, ink_ids = views[i]
         if ink_ids is None:
-            render_window(tile, directory, page, groups, base_h, bg, verdicts, True, scope, shared[i])
+            # render_window 交回新的 tile（不改传进去的），换进 plan 里原来那个位置
+            plan["tiles"][i - 1] = render_window(tile, directory, page, groups, base_h, bg, verdicts, True, scope,
+                                                 shared[i], labeled=tile["file"] not in bare)
             continue
         labels = [g for g in groups if g["id"] in scope and g["id"] in tile["groups"]]
         labels += [v for v in verdicts if v.get("bbox") and pages.box_dist(v["bbox"], clip) == 0]
+        if tile["file"] in bare:
+            labels = ()
         tile["label_missing"] = pages.render_page(page, str(directory / tile["file"]), base_h, bg, labels,
                           scale, clip, blank=True, zoom=True, ink_ids=ink_ids, prepared=shared[i])
 
 
-def render_window(tile, directory, page, groups, base_h, bg, verdicts, blank, scope=None, prepared=None, aside=()):
-    # aside：贴着印刷字的组（按主图判的，server.save_submission），这张图上也不标、算没标上。
+def render_window(tile, directory, page, groups, base_h, bg, verdicts, blank, scope=None, prepared=None, aside=(),
+                  labeled=True):
+    """画一张窗口图（tile 的 clip、scale、file）到 directory，交回一份新的 tile：tile 的浅拷贝，没有 groups 时补上、
+    再写 label_missing（键的先后和以前原地改出来的一样）。不改传进来的 tile（2026-12-17 代码整理第三批；以前原地补这两个键），
+    调用方拿交回的换进去（拼接里是 plan["tiles"] 那一格，单页交是 meta["window"]，整本检测是 info["window"]）。
+    aside：贴着印刷字的组（按主图判的，server.save_submission），这张图上也不标、算没标上。
+    labeled=False：W 的写字窗口读图，一个号也不标（号在定位图上）；组单照旧记。"""
+    tile = dict(tile)  # 浅拷贝够：下面只往顶层加键，clip、groups 这些列表不动
     clip, sc = tile["clip"], tile["scale"]
     labels = [g for g in groups if (scope is None or g["id"] in scope) and pages.box_dist(g["bbox"], clip) == 0]
     labels += [v for v in verdicts if v.get("bbox") and pages.box_dist(v["bbox"], clip) == 0]
@@ -565,6 +957,7 @@ def render_window(tile, directory, page, groups, base_h, bg, verdicts, blank, sc
     tile.setdefault("groups", [g["id"] for g in labels if str(g.get("id", "")).startswith("g")])
     # 窗口中邻组的笔也要画，纸边外留白；对齐原点，不能拉伸裁到半页的窗口。
     size = tuple(max(1, min(1600, ceil((clip[i+2] - clip[i]) * sc))) for i in (0, 1))
-    tile["label_missing"] = pages.render_page(page, str(directory / tile["file"]), base_h, bg, labels,
+    tile["label_missing"] = pages.render_page(page, str(directory / tile["file"]), base_h, bg, labels if labeled else (),
                                              sc, clip, blank=blank, zoom=True, pixel_size=size, prepared=prepared,
                                              aside=aside)
+    return tile

@@ -124,10 +124,6 @@
    "value": "【草稿纸快捷通道已完成】\n{result}\n请把以上现状简明回复给用户并结束本轮。",
    "rev": "e7470ae"
   },
-  "agybridge.mcp.ASK_FAILED": {
-   "value": "没发成卡片：{error}",
-   "rev": "e7470ae"
-  },
   "agybridge.mcp.ASK_OFFLINE": {
    "value": "平板现在没打开草稿纸，卡片没发出去：改在对话里问用户。",
    "rev": "e7470ae"
@@ -146,10 +142,6 @@
   },
   "agybridge.mcp.CARD_WAIT_FAILED": {
    "value": "没等到回答（{error}）。{pending}",
-   "rev": "e7470ae"
-  },
-  "agybridge.mcp.CONFIRM_FAILED": {
-   "value": "没发出确认卡片：{error}",
    "rev": "e7470ae"
   },
   "agybridge.mcp.CONFIRM_LATE": {
@@ -176,10 +168,6 @@
    "value": "错误：mode 只能是 overwrite 或 saveas；不确定时不要填。",
    "rev": "e7470ae"
   },
-  "agybridge.mcp.EDIT_FAILED": {
-   "value": "没办成：{error}",
-   "rev": "e7470ae"
-  },
   "agybridge.mcp.EDIT_NO_PATH": {
    "value": "错误：缺少 path（要改的原文件路径）。",
    "rev": "e7470ae"
@@ -202,10 +190,6 @@
   },
   "agybridge.mcp.IMPORT_DONE": {
    "value": "已导入：《{title}》，共 {pages} 页，{later}。",
-   "rev": "e7470ae"
-  },
-  "agybridge.mcp.IMPORT_FAILED": {
-   "value": "没导入成：{error}",
    "rev": "e7470ae"
   },
   "agybridge.mcp.IMPORT_LATER_OFFLINE": {
@@ -244,10 +228,6 @@
    "value": "已写回 {count} 条批注到「{page}」。",
    "rev": "e7470ae"
   },
-  "agybridge.mcp.REPLY_FAILED": {
-   "value": "写回草稿纸失败：{error}",
-   "rev": "e7470ae"
-  },
   "agybridge.mcp.REPLY_NOTE": {
    "value": "服务提醒：{note}",
    "rev": "e7470ae"
@@ -264,16 +244,8 @@
    "value": "结果卡片已经显示在平板顶上，用户看完点「知道了」它就消失；不用等。",
    "rev": "e7470ae"
   },
-  "agybridge.mcp.SCAN_FAILED": {
-   "value": "没取到整本检测结果：{error}",
-   "rev": "e7470ae"
-  },
   "agybridge.mcp.SHOW_DONE": {
    "value": "已推到平板：「{title}」（「{book}」第 {no} 页），{later}。用户圈画后会以【草稿纸】消息发回。",
-   "rev": "e7470ae"
-  },
-  "agybridge.mcp.SHOW_FAILED": {
-   "value": "没推送成：{error}",
    "rev": "e7470ae"
   },
   "agybridge.mcp.SHOW_LATER": {
@@ -282,10 +254,6 @@
   },
   "agybridge.mcp.SHOW_LATER_OFFLINE": {
    "value": "平板现在没打开草稿纸，打开后在「{book}」那本里",
-   "rev": "e7470ae"
-  },
-  "agybridge.mcp.SNAPSHOT_FAILED": {
-   "value": "没取到快照：{error}",
    "rev": "e7470ae"
   },
   "agybridge.mcp.UNKNOWN_METHOD": {
@@ -310,10 +278,6 @@
   },
   "mcp_server.AFTER_WAKE": {
    "value": "\n\n回完这一条就结束这一轮，下次会有新消息叫你来取。",
-   "rev": "e7470ae"
-  },
-  "mcp_server.ASK_FAILED": {
-   "value": "没发成：{error}",
    "rev": "e7470ae"
   },
   "mcp_server.ASK_NEED_ONE": {
@@ -346,10 +310,6 @@
   },
   "mcp_server.CARD_WAKE": {
    "value": "用户答了会有一条新消息叫你调 ink_wait 来取，这一轮停在这里。",
-   "rev": "e7470ae"
-  },
-  "mcp_server.CONFIRM_FAILED": {
-   "value": "没问成：{error}",
    "rev": "e7470ae"
   },
   "mcp_server.CONFIRM_GUESS": {
@@ -416,20 +376,12 @@
    "value": "mode 只能是 overwrite（覆盖原文件）或 saveas（另存一份）；不知道用户要哪种就不填，在平板上问",
    "rev": "e7470ae"
   },
-  "mcp_server.EDIT_FAILED": {
-   "value": "没办成：{error}",
-   "rev": "e7470ae"
-  },
   "mcp_server.EDIT_NO_PATH": {
    "value": "缺少 path（要改的那个原文件）",
    "rev": "e7470ae"
   },
   "mcp_server.EDIT_PENDING": {
    "value": "用户还没选，卡片留在平板顶上。先别动这个文件，收到选择后按那里说的带上 mode 再调一次 ink_edit。",
-   "rev": "e7470ae"
-  },
-  "mcp_server.FETCH_FAILED": {
-   "value": "没取到：{error}",
    "rev": "e7470ae"
   },
   "mcp_server.IMG_ENOUGH": {
@@ -442,10 +394,6 @@
   },
   "mcp_server.IMPORT_DONE": {
    "value": "已导入：《{title}》，共 {pages} 页，{later}。",
-   "rev": "e7470ae"
-  },
-  "mcp_server.IMPORT_FAILED": {
-   "value": "没导入成：{error}",
    "rev": "e7470ae"
   },
   "mcp_server.IMPORT_LATER_OFFLINE": {
@@ -496,10 +444,6 @@
    "value": "已写到草稿纸：{page}，共 {count} 条{later}",
    "rev": "e7470ae"
   },
-  "mcp_server.REPLY_FAILED": {
-   "value": "没写成：{error}",
-   "rev": "e7470ae"
-  },
   "mcp_server.REPLY_LATER": {
    "value": "（平板现在没打开草稿纸，下次打开那一页时会出现）",
    "rev": "e7470ae"
@@ -524,20 +468,12 @@
    "value": "已推到平板：「{title}」（「{book}」第 {no} 页），{later}。用户圈画后点「AI」交回来，用 ink_wait 收。",
    "rev": "e7470ae"
   },
-  "mcp_server.SHOW_FAILED": {
-   "value": "没推送成：{error}",
-   "rev": "e7470ae"
-  },
   "mcp_server.SHOW_LATER": {
    "value": "平板上会弹出提示",
    "rev": "e7470ae"
   },
   "mcp_server.SHOW_LATER_OFFLINE": {
    "value": "平板现在没打开草稿纸，打开后在「{book}」那本里",
-   "rev": "e7470ae"
-  },
-  "mcp_server.STATUS_FAILED": {
-   "value": "没能查到草稿纸的连接状态。",
    "rev": "e7470ae"
   },
   "mcp_server.TABLET_CLOSED": {
@@ -791,8 +727,209 @@
   "mcp_server.LANGUAGE_BAD": {
    "value": "language 只能是 en 或 zh"
   },
+  "server.CONFIRM_BOX_BAD": {
+   "value": "第 {k} 处的 box 不是 4 个有限的数"
+  },
+  "server.CONFIRM_BOX_FLAT": {
+   "value": "第 {k} 处的 box 宽或高是 0"
+  },
+  "server.CONFIRM_BOX_OUT": {
+   "value": "第 {k} 处的 box 整个在纸外"
+  },
+  "server.CONFIRM_BOX_UNUSED": {
+   "value": "第 {k} 处同时给了 anchor 和 box：用的是 anchor（{a}），box 没用上。"
+  },
+  "server.CONFIRM_CLIPPED": {
+   "value": "第 {k} 处的 box 有一部分在纸外，卡片上只截了纸内那块。"
+  },
+  "server.CONFIRM_FRAME_IMAGE": {
+   "value": "box 是按投递 {sub} 的消息里那张图（{name}）的像素算的：宽 {w}、高 {h}，左上角是 0,0"
+  },
+  "server.CONFIRM_FRAME_PAGE": {
+   "value": "box 是按页面坐标算的（没给 submission 时就是平板当前那一页）：这张纸 x 从 {x0} 到 {x1}、y 从 {y0} 到 {y1}"
+  },
+  "server.CONFIRM_FRAME_PICTURE": {
+   "value": "box 是按投递 {sub} 的消息里那张图的像素算的，左上角是 0,0"
+  },
+  "server.CONFIRM_NONE": {
+   "value": "{why}。{frame}，要重给 box 就照这个范围。"
+  },
+  "server.CONFIRM_NOTE_SEP": {
+   "value": ""
+  },
+  "server.CONFIRM_PAIR": {
+   "value": "回答第 {n} 条是你问的第 {k} 处"
+  },
+  "server.CONFIRM_PAIR_SEP": {
+   "value": "，"
+  },
+  "server.CONFIRM_RENUMBER": {
+   "value": "回答里的编号按卡片上剩下的几处重排：{pairs}。"
+  },
+  "server.CONFIRM_SKIPPED": {
+   "value": "这几处没放上卡片：{why}。{frame}。这几处还要问的话，改用笔迹编号 anchor，或者照这个范围重给 box，再问一次。"
+  },
+  "server.CONFIRM_WHY_SEP": {
+   "value": "；"
+  },
   "server.HEAD_REMOVED": {
    "value": "删掉了旧版第 {pages} 页"
+  },
+  "agybridge.mcp.ASK_CHECK": {
+   "value": "先在对话里问用户平板上有没有出现这张卡片：出现了就等他在卡片上答，没出现再改在对话里问，别原样重发。"
+  },
+  "agybridge.mcp.ASK_FAILED": {
+   "value": "没发成，卡片没有发出去：{error}改在对话里问用户；要给的是结果，就直接写在对话里。"
+  },
+  "agybridge.mcp.ASK_UNSURE": {
+   "value": "卡片发没发出去说不准：{error}"
+  },
+  "agybridge.mcp.BAD_REPLY": {
+   "value": "草稿纸服务的回话不完整或看不懂。"
+  },
+  "agybridge.mcp.CONFIRM_CHECK": {
+   "value": "先在对话里问用户平板上有没有出现这张卡片：出现了就等他在卡片上答，没出现再问，别原样重发。"
+  },
+  "agybridge.mcp.CONFIRM_FAILED": {
+   "value": "没问成，确认卡片没有发出去：{error}可以改用笔迹编号 anchor 再问，或者直接在对话里问用户。"
+  },
+  "agybridge.mcp.CONFIRM_UNSURE": {
+   "value": "确认卡片发没发出去说不准：{error}"
+  },
+  "agybridge.mcp.EDIT_CHECK": {
+   "value": "先别改这个文件，也别原样再调一次 ink_edit；把这件事告诉用户，问他怎么办。"
+  },
+  "agybridge.mcp.EDIT_FAILED": {
+   "value": "没办成，原文件没动：{error}先别改这个文件；能改正的改了再调一次 ink_edit，不然告诉用户没办成。"
+  },
+  "agybridge.mcp.EDIT_UNSURE": {
+   "value": "这次做到哪一步说不准（可能已经留了底，或另存了一份）：{error}"
+  },
+  "agybridge.mcp.FETCH_CHECK": {
+   "value": "取页不改纸上的东西，可以过一会儿再取一次（整本检测这次可能已经把页记成看过了，再取时别带 only_new）；取不到就在对话里告诉用户没看到。"
+  },
+  "agybridge.mcp.FETCH_FAILED": {
+   "value": "没取到：{error}可以过一会儿再取一次；取不到就在对话里告诉用户没看到。"
+  },
+  "agybridge.mcp.FETCH_UNSURE": {
+   "value": "没取到，这次做到哪一步说不准：{error}"
+  },
+  "agybridge.mcp.IMPORT_CHECK": {
+   "value": "先问用户平板左上角的本子列表里有没有这本、是不是新的版本，再决定要不要重新导入，别原样重发。"
+  },
+  "agybridge.mcp.IMPORT_FAILED": {
+   "value": "没导入成，平板上的本子没有变：{error}改好再导入一次；导入不成就在对话里告诉用户。"
+  },
+  "agybridge.mcp.IMPORT_UNSURE": {
+   "value": "这次导入做到哪一步说不准：{error}"
+  },
+  "agybridge.mcp.REPLY_CHECK": {
+   "value": "先用 ink_snapshot 或 ink_scan 看纸上写上了没有，确认没写上再写，别原样重发。"
+  },
+  "agybridge.mcp.REPLY_FAILED": {
+   "value": "没写成，这次的东西都没写到纸上：{error}改好出错的地方再写一次；写不成就把回答写在对话里。"
+  },
+  "agybridge.mcp.REPLY_UNSURE": {
+   "value": "这次写回做到哪一步说不准：{error}"
+  },
+  "agybridge.mcp.SERVICE_OFF": {
+   "value": "连不上草稿纸服务，它可能没有在运行：这次什么都没办成。请用户在这个对话里输入 /ink 启动它，启动以后再调一次。"
+  },
+  "agybridge.mcp.SHOW_CHECK": {
+   "value": "先问用户平板上推送的那本里有没有多出这一页，没有再推，别原样重发。"
+  },
+  "agybridge.mcp.SHOW_FAILED": {
+   "value": "没推送成，平板上没有多出这一页：{error}改好再推一次；推不成就在对话里告诉用户。"
+  },
+  "agybridge.mcp.SHOW_UNSURE": {
+   "value": "这次推送做到哪一步说不准：{error}"
+  },
+  "agybridge.mcp.TIMEOUT": {
+   "value": "草稿纸服务在运行，但等了 {n} 秒还没回话：这次可能还在做，也可能已经做完了。"
+  },
+  "agybridge.mcp.WAIT_LOST": {
+   "value": "和草稿纸服务的连接断了，它可能停了、正在重启，或者太忙没回话"
+  },
+  "mcp_server.ASK_CHECK": {
+   "value": "先在对话里问用户平板上有没有出现这张卡片：出现了就等他在卡片上答，没出现再改在对话里问，别原样重发。"
+  },
+  "mcp_server.ASK_FAILED": {
+   "value": "没发成，卡片没有发出去：{error}改在对话里问用户；要给的是结果，就直接写在对话里。"
+  },
+  "mcp_server.ASK_UNSURE": {
+   "value": "卡片发没发出去说不准：{error}"
+  },
+  "mcp_server.BAD_REPLY": {
+   "value": "草稿纸服务的回话不完整或看不懂。"
+  },
+  "mcp_server.CONFIRM_CHECK": {
+   "value": "先在对话里问用户平板上有没有出现这张卡片：出现了就等他在卡片上答，没出现再问，别原样重发。"
+  },
+  "mcp_server.CONFIRM_FAILED": {
+   "value": "没问成，确认卡片没有发出去：{error}可以改用笔迹编号 anchor 再问，或者直接在对话里问用户。"
+  },
+  "mcp_server.CONFIRM_UNSURE": {
+   "value": "确认卡片发没发出去说不准：{error}"
+  },
+  "mcp_server.EDIT_CHECK": {
+   "value": "先别改这个文件，也别原样再调一次 ink_edit；把这件事告诉用户，问他怎么办。"
+  },
+  "mcp_server.EDIT_FAILED": {
+   "value": "没办成，原文件没动：{error}先别改这个文件；能改正的改了再调一次 ink_edit，不然告诉用户没办成。"
+  },
+  "mcp_server.EDIT_UNSURE": {
+   "value": "这次做到哪一步说不准（可能已经留了底，或另存了一份）：{error}"
+  },
+  "mcp_server.FETCH_CHECK": {
+   "value": "取页不改纸上的东西，可以过一会儿再取一次（整本检测这次可能已经把页记成看过了，再取时别带 only_new）；取不到就在对话里告诉用户没看到。"
+  },
+  "mcp_server.FETCH_FAILED": {
+   "value": "没取到：{error}可以过一会儿再取一次；取不到就在对话里告诉用户没看到。"
+  },
+  "mcp_server.FETCH_UNSURE": {
+   "value": "没取到，这次做到哪一步说不准：{error}"
+  },
+  "mcp_server.IMPORT_CHECK": {
+   "value": "先问用户平板左上角的本子列表里有没有这本、是不是新的版本，再决定要不要重新导入，别原样重发。"
+  },
+  "mcp_server.IMPORT_FAILED": {
+   "value": "没导入成，平板上的本子没有变：{error}改好再导入一次；导入不成就在对话里告诉用户。"
+  },
+  "mcp_server.IMPORT_UNSURE": {
+   "value": "这次导入做到哪一步说不准：{error}"
+  },
+  "mcp_server.REPLY_CHECK": {
+   "value": "先用 ink_snapshot 或 ink_scan 看纸上写上了没有，确认没写上再写，别原样重发。"
+  },
+  "mcp_server.REPLY_FAILED": {
+   "value": "没写成，这次的东西都没写到纸上：{error}改好出错的地方再写一次；写不成就把回答写在对话里。"
+  },
+  "mcp_server.REPLY_UNSURE": {
+   "value": "这次写回做到哪一步说不准：{error}"
+  },
+  "mcp_server.SHOW_CHECK": {
+   "value": "先问用户平板上推送的那本里有没有多出这一页，没有再推，别原样重发。"
+  },
+  "mcp_server.SHOW_FAILED": {
+   "value": "没推送成，平板上没有多出这一页：{error}改好再推一次；推不成就在对话里告诉用户。"
+  },
+  "mcp_server.SHOW_UNSURE": {
+   "value": "这次推送做到哪一步说不准：{error}"
+  },
+  "mcp_server.STATUS_FAILED": {
+   "value": "没能查到草稿纸的连接状态。过一会儿再调一次 ink_connect。"
+  },
+  "mcp_server.TIMEOUT": {
+   "value": "草稿纸服务在运行，但等了 {n} 秒还没回话：这次可能还在做，也可能已经做完了。"
+  },
+  "mcp_server.WAIT_LOST": {
+   "value": "和草稿纸服务的连接断了，它可能停了、正在重启，或者太忙没回话"
+  },
+  "server.CONFIRM_GONE": {
+   "value": "你问的字迹（{where}）所在的文档后来更新成了新版，新版里没有那一页了：确认卡片已经撤下，用户没有回答，那一页上的批注也写不上了。这几处按你的理解来，在回复里说明是推测的。"
+  },
+  "server.CONFIRM_GONE_LATE": {
+   "value": "【草稿纸·确认】你之前在草稿纸上问我拿不准的字迹（{where}）：那一页所在的文档后来更新成了新版，新版里没有那一页了，确认卡片已经撤下，我没有回答，那一页上的批注也写不上了。"
   }
  }
 }

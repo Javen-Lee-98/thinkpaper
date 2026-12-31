@@ -58,6 +58,33 @@ EN = {
     "WHERE_LAST": "the last unanswered red-pen question of this round",
     "LIST_SEP": ", ",
     "CONFIRM_ASK": "What is written here?",
+    # 确认卡片的框出了纸（bridge_confirm 的 note、一处都发不了时的 400）
+    "CONFIRM_BOX_OUT": "item {k}'s box is entirely outside the paper",
+    "CONFIRM_BOX_BAD": "item {k}'s box is not 4 finite numbers",
+    "CONFIRM_BOX_FLAT": "item {k}'s box has zero width or height",
+    "CONFIRM_WHY_SEP": "; ",
+    "CONFIRM_FRAME_IMAGE": ("box is counted in pixels of the image in the message of submission {sub} ({name}): "
+                            "{w} wide and {h} high, with 0,0 at the top left"),
+    "CONFIRM_FRAME_PICTURE": "box is counted in pixels of the image in the message of submission {sub}, with 0,0 at the top left",
+    "CONFIRM_FRAME_PAGE": ("box is in page coordinates (without submission, that is the page open on the tablet): "
+                           "this paper runs from x {x0} to {x1} and from y {y0} to {y1}"),
+    "CONFIRM_NONE": "{why}. {frame}; to give box again, keep it within this range.",
+    "CONFIRM_SKIPPED": ("These items were not put on the card: {why}. {frame}. If you still want to ask about them, use a group "
+                        "number as anchor instead, or give box again within this range, and ask again."),
+    "CONFIRM_RENUMBER": "The numbers in the answer follow the items left on the card: {pairs}.",
+    "CONFIRM_PAIR": "answer {n} is your item {k}",
+    "CONFIRM_PAIR_SEP": ", ",
+    "CONFIRM_CLIPPED": "Part of item {k}'s box is outside the paper; the card shows only the part on the paper.",
+    "CONFIRM_BOX_UNUSED": "Item {k} gave both anchor and box: anchor ({a}) was used, box was not.",
+    "CONFIRM_NOTE_SEP": " ",
+    # 确认卡片挂着时文档换了版、新版里没有那一页（2026-12-20 C19）
+    "CONFIRM_GONE": ("The document with the handwriting you asked about ({where}) was later updated to a new version, and that page "
+                     "is not in the new version: the confirmation card was withdrawn, the user did not answer, and annotations can "
+                     "no longer be written on that page. Go by your own reading for these items and say in your reply that they "
+                     "are guesses."),
+    "CONFIRM_GONE_LATE": ("[ThinkPaper: confirmed] Earlier you asked me on ThinkPaper about handwriting you were unsure of ({where}): "
+                          "the document was later updated to a new version that no longer has that page, so the confirmation card "
+                          "was withdrawn and I did not answer; annotations can no longer be written on that page."),
     # 导入时原地更新：这次改了什么
     "HEAD_CHANGED": "pages {pages} have changes",
     "HEAD_ADDED": "pages {pages} were added",
@@ -91,6 +118,9 @@ PHRASES = {
     "PDF、PPT、Word、EPUB、图片、Markdown 和纯文本": "PDF, PPT, Word, EPUB, images, Markdown and plain text",
     "本机没有 Office 或 LibreOffice": "this computer has no Office or LibreOffice",
     "LibreOffice 没有转出 PDF": "LibreOffice did not produce a PDF",
+    "Office 没有转出 PDF": "Office did not produce a PDF",
+    "没能启动 PowerShell 去调 Office": "PowerShell could not be started to drive Office",
+    "Office 两分钟内没有完成转换（可能弹出了对话框）": "Office did not finish converting within two minutes (a dialog may have popped up)",
     "（没有）": "(none)",
     "（无）": "(none)",
 }
@@ -100,9 +130,18 @@ ERRORS = [
     # 进门就拦下的（Handler.route）
     (r"只能从这台电脑上的草稿纸页面或插件访问", "Only ThinkPaper pages and plugins on this computer can access this"),
     (r"只能从本机访问", "Only this computer can access this"),
-    (r"服务器出错：(?P<e>.*)", "Server error: {e}"),
+    # 统一出错口（Handler.fail）：没料到的错只给编号，原文和 traceback 在服务的日志里（2026-12-15）
+    (r"草稿纸服务处理这次请求时出了没料到的错，原因记在服务的日志里（编号 (?P<ref>[0-9a-f]+)）。",
+     "The ThinkPaper service hit an unexpected error while handling this request; the cause is in the service log (ref {ref})."),
     (r"请求太大（(?P<n>\d+) MB）", "Request too large ({n} MB)"),
+    (r"请求的内容不是合法的 JSON", "The request body is not valid JSON"),
     (r"缺少 sid", "sid is missing"),
+    # 参数先验再用（wait_arg、add_board_page、bridge_scan）
+    (r"wait 要是一个数（等多少秒）", "wait must be a number (how many seconds to wait)"),
+    (r"page 要是一个整数（PDF、Word、PPT 的第几页，或者文本文件的第几段 70 行，从 1 数）",
+     "page must be a whole number (the page of a PDF, Word or PPT file, or which 70-line part of a text file, counting from 1)"),
+    (r"pages 要是页码（从 1 起的整数）或页码的列表", "pages must be a page number (a whole number from 1) or a list of page numbers"),
+    (r"region 要是两个数 \[y0, y1\]（页面坐标）", "region must be two numbers [y0, y1] (page coordinates)"),
     # 只在本地的本子（App.ensure_writable、App.ensure_shareable）
     (r"(?P<which>.+?)只在本地：用户设了不发给 Claude，Claude 也不(?P<doing>.+?)。要(?P<again>.+?)的话，"
      r"请用户在平板侧边栏里点「这本发往」选一个对话（就取消了只在本地）。(?P<tail>.*)",
@@ -114,16 +153,31 @@ ERRORS = [
     (r"没有叫「(?P<want>.*)」的本子；现有：(?P<list>.*)", "There is no notebook called \"{want}\"; the existing ones: {list}"),
     (r"没有这本书：(?P<name>.*)", "No such book: {name}"),
     (r"没有这个本子：(?P<nb>.*)", "No such notebook: {nb}"),
+    (r"这本刚在别处更新过，请再试一次", "This notebook was just updated elsewhere; try again"),
     (r"没有这次投递：(?P<id>.*)", "No such submission: {id}"),
     (r"平板没有打开草稿纸，也还没收到过这个对话的投递，没法确定是哪一页。",
      "ThinkPaper is not open on the tablet, and this session has not received any submission yet, so the page cannot be determined."),
     (r"整本检测 (?P<id>\S+) 里没有第 (?P<no>\S+) 页；有：(?P<list>.*)（用 page 指定页码）",
      "Whole-notebook check {id} has no page {no}; it has: {list} (give the page number with page)"),
+    # 文档换了版、记录里的那一页在新版里没了（App.record_key、api_snapshot、scan；2026-12-20 C19）
+    (r"那一页所在的文档后来更新成了新版，新版里没有那一页了：这次什么都没写上（不会写到别的页上）。",
+     "The document with that page was later updated to a new version, and that page is not in the new version: nothing was "
+     "written this time (nothing was written to another page either)."),
+    (r"平板上开着的那一页是这本更新成新版以前的（新版里没有它了，或者交回的那几秒里正好在更新）：这次没取到。等平板换成新版后再取一次快照",
+     "The page open on the tablet is from before this notebook was updated to a new version (it is not in the new version, or "
+     "the update happened while it was being sent back): no snapshot this time. Take the snapshot again after the tablet has "
+     "switched to the new version"),
+    (r"检测的那几秒里这本正好更新成了新版：这次没检测完，什么都没交。再调一次 ink_scan 就行",
+     "This notebook was updated to a new version during the check: the check did not finish and nothing was sent. Just call "
+     "ink_scan again"),
     (r"那一页已删除，可在侧边栏的「显示已删的页」里还原",
      "That page was deleted; it can be restored from Show deleted pages in the sidebar"),
     (r"这一页已删除，可在侧边栏的「显示已删的页」里还原",
      "This page was deleted; it can be restored from Show deleted pages in the sidebar"),
     # 推页、导入（App.add_board_page、import_document、update_document、to_pdf）
+    (r"找不到文件：(?P<path>.*)。path 要写这台电脑上那个文件的完整路径；确认文件还在、路径写对了再试。",
+     "File not found: {path}. path must be the full path of the file on this computer; check that the file still exists "
+     "and the path is right, then try again."),
     (r"找不到文件：(?P<path>.*)", "File not found: {path}"),
     (r"本机令牌文件不能当作文档", "The local token file cannot be used as a document"),
     (r"没有安装 PyMuPDF，不能推送页面", "PyMuPDF is not installed, so pages cannot be pushed"),
@@ -133,6 +187,9 @@ ERRORS = [
     (r"没有安装 PyMuPDF", "PyMuPDF is not installed"),
     (r"不支持的文件类型：(?P<ext>.*)（仅支持 (?P<kinds>.*)）", "Unsupported file type: {ext} (only {kinds} are supported)"),
     (r"仅支持 (?P<kinds>.*)", "Only {kinds} are supported"),
+    (r"无法转为 PDF：(?P<list>.+?)。详细原因记在草稿纸服务的日志里；可以先在 Office 里把它另存为 PDF，改用那份 PDF。",
+     "Could not convert to PDF: {list}. The details are in the ThinkPaper service log; you can first save it as a PDF in "
+     "Office and use that PDF instead."),
     (r"无法转为 PDF：(?P<list>.*)", "Could not convert to PDF: {list}"),
     (r"推送本子的登记一时读不出来，这次没动它；稍后再试",
      "The push notebook records could not be read just now, so nothing was changed; try again later"),
@@ -165,15 +222,28 @@ ERRORS = [
     (r"figure 的 path 找不到文件：(?P<path>.*)", "File not found for the figure path: {path}"),
     (r"figure 只收 PNG、JPG、SVG", "figure only takes PNG, JPG and SVG"),
     (r"图太大（超过 20 MB）", "The image is too large (over 20 MB)"),
-    (r"打不开这张图：(?P<e>.*)", "Cannot open this image: {e}"),
+    (r"打不开这张图：(?P<path>.*)（文件可能坏了，或者不是扩展名说的那种格式，原因记在草稿纸服务的日志里）。"
+     r"换一张能打开的图，或者去掉这条 figure，再写一次。",
+     "Cannot open this image: {path} (the file may be damaged, or not in the format its extension says; the cause is in "
+     "the ThinkPaper service log). Use an image that opens, or remove this figure, and write again."),
     # 快照（bridge_snapshot）
-    (r"平板上没有打开草稿纸页面。", "ThinkPaper is not open on the tablet."),
-    (r"平板没有及时回应（页面可能在后台或已锁屏）。",
-     "The tablet did not respond in time (the page may be in the background or the screen may be locked)."),
+    (r"平板上没有打开草稿纸页面。请用户在平板上打开草稿纸再试；不用平板也想看纸上写了什么，可以改用 ink_scan 整本检测。",
+     "ThinkPaper is not open on the tablet. Ask the user to open ThinkPaper on the tablet and try again; to see what is "
+     "on the paper without the tablet, use ink_scan (whole-notebook check) instead."),
+    (r"平板没有及时回应（页面可能在后台或已锁屏）。可以请用户把草稿纸页面切到前台、解锁后再试；"
+     r"也可以改用 ink_scan 整本检测（不用平板开着）。",
+     "The tablet did not respond in time (the page may be in the background or the screen may be locked). You can ask "
+     "the user to bring the ThinkPaper page to the front and unlock the screen, then try again; or use ink_scan "
+     "(whole-notebook check) instead, which does not need the tablet."),
+    (r"平板交回了这一页，但服务处理它时出了没料到的错，原因记在服务的日志里（编号 (?P<ref>[0-9a-f]+)）。",
+     "The tablet sent this page back, but the ThinkPaper service hit an unexpected error while handling it; the cause is "
+     "in the service log (ref {ref})."),
     (r"这个快照请求已经过期", "This snapshot request has expired"),
     # 卡片（bridge_confirm、bridge_ask、App.post_card、App.wait_card）
     (r"questions 不能为空", "questions must not be empty"),
-    (r"没有这张确认卡片", "No such confirmation card"),
+    (r"没有这张确认卡片（编号不对，或者已经过期、被清掉了）。不用再等它的回答；还要问的话重新发一张。",
+     "No such confirmation card (the id is wrong, or it has expired or been cleared). No need to wait for its answer; "
+     "to ask again, send a new one."),
     (r"question 和 result 要给一个、只给一个：问问题和给结果分两张卡片",
      "Give exactly one of question and result: a question and a result go on two separate cards"),
     (r"options 是几个短选项的列表", "options is a list of a few short options"),
@@ -182,7 +252,8 @@ ERRORS = [
     (r"options 最多 4 个", "options can have at most 4 items"),
     (r"没有选项、又不让手写：用户没法回答", "No options and no handwriting allowed: the user cannot answer"),
     (r"结果卡片要有 result（纸上放不下的那段结果）", "A result card needs result (the result that does not fit on the page)"),
-    (r"没有这张问话卡片", "No such question card"),
+    (r"没有这张问话卡片（编号不对，或者已经过期）。不用再等它的回答；还要问的话重新发一张。",
+     "No such question card (the id is wrong, or it has expired). No need to wait for its answer; to ask again, send a new one."),
     # 改文件（App.edit_target、App.save_copy、App.begin_edit、App.edit_wait）
     (r"缺少 path（要改的那个文件的完整路径）", "path is missing (the full path of the file to change)"),
     (r"path 要写完整路径：(?P<raw>.*)", "path must be a full path: {raw}"),
@@ -190,19 +261,26 @@ ERRORS = [
     (r"(?P<p>.+) 是草稿纸自己的数据，不能改；要改的是导入它的那个原文件",
      "{p} is ThinkPaper's own data and cannot be changed; change the original file it was imported from"),
     (r"(?P<p>.+) 不是文件", "{p} is not a file"),
-    (r"另存的新文件建不起来（(?P<new>.*)）：(?P<e>.*)。原文件没动。",
-     "The new file for save-as could not be created ({new}): {e}. The original file was not touched."),
-    (r"另存没做成（(?P<e>.*)）：原文件没动。", "Save-as did not work ({e}): the original file was not touched."),
+    (r"另存的新文件建不起来（(?P<new>.*)），原因记在草稿纸服务的日志里。原文件没动；先别改这个文件，告诉用户。",
+     "The new file for save-as could not be created ({new}); the cause is in the ThinkPaper service log. The original file "
+     "was not touched; do not change this file for now, and tell the user."),
+    (r"另存没做成（复制原文件时出错，原因记在草稿纸服务的日志里）：原文件没动。先别改这个文件，告诉用户。",
+     "Save-as did not work (copying the original file failed; the cause is in the ThinkPaper service log): the original "
+     "file was not touched. Do not change this file for now; tell the user."),
     (r"给 (?P<name>.+) 另存时找不到空着的新名字", "No free new name was found to save a copy of {name}"),
     (r"mode 只能是 overwrite（覆盖原文件）或 saveas（另存一份）",
      "mode can only be overwrite (overwrite the original file) or saveas (save a copy)"),
-    (r"覆盖前无法备份原文件（(?P<e>.*)）：原文件不要动，先告诉用户。",
-     "Could not back up the original file before overwriting ({e}): do not touch the original file; tell the user first."),
-    (r"另存的新文件 (?P<t>.+) 已经建好（和原文件一模一样），但备份记录没写成（(?P<e>.*)），"
+    (r"覆盖前无法备份原文件（原因记在草稿纸服务的日志里）：原文件不要动，先告诉用户。",
+     "Could not back up the original file before overwriting (the cause is in the ThinkPaper service log): do not touch "
+     "the original file; tell the user first."),
+    (r"另存的新文件 (?P<t>.+) 已经建好（和原文件一模一样），但备份记录没写成（原因记在草稿纸服务的日志里），"
      r"平板上撤不回这次另存：这次先别改任何文件，告诉用户。",
-     "The new save-as file {t} has been created (identical to the original file), but the backup record was not written ({e}), "
-     "so this save-as cannot be undone on the tablet: do not change any file this time; tell the user."),
-    (r"没有这张问覆盖还是另存的卡片", "No such overwrite-or-save-as card"),
+     "The new save-as file {t} has been created (identical to the original file), but the backup record was not written "
+     "(the cause is in the ThinkPaper service log), so this save-as cannot be undone on the tablet: do not change any "
+     "file this time; tell the user."),
+    (r"没有这张问覆盖还是另存的卡片（编号不对，或者已经过期）。这个文件先别动；要改的话重新调一次 ink_edit。",
+     "No such overwrite-or-save-as card (the id is wrong, or it has expired). Leave this file alone for now; to change it, "
+     "call ink_edit again."),
 ]
 
 # 撤回时的说明（App.undo_book、keep.Keeper 给的 warning，用「；」连着几句）：拼进给 AI 的撤回消息（prompt.build_undo_message）时

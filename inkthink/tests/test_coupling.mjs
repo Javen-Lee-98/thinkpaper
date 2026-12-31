@@ -25,8 +25,9 @@ function tablet() {
   const anchor = "  const stage = $('#stage')";
   const entry = `globalThis.app = {
     constants: () => ({ W, M, TW, SCRATCH_H, BADGE_R, BADGE_FS, NOTE_FS, NOTE_LH, CARD_W,
-                         DOT_R, NOTE_PAD, SKETCH_FS, OPEN_SIDES }),
+                         DOT_R, NOTE_PAD, SKETCH_FS, OPEN_SIDES, LINE_JOIN_MS, LINE_JOIN_DIST }),
     strokeBox, boxOf, inkStrokes, liveIds: p => [...liveIds(p)].sort(),
+    strokeRows: ss => strokeRows(ss).map(row => row.map(s => s.id)),
     gone: (a, ids) => gone(a, new Set(ids)), paperScale,
     badge: a => isBadge(a) ? a.at : null, visibleBadge: a => isBadge(a) && !a.erasedAt,
     dot: a => isDot(a) ? a.dot.at : null, isOpen, badgeBox, dotBox, openBox, replyBadgeAt,

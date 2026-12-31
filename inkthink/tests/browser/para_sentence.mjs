@@ -3,8 +3,8 @@
 // 在真页面上：
 //  ① 同一行写四组（第二、三组之间停 12 秒），下面另一行先写一组、再在它左边补一组 → 交：用这一页存好的数据在电脑上拼
 //     「连起来认」的串，第一行四组拼成一串；第二行回头补在左边的也和右边那组按位置拼成一串（M1 起不看写的先后）；
-//  ② 回六组的读法 → 再交：第一行四组在段落表里合成一行，存着的还是一组一行；第二行按位置从左到右合成一行；
-//  ③ 「读对了」只点第一组 → 再交：两种混着，照旧一组一行；四组都点 → 再交：合成「P1、P2、P3、P4 …｜已确认」一行。
+//  ② 回六组的读法 → 再交：都没核过，消息里不写（〔2026-12-17-1〕）；记录里一组一行，第一行四组、第二行两组（按位置从左到右）各记着合成一行；
+//  ③ 「读对了」只点第一组 → 再交：两种混着不合，消息里只有核过的第一组；四组都点 → 再交：合成「P1、P2、P3、P4 …｜已确认」一行。
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,6 +21,8 @@ async function send(name) {
   T.ok(`交上去了（${name}）`, Boolean(sub && sub.id));
   return { sub, meta: sub && T.metaOf(sub) };
 }
+// 记录（meta.json 的 paragraphs）里记着的版面行：哪几组合成一行（重复的只算一次）
+const lineRefs = (meta) => [...new Set((meta.paragraphs || []).flatMap((r) => (r.table_lines || []).map((l) => l.refs.join())))].join(' ');
 const rowsOf = (text) => text.split('\n').filter((s) => /^(—|P\d)/.test(s) && s.includes('｜黑｜'));
 
 if (await T.evalJS('window.__ink.S.flow')) await T.evalJS('window.__ink.toggleFlow()');
@@ -65,11 +67,12 @@ const rep = await T.post('/bridge/reply', { sid, submission: one.sub.id,
 T.ok('读法落到纸上', rep.ok === true && await T.waitFor('window.__ink.S.page.reads.length === 6', 10000), rep);
 await T.pen(zig(600, 900));                        // 补一笔别处的黑字，好再交
 const two = await send('第二次');
-T.ok('段落表：第一行四组合成一行，第二行按位置从左到右合成一行',
-  JSON.stringify(rowsOf(two.sub.text)) === JSON.stringify(['— [g1、g2、g3、g4｜黑｜AI 读·未核] 边界条件', '— [g6、g5｜黑｜AI 读·未核] 左右'])
-  && two.sub.text.includes('一行里有几个组号的，是纸上同一行'), rowsOf(two.sub.text));
-T.ok('存着的段落表还是一组一行', Boolean(two.meta.paragraphs) && two.meta.paragraphs.map((r) => r.group).join() === 'g1,g2,g3,g4,g5,g6',
-  two.meta.paragraphs && two.meta.paragraphs.map((r) => [r.group, r.table_lines]));
+T.ok('都没核过：消息里没有段落表；记录里第一行四组合成一行，第二行按位置从左到右合成一行',
+  rowsOf(two.sub.text).length === 0 && !two.sub.text.includes('已读段落表') && lineRefs(two.meta) === 'g1,g2,g3,g4 g6,g5',
+  [rowsOf(two.sub.text), lineRefs(two.meta)]);
+T.ok('存着的段落表还是一组一行，每组是自己的读法、都没核过', Boolean(two.meta.paragraphs)
+  && two.meta.paragraphs.map((r) => [r.group, r.text, r.pid || '', r.status].join('|')).join() === 'g1,g2,g3,g4,g5,g6'.split(',').map((g) => `${g}|${texts[g]}||AI 读·未核`).join(),
+  two.meta.paragraphs && two.meta.paragraphs.map((r) => [r.group, r.text, r.pid, r.status, r.table_lines]));
 
 // ③ 「读对了」
 await T.evalJS('window.__ink.setReads(true)');
@@ -86,8 +89,8 @@ async function confirm(text) {
 }
 await confirm('边');
 const three = await send('第三次');
-T.ok('只确认了第一组：两种混着，照旧一组一行',
-  JSON.stringify(rowsOf(three.sub.text).slice(0, 4)) === JSON.stringify(['P1 [g1｜黑｜已确认] 边', '— [g2｜黑｜AI 读·未核] 界', '— [g3｜黑｜AI 读·未核] 条', '— [g4｜黑｜AI 读·未核] 件']),
+T.ok('只确认了第一组：两种混着不合，消息里只有核过的那一组',
+  JSON.stringify(rowsOf(three.sub.text)) === JSON.stringify(['P1 [g1｜黑｜已确认] 边']),
   rowsOf(three.sub.text));
 for (const t of ['界', '条', '件']) await confirm(t);
 const four = await send('第四次');

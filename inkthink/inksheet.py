@@ -3,7 +3,7 @@
 比整块圈选处的「只有笔迹」图字更大、token 更少。
 评测集（tools/evalset.py）也用这里的画法，评测和实际发送看到的是同一种图。
 """
-from math import hypot
+from math import hypot, isfinite
 from statistics import median
 
 from PIL import Image, ImageDraw, ImageFont
@@ -24,6 +24,12 @@ MAX_JOINS = 15
 JOIN_MAX = 5
 RED = (200, 40, 30)
 BLACK = (20, 20, 20)
+# 分行时紧接着上一笔写的一笔（_join_followers，2026-12-15，g112）：抬笔到落笔不超过 LINE_JOIN_MS 毫秒、起点离上一笔的终点
+# 不超过 LINE_JOIN_DIST 个字高（字高和按高度分行用的是同一个）。暂定，按 g112（13 毫秒、约 0.07 个字高）往宽里留了余量，
+# 又卡在现有「!」夹具（80 毫秒、约 0.23 个字高，按位置该分两行）以内；要用真实页量了再定。LINE_JOIN_MS 设成 -1 就是改之前的分法。
+# 平板 static/app.js 里同名同值（tests/test_coupling.py 两边对）。
+LINE_JOIN_MS = 100
+LINE_JOIN_DIST = 0.15
 
 
 def _union(boxes):
@@ -160,7 +166,8 @@ def lines(strokes):
 
 
 def line_layout(strokes):
-    """一组笔迹按行分开（识别器一次只认一行）：笔画中心的高度和某一行的平均高度差不到 0.6 个字高就归那一行。
+    """一组笔迹按行分开（识别器一次只认一行）：笔画中心的高度和某一行的平均高度差不到 0.6 个字高就归那一行；
+    这样单成一行的一笔，要是紧接着上一笔写的，并回上一笔那一行（_join_followers）。
     返回从上到下的各行，以及是否因分式合过行，供消息判断能否采用电脑读法。"""
     ss = [s for s in strokes if s.get("pts")]
     if not ss:
@@ -187,7 +194,45 @@ def line_layout(strokes):
             rows.append([cy[id(s)], 1, [s]])
     rows.sort(key=lambda r: r[0] / r[1])
     kept = _keep_fractions([r[2] for r in rows], boxes, ch)
-    return kept, len(kept) < len(rows)
+    return _join_followers(kept, ss, tall_ids, ch), len(kept) < len(rows)
+
+
+def _stroke_times(s):
+    """这一笔落笔、抬笔的时刻（毫秒）。旧笔迹缺 t0、点上没有第四个分量（落笔后过了多少毫秒）时是 None，不参与 _join_followers。"""
+    def ms(v):
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and isfinite(v)
+
+    t0, last = s.get("t0"), s["pts"][-1]
+    return (t0, t0 + last[3]) if ms(t0) and len(last) > 3 and ms(last[3]) else None
+
+
+def _join_followers(rows, ss, tall, ch):
+    """单成一行的一笔，要是紧接着上一笔写的（抬笔到落笔 0 到 LINE_JOIN_MS 毫秒、起点离上一笔的终点不超过 LINE_JOIN_DIST 个字高），
+    挪回上一笔所在的那一行（2026-12-15，g112：一句红笔里「是」字的末笔又宽又低，抬笔 13 毫秒后、离上一笔终点 3.39 处落下，
+    按高度被单拆成第二行；AI 指着第一行回答，平板要一组每一笔都被指着才算答过，这句问题下次交稿又冒出来）。
+    - 只挪单笔的行：真正另起的一行一般不止一笔，只有它的第一笔可能紧接着上一行写，整行挪不动。
+    - 只往挪之前就有两笔以上（不算竖得很长的）的行里挪：一列一笔的字（竖着写的几个「1」）一个接一个很快写、上下挨得近时，
+      不连成一串并成一行（2026-12-16 独立审查查到的）。挪进去的笔后面紧接着写的一笔照样能跟进来。
+    - 「上一笔」按落笔先后排出来（交上来的笔不一定按时间排；没有时刻的笔不算）；按落笔先后走，连着两笔都单成一行的，先挪前一笔。
+    - 上一笔是竖得很长的一笔（tall：括号、竖线，跟最近的一行只是凑合）不挪。
+    - 放在分式（_keep_fractions）之后：分式怎么合、「合过分式」的标记都和以前一样；别的笔归哪行、行的先后也不变，只是少了挪空的行。
+    平板 static/app.js 的 joinFollowers 是同一个算法，改一边要两边一起改（tests/test_coupling.py 两边比）。"""
+    lim = LINE_JOIN_DIST * ch
+    timed = sorted((s for s in ss if _stroke_times(s)), key=lambda s: s["t0"])
+    rows = [list(r) for r in rows]
+    row_of = {id(s): r for r in rows for s in r}
+    solid = {id(r) for r in rows if sum(id(x) not in tall for x in r) >= 2}
+    for a, b in zip(timed, timed[1:]):
+        here, there = row_of[id(b)], row_of[id(a)]
+        if len(here) != 1 or id(a) in tall or id(there) not in solid:
+            continue
+        gap = b["t0"] - _stroke_times(a)[1]
+        dx, dy = b["pts"][0][0] - a["pts"][-1][0], b["pts"][0][1] - a["pts"][-1][1]
+        if 0 <= gap <= LINE_JOIN_MS and dx * dx + dy * dy <= lim * lim:
+            there.append(b)
+            row_of[id(b)] = there
+            rows = [r for r in rows if r is not here]
+    return rows
 
 
 def _keep_fractions(rows, boxes, ch):

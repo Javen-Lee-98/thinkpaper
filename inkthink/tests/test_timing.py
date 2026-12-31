@@ -468,5 +468,218 @@ class MainCheckout(unittest.TestCase):
             self.assertEqual(timing.main_checkout(plain), plain)
 
 
+# ---------- --first-ok（B-3） ----------
+R_READ = [{"type": "read", "anchor": "g1", "text": "…"}]
+R_NOTE = [{"type": "note", "anchor": "g1", "text": "…"}]
+R_OK = "已写到草稿纸：草稿本第 1 页，共 1 条"
+
+
+def reply_use(sec, tid, items, base=T0, name="mcp__inkpad__ink_reply"):
+    return asst(sec, {"type": "tool_use", "id": tid, "name": name, "input": {"submission": SID, "items": items}}, base=base)
+
+
+def reply_res(sec, tid, text, err=False, base=T0):
+    b = {"type": "tool_result", "tool_use_id": tid, "content": [{"type": "text", "text": text}]}
+    if err:
+        b["is_error"] = True
+    return {"type": "user", "timestamp": at(sec, base), "message": {"role": "user", "content": [b]}}
+
+
+def first_ok_rows(base=T0, sid=SID, mark="【草稿纸】"):
+    """读法先成了（6 秒）→ 失败（服务器出错）→ 成了但 note 被退回（12 秒）→ 看得见的（15 秒）。"""
+    return [prompt(0, f'{mark}编的 submission="{sid}"', base=base), req(1, base),
+            reply_use(5, "a", R_READ, base), reply_res(6, "a", R_OK, base=base),
+            reply_use(8, "b", R_NOTE + R_READ, base),
+            reply_res(9, "b", "<tool_use_error>没写成：服务器出错：x</tool_use_error>", True, base),
+            reply_use(10, "c", R_NOTE + R_READ, base), reply_res(12, "c", R_OK + "\n第 1 条 note 没写上：缺少 text。", base=base),
+            reply_use(14, "d", R_NOTE, base), reply_res(15, "d", R_OK, base=base)]
+
+
+def failed_first_rows(base=T0, sid=SID):
+    """第一次出错 → 没标出错但开头是失败的话 → 认不出的一句（不算成）→ 成了、看得见（11 秒）。"""
+    return [prompt(0, f'【草稿纸】编的 submission="{sid}"', base=base), req(1, base),
+            reply_use(3, "a", R_NOTE, base), reply_res(4, "a", "<tool_use_error>没写成：服务器出错：x</tool_use_error>", True, base),
+            reply_use(5, "b", R_NOTE, base), reply_res(7, "b", "没写成：连不上草稿纸服务（h）：x", base=base),
+            reply_use(8, "c", R_NOTE, base), reply_res(9, "c", "认不出的一句", base=base),
+            reply_use(10, "d", R_NOTE, base), reply_res(11, "d", R_OK, base=base)]
+
+
+class FirstOk(unittest.TestCase):
+    def test_first_ok_and_first_visible(self):
+        """第一次写回成功 6 秒（只交了读法那次也算成功），第一次看得见 15 秒。
+        把只交读法的也算看得见（会得 6）、把出错的当成功（会得 9）、不减退回的那条（会得 12），这项都会失败。"""
+        t = timing.split_turns(first_ok_rows(), marks=timing.FIRST_OK_MARKS)[0]
+        self.assertEqual((t["total"], t["to_ok"], t["to_visible"]), (5.0, 6.0, 15.0))
+        self.assertEqual((t["first_read_only"], t["first_failed"]), (True, False))
+
+    def test_first_call_failed(self):
+        """第一次就失败；没标出错、但以失败的话开头的也算失败；认不出的结果不算成功。
+        只看 is_error、或者把认不出的算成功，这项会失败。"""
+        t = timing.split_turns(failed_first_rows())[0]
+        self.assertEqual((t["first_failed"], t["first_read_only"], t["to_ok"], t["to_visible"]), (True, False, 11.0, 11.0))
+
+    def test_english_mark_only_with_first_ok_marks(self):
+        """英文「[ThinkPaper]」开头的交稿：--first-ok 的标记认，缺省（--segments）照旧不认，它的输出不变。"""
+        rows = first_ok_rows(mark="[ThinkPaper] ")
+        self.assertEqual(timing.split_turns(rows), [])
+        self.assertEqual(len(timing.split_turns(rows, marks=timing.FIRST_OK_MARKS)), 1)
+
+    def test_items_as_json_string_and_rejected_index(self):
+        """items 写成 JSON 字符串也认；退回的第 k 条从 1 数、对着 items（英文的也认）。"""
+        items = R_READ + R_NOTE
+        self.assertEqual(timing.reply_items(json.dumps(items)), items)
+        self.assertIsNone(timing.reply_items("不是 JSON"))
+        self.assertTrue(timing.reply_visible(items, R_OK))
+        self.assertFalse(timing.reply_visible(items, R_OK + "\n第 2 条 note 没写上：x。"))
+        self.assertTrue(timing.reply_visible(items, R_OK + "\n第 1 条 read 没写上：x。"))
+        self.assertFalse(timing.reply_visible(items, "Written to ThinkPaper: p, 2 items\nItem 2 note was not written: x."))
+        self.assertFalse(timing.reply_visible(R_READ, R_OK))
+
+    def test_rank_quantile_and_spread(self):
+        """90 分位取最近秩（不插值）；中位是平常的中位数。"""
+        self.assertEqual(timing.rank_quantile(range(1, 11), .9), 9)
+        self.assertEqual(timing.rank_quantile([3, 1, 2], .9), 3)
+        self.assertEqual(timing.spread([4, 1, 3, 2]), (4, 2.5, 4, 4))
+        self.assertEqual(timing.spread([None]), (0, None, None, None))
+        self.assertEqual(timing.window("2026-12-07"), ("2026-11-08", "2026-12-07"))
+
+    def test_cli_first_ok(self):
+        """命令行 --first-ok：三轮（一轮在 30 天前），表里的数对；不出项目文件夹名、交稿编号。"""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        base = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
+        folder = "x--SNTLFOLDERQ"
+        old_sid, failed_sid = "20261028-120000-ab12", "20261207-130000-cd34"
+        write_jsonl(root / folder / "s1.jsonl", first_ok_rows(base=base))
+        write_jsonl(root / folder / "s2.jsonl", first_ok_rows(base=base - timedelta(days=40), sid=old_sid))
+        write_jsonl(root / folder / "s3.jsonl", failed_first_rows(base=base + timedelta(hours=1), sid=failed_sid))
+        with mock.patch.object(timing, "sandbox_globs", return_value=(SANDBOX_GLOB,)):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                code = timing.main(["--first-ok", "--projects", str(root), "--today", "2026-12-07"])
+        out = buf.getvalue()
+        self.assertEqual(code, 0)
+        self.assertIn("| 进对话 → 第一次写回成功（秒） | 3 | 6.0 | 11.0 | 11.0 | 2 | 8.5 | 11.0 | 11.0 |", out)
+        self.assertIn("| 进对话 → 第一次写回了看得见的（秒） | 3 | 15.0 | 15.0 | 15.0 | 2 | 13.0 | 15.0 | 15.0 |", out)
+        self.assertIn("| 其中第一次只交了读法（items 全是 read） | 2 | 1 |", out)
+        self.assertIn("| 其中第一次失败了 | 1 | 1 |", out)
+        for s in (folder, "SNTLFOLDERQ", SID, old_sid, failed_sid, str(root)):
+            self.assertNotIn(s, out)
+
+    def test_cli_first_ok_flags(self):
+        """--first-ok 不和 --segments、--turns 一起用；--today 只给 --first-ok。"""
+        for argv in (["--first-ok", "--segments"], ["--first-ok", "--turns", "x.csv"], ["--segments", "--today", "2026-12-07"],
+                     ["--today", "2026-12-07"]):
+            with redirect_stdout(io.StringIO()), self.assertRaises(SystemExit), mock.patch("sys.stderr", io.StringIO()):
+                timing.main(argv)
+
+
+def prep_row(sub, kind="send", ai="Claude", total=1000.0, steps=None, pool=None, fitz=0.0, holders=None, t=1_765_800_000_000):
+    """服务记的一行（server.py 的 record_prep 写的样子）。"""
+    steps = steps or {"body": 10.0, "load": total - 10.0}
+    return {"id": sub, "src": "server", "kind": kind, "t": t, "sid": "S", "ai": ai, "total_ms": total,
+            "send_lock_ms": steps.get("send_lock", 0.0), "fitz_wait_ms": fitz, "fitz_waits": len(holders or {}),
+            "fitz_holders": holders or {}, "steps": steps, "pool": pool or {}, "pages": 1}
+
+
+class PrepReportTest(unittest.TestCase):
+    """--prep：读 data/metrics/prep.jsonl（2026-12-15 分段计时）。编的几行，数对得上；不出投递编号、对话编号。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.data = Path(tmp.name) / "data"
+        (self.data / "metrics").mkdir(parents=True)
+
+    def run_prep(self, rows, *extra):
+        write_jsonl(self.data / "metrics" / "prep.jsonl", rows)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = timing.main(["--prep", "--data", str(self.data), *extra])
+        self.assertEqual(code, 0)
+        return buf.getvalue()
+
+    def test_steps_locks_and_three_ais(self):
+        """主线程各段按中位、90 分位、最长列，「合计占比」按加总；池里的另列、不和主线程相加；等锁按谁拿着合计；按哪一家分。
+        改坏：把池里的加进「一共多久」、九成位取错、按 ai 分错，这里的数就对不上。"""
+        a, b, c, d = "20261215-100000-aaaa", "20261215-100100-bbbb", "20261215-100200-cccc", "20261215-100300-dddd"
+        rows = [
+            prep_row(a, total=4000.0, steps={"body": 1000.0, "load": 3000.0}, pool={"reco": 9000.0},
+                     fitz=2500.0, holders={"api_thumb": {"n": 2, "ms": 2000.0}, "本次交页": {"n": 1, "ms": 500.0}}),
+            prep_row(b, ai="Codex", total=2000.0, steps={"body": 500.0, "load": 1500.0}),
+            prep_row(c, ai="不知道", total=6000.0, steps={"body": 2000.0, "load": 4000.0},
+                     fitz=1000.0, holders={"api_thumb": {"n": 1, "ms": 1000.0}}),
+            prep_row(d, kind="send_all", ai="Gemini", total=50000.0, steps={"body": 0.0, "page_image": 50000.0}),
+            {"id": a, "src": "tablet", "t": 1, "resp_ms": 4500.0, "kind": "send"},
+            {"id": a, "src": "tablet", "t": 2, "blue_ms": 20000.0},
+            {"id": b, "src": "tablet", "t": 3, "resp_ms": 2500.0, "kind": "send", "queued": True},
+            {"id": b, "src": "tablet", "t": 4, "blue": "not_open"},
+            {"id": c, "src": "tablet", "t": 5, "resp_ms": 6500.0, "kind": "send", "hidden": True},
+            {"id": a, "src": "shown", "t": 1_765_800_010_000, "sid": "S"},
+            {"id": a, "src": "shown", "t": 1_765_800_020_000, "sid": "S"},  # 服务重启后又记了一行：取最早的
+            "坏的一行",
+        ]
+        out = self.run_prep(rows)
+        self.assertIn("服务记的 4 次（单页交 3、几页一起交 1、快照 0）", out)
+        self.assertIn("| 单页交 | 3 | 4.00 | 6.00 | 6.00 |", out)
+        self.assertIn("| 几页一起交 | 1 | 50.00 | 50.00 | 50.00 |", out)
+        self.assertIn("| body 收请求体 | 4 | 0.75 | 2.00 | 2.00 | 5.6% |", out)
+        self.assertIn("| load 读页、存截图 | 3 | 3.00 | 4.00 | 4.00 | 13.7% |", out)
+        self.assertIn("| reco Windows 识别 | 1 | 9.00 | 9.00 | 9.00 |", out)
+        self.assertIn("| 等渲染锁（FITZ_LOCK，几个线程合计） | 2 | 1.75 | 2.50 | 2.50 |", out)
+        self.assertIn("| api_thumb（缩略图） | 3 | 3.00 |", out)
+        self.assertIn("| 本次交页（这次交页自己的另一个线程） | 1 | 0.50 |", out)
+        for ai, line in (("Claude", "| Claude | 1 | 4.00 | 4.00 | 4.00 |"), ("Codex", "| Codex | 1 | 2.00 | 2.00 | 2.00 |"),
+                         ("Gemini", "| Gemini | 1 | 50.00 | 50.00 | 50.00 |"), ("不知道", "| 不知道 | 1 | 6.00 | 6.00 | 6.00 |")):
+            self.assertIn(line, out, ai)
+        # 平板：排着队的单列；中间进过后台的不算进去，只数个数；没开着的数个数
+        self.assertIn("| 点「AI」→ 拿到回话 | 1 | 4.50 | 4.50 | 4.50 |", out)
+        self.assertIn("| 点「AI」→ 第一笔看得见的蓝字 | 1 | 20.00 | 20.00 | 20.00 |", out)
+        self.assertIn("| 排着队后来才发的：点「AI」→ 拿到回话 | 1 | 2.50 | 2.50 | 2.50 |", out)
+        self.assertIn("蓝字到时那一页没开着 1 次", out)
+        self.assertIn("中间进过后台的 1 行没算进上面", out)
+        self.assertIn("| 收到请求 → 第一次看得见的写回（服务的钟） | 1 | 10.00 | 10.00 | 10.00 |", out)
+        self.assertIn("认不出的行 1 行", out)
+        for s in (a, b, c, d, "| S |"):
+            self.assertNotIn(s, out)
+
+    def test_since_and_empty(self):
+        """--since 按投递编号的日子筛（含当天）；没有 prep.jsonl 时说一句，不出错。"""
+        rows = [prep_row("20261214-100000-aaaa", total=1000.0), prep_row("20261215-100000-bbbb", total=3000.0)]
+        out = self.run_prep(rows, "--since", "2026-12-15")
+        self.assertIn("服务记的 1 次", out)
+        self.assertIn("| 单页交 | 1 | 3.00 | 3.00 | 3.00 |", out)
+        (self.data / "metrics" / "prep.jsonl").unlink()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            self.assertEqual(timing.main(["--prep", "--data", str(self.data)]), 0)
+        self.assertIn("还没有 data/metrics/prep.jsonl", buf.getvalue())
+
+    def test_prep_flag_conflicts(self):
+        for argv in (["--prep", "--segments"], ["--prep", "--first-ok"], ["--prep", "--turns", "x.csv"]):
+            with redirect_stdout(io.StringIO()), self.assertRaises(SystemExit), mock.patch("sys.stderr", io.StringIO()):
+                timing.main(argv)
+
+
+class DefaultReportNameTest(unittest.TestCase):
+    def test_replied_is_called_first_write_back(self):
+        """缺省输出里服务记的 replied 叫「第一次写回」（只交读法也记，不一定看得见；12-15 以前叫「第一笔蓝字」）。量法不动。"""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        data = Path(tmp.name) / "data"
+        (data / "submissions").mkdir(parents=True)
+        (data / "metrics").mkdir()
+        sub = "20261215-100000-aaaa"
+        write_jsonl(data / "metrics" / "rounds.jsonl", [{"id": sub, "stage": "sent", "t": 1000, "sid": "S"},
+                                                        {"id": sub, "stage": "replied", "t": 7000, "sid": "S"}])
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            timing.main(["--data", str(data), "--projects", str(Path(tmp.name) / "none")])
+        out = buf.getvalue()
+        self.assertIn("| 发出 → 第一次写回 | 6 秒 | 6–6 秒 | 6 秒 | 1 |", out)
+        self.assertNotIn("第一笔蓝字", out)
+
+
 if __name__ == "__main__":
     unittest.main()

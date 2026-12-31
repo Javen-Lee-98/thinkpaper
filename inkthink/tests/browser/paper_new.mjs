@@ -29,20 +29,20 @@ async function send(sid, notice) {
 
 await target('A');
 await write(180);
-const first = await send('A', '已发给「notes」');
+const first = await send('A', '已发给「Claude notes」');
 T.ok('A 收到草稿本第 1 页', first?.nb === 'scratch' && first.page === 0 && first.kind !== 'scan', first?.page);
 
 await T.tap(await T.visible('#chipAdd') ? '#chipAdd' : '#barAdd');
 T.ok('加一页后已翻到第 2 页', await T.waitFor('window.__ink.S.nb.pages === 2 && window.__ink.S.idx === 1 && window.__ink.S.page'));
 await write(200);
 await target('B');
-const single = await send('B', '已发给「paper」');
+const single = await send('B', '已发给「Claude paper」');
 T.ok('B 的投递只含草稿本第 2 页', single?.nb === 'scratch' && single.page === 1 && single.kind !== 'scan', single?.kind);
 
 await T.openPage(0);
 await write(360);
 await T.openPage(1);
 await write(380);
-const both = await send('B', '已把 2 页发给「paper」');
+const both = await send('B', '已把 2 页发给「Claude paper」');
 T.ok('B 的整本投递含第 1、2 页', both?.kind === 'scan' && Object.keys(both.pages).join(',') === '1,2', both?.kind);
 await T.finish();

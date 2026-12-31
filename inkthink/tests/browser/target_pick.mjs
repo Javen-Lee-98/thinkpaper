@@ -60,11 +60,11 @@ const heads = L.filter((r) => r.cls === 'tp-folder').map((r) => r.text);
 T.ok('按文件夹分组：最近有人打字的文件夹在前；两个叫 idea 的文件夹在不同地方，小标题带上一级文件夹名', JSON.stringify(heads) === JSON.stringify(['idea（work）', 'paper', 'idea（other）']), heads);
 T.ok('每个对话排在自己的文件夹下面，组里最近打字的在前', L.slice(0, 7).map((r) => r.sid || r.text).join() === 'idea（work）,A1,A2,paper,B,idea（other）,C', L.map((r) => r.sid || r.text));
 const by = Object.fromEntries(L.filter((r) => r.sid).map((r) => [r.sid, r]));
-T.ok('A1：第一行是最近在那个对话里打的那句话；下面小字写什么时候开的 多久前活跃 执行过 /ink', by.A1.l1 === '先看周末的第二条路线安排怎么样' && !by.A1.none
-  && by.A1.l2 === `${startText(START_A1)} 开的 刚刚活跃 执行过 /ink`, by.A1);
+T.ok('A1：第一行是最近在那个对话里打的那句话；下面小字写哪个 AI（Claude）什么时候开的 多久前活跃 执行过 /ink', by.A1.l1 === '先看周末的第二条路线安排怎么样' && !by.A1.none
+  && by.A1.l2 === `Claude ${startText(START_A1)} 开的 刚刚活跃 执行过 /ink`, by.A1);
 T.ok('A2：还没发过消息的照写「还没发过消息」（淡一点）；下面写什么时候开的（26 小时前开的）、没执行过 /ink 就不写', by.A2.l1 === '还没发过消息' && by.A2.none
-  && /^(昨天|(?:\d+年)?\d+月\d+日) \d\d:\d\d 开的 (刚刚|\d+ 分钟前)活跃$/.test(by.A2.l2) && by.A2.l2.startsWith(startText(START_A2)), by.A2);
-T.ok('插件没报什么时候开的（B、C）：不写这一段，不编', /^(刚刚|\d+ 分钟前)活跃$/.test(by.B.l2) && /^(刚刚|\d+ 分钟前)活跃$/.test(by.C.l2) && by.B.l1 === '论文第二节的图' && by.C.l1 === '还没发过消息', [by.B, by.C]);
+  && /^Claude (昨天|(?:\d+年)?\d+月\d+日) \d\d:\d\d 开的 (刚刚|\d+ 分钟前)活跃$/.test(by.A2.l2) && by.A2.l2.startsWith('Claude ' + startText(START_A2)), by.A2);
+T.ok('插件没报什么时候开的（B、C）：不写这一段，不编', /^Claude (刚刚|\d+ 分钟前)活跃$/.test(by.B.l2) && /^Claude (刚刚|\d+ 分钟前)活跃$/.test(by.C.l2) && by.B.l1 === '论文第二节的图' && by.C.l1 === '还没发过消息', [by.B, by.C]);
 T.ok('还没选过：没有哪一行打着 ✓、是选中的样子', !['A1', 'A2', 'B', 'C'].some((s) => by[s].check || by[s].on), L);
 const tail = L.slice(-2);
 T.ok('最下面隔开一项「不发给 AI（只在本地）」', tail[0].cls === 'tp-sep' && tail[1].id === 'tpLocal' && tail[1].l1 === '不发给 AI（只在本地）', tail);
@@ -75,7 +75,7 @@ await T.shot('2-target-pick.png');
 // 3. 选同一个文件夹里还没打过字的 A2：那一行、写一笔点「AI」真的发到 A2，「已发给……」用同一套叫法
 await T.tap('#targetPickList button[data-sid=A2]', 800);
 const row3 = await T.text('#actTarget');
-const nameA2 = `idea（work）（${startText(START_A2)} 开的）`;
+const nameA2 = `Claude idea（work）（${startText(START_A2)} 开的）`; // 前面是 AI 的名字（2026-12-15 起 Claude 也标）
 T.ok('选 A2：那一行写 A2 的叫法（同一个文件夹几个对话，A2 还没发过消息：写什么时候开的）', row3 === `这本发往：${nameA2} ▾` && (await js(`(window.__ink.S.nb.target || {}).sid`)) === 'A2', row3);
 await drawer(false);
 await write();
@@ -96,7 +96,7 @@ const look = await js(`(() => { const on = getComputedStyle(document.querySelect
   return { onBg: on.backgroundColor, onShadow: on.boxShadow, offBg: off.backgroundColor, onW: on.fontWeight }; })()`);
 T.ok('选中的那一行是白底加粗边框（不整块涂色）', look.onBg === 'rgb(255, 255, 255)' && /1\.5px/.test(look.onShadow) && look.onBg !== look.offBg, look);
 await T.tap('#targetPickList button[data-sid=B]', 800);
-T.ok('选 B（work\\paper 里只有它）：那一行只写文件夹名', (await T.text('#actTarget')) === '这本发往：paper ▾', await T.text('#actTarget'));
+T.ok('选 B（work\\paper 里只有它）：那一行只写 AI 的名字和文件夹名', (await T.text('#actTarget')) === '这本发往：Claude paper ▾', await T.text('#actTarget'));
 await drawer(false);
 await write();
 await T.tap('#check');
@@ -107,7 +107,7 @@ await drawer(true);
 await T.tap('#actUpload', 1200);
 const opts = await js(`[...document.querySelectorAll('#isSession option')].map((o) => [o.value, o.textContent, o.selected])`);
 T.ok('导入面板的下拉框：每个对话的叫法和「这本发往」一样，默认选着这本发往的 B', JSON.stringify(opts.map((o) => o[1])) === JSON.stringify(
-  ['idea（work）『先看周末的第二条路线…』', 'paper', 'idea（other）', nameA2]) && opts.find((o) => o[2])[0] === 'B', opts);
+  ['Claude idea（work）『先看周末的第二条路线…』', 'Claude paper', 'Claude idea（other）', nameA2]) && opts.find((o) => o[2])[0] === 'B', opts);
 await T.tap('#isClose');
 
 // 6. 「对话上下文太长，回得会慢」删了：页面上、页面脚本里、对话列表的接口里都没有；还没重载的旧插件照样报上下文大小也不记
